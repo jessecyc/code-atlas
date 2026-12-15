@@ -1,0 +1,33 @@
+Company: Quillfeather Mutual Bank
+Form: Annual Report
+Fiscal year: FY2025
+Notice: FICTIONAL SAMPLE FILING. The bank, people and figures are invented for the FilingQA demo.
+
+ABOUT THE BANK
+
+Quillfeather Mutual Bank is a regional mutual bank owned by its depositors, with
+64 branches. At year end it held total assets of $12.3 billion, deposits of
+$10.1 billion and loans of $8.7 billion.
+
+RESULTS
+
+Net interest income was $361 million. The net interest margin declined to 3.12%
+from 3.35% in the prior year as deposit costs rose faster than loan yields. The
+provision for credit losses was $41 million and net income was $118 million. As a
+mutual bank, Quillfeather returned a member rebate of $12 million to depositors.
+
+CAPITAL AND CREDIT QUALITY
+
+The common equity tier 1 ratio was 13.8%, well above the regulatory minimum.
+Nonperforming loans were 0.94% of total loans. Commercial real estate loans make
+up 31% of the loan book; loans secured by office properties are 6% of total loans
+and are reviewed quarterly.
+
+RISK FACTORS
+
+Deposit outflows: a rapid loss of deposits could force the bank to sell
+securities at a loss. Interest rates: further increases in deposit costs would
+reduce the net interest margin. Cyber security: an incident could interrupt
+online banking and expose customer data.
+
+The bank had 2,050 employees at year end.

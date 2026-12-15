@@ -1,0 +1,40 @@
+{
+  "name": "code-atlas",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "CodeAtlas - interactive, evidence-linked codebase understanding and learning workspace",
+  "keywords": [
+    "code-understanding",
+    "codebase-visualization",
+    "architecture",
+    "static-analysis",
+    "learning",
+    "developer-tools",
+    "local-first",
+    "typescript",
+    "react",
+    "fastify",
+    "anthropic",
+    "claude"
+  ],
+  "type": "module",
+  "workspaces": ["shared", "server", "web"],
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "setup": "npm ci && npm run build",
+    "dev": "concurrently -n server,web -c blue,green \"npm run dev -w server\" \"npm run dev -w web\"",
+    "build": "npm run build -w web",
+    "start": "npm run start -w server",
+    "typecheck": "tsc -p shared --noEmit && tsc -p server --noEmit && tsc -p web --noEmit && tsc -p scripts --noEmit",
+    "scan:secrets": "tsx scripts/scan-secrets.ts",
+    "check": "node scripts/check.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "concurrently": "^10.1.0",
+    "tsx": "^4.23.16",
+    "typescript": "6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

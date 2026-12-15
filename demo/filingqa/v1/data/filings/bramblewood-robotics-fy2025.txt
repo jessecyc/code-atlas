@@ -1,0 +1,45 @@
+Company: Bramblewood Robotics Corp.
+Form: Annual Report
+Fiscal year: FY2025
+Notice: FICTIONAL SAMPLE FILING. The company, people and figures are invented for the FilingQA demo.
+
+ITEM 1. BUSINESS
+
+Bramblewood Robotics Corp. designs and leases autonomous mobile robots that move
+totes and pallets inside warehouses. Customers pay a monthly subscription per
+robot ("Robots-as-a-Service") that includes maintenance and software updates.
+At the end of fiscal 2025 the company had 4,310 robots under subscription across
+212 customer sites, up from 2,960 robots a year earlier.
+
+The company reports two segments. Fleet Services covers robot subscriptions and
+on-site maintenance. Software covers the Lantern fleet-orchestration software,
+which is also licensed separately to customers that run robots from other vendors.
+
+ITEM 7. MANAGEMENT'S DISCUSSION AND ANALYSIS
+
+Total revenue for fiscal 2025 was $412.6 million, an increase of 31% from
+$315.0 million in fiscal 2024. Fleet Services revenue was $338.1 million and
+Software revenue was $74.5 million. Gross margin improved to 46.2% from 41.8%,
+mainly because maintenance visits per robot fell after the firmware 7 release.
+
+Net loss narrowed to $18.4 million from $52.9 million in fiscal 2024. Research
+and development expense was $96.3 million. Cash and cash equivalents were
+$187.0 million at fiscal year end, and the company has no long-term debt.
+
+ITEM 1A. RISK FACTORS
+
+Customer concentration: our largest customer, a grocery distributor, accounted
+for 14% of revenue in fiscal 2025. Losing this customer would materially reduce
+revenue and utilisation of our maintenance teams.
+
+Supplier concentration: our robots depend on lidar sensors from a single
+supplier. A supply interruption could delay new deployments by several months.
+
+Labour relations: warehouse automation can face opposition from workers and
+unions, which may slow adoption at some customer sites.
+
+OUTLOOK
+
+For fiscal 2026 management expects revenue between $500 million and $530 million
+and expects to reach positive operating income in the second half of the year.
+The company had 1,140 full-time employees at fiscal year end.

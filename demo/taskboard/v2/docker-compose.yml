@@ -1,0 +1,16 @@
+# Runs TaskBoard in a single container with the SQLite database on a named volume.
+#   docker compose up --build
+services:
+  app:
+    build: .
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      PORT: "3000"
+      DB_PATH: /data/taskboard.db
+    volumes:
+      - taskboard-data:/data
+    restart: unless-stopped
+
+volumes:
+  taskboard-data:

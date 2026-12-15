@@ -1,0 +1,9 @@
+{
+  "id": "filingqa",
+  "name": "FilingQA",
+  "description": "A small Python retrieval-augmented question-answering service over three fictional company filings: fixed-size chunking, pure-Python BM25 plus a hashing-based vector index fused with reciprocal rank fusion, a Claude answer step with a bounded search tool loop and citation checking, a FastAPI service, a CLI and a recall@k retrieval evaluation. Retrieval works offline; answering needs an Anthropic API key.",
+  "archetype": "Python AI / RAG service (FastAPI + hybrid retrieval + LLM)",
+  "versions": [
+    { "ref": "v1", "dir": "v1", "label": "v1 - hybrid retrieval, cited answers, FastAPI, CLI, retrieval eval" }
+  ]
+}

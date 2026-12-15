@@ -1,0 +1,96 @@
+# =============================================================================
+# CodeAtlas .gitignore
+# Keeps secrets, local application data and generated output out of git.
+# Before pushing, run `npm run scan:secrets` (CI runs it on every push / PR).
+# =============================================================================
+
+# --- Dependencies -------------------------------------------------------------
+node_modules/
+
+# --- Local application data (NEVER commit) ------------------------------------
+# The SQLite database can hold your Anthropic API key and GitHub token (stored
+# unencrypted), redacted copies of analyzed code, learning progress and raw
+# uploads. If you set CODEATLAS_DATA_DIR, point it OUTSIDE this repository.
+/data/
+codeatlas.db
+codeatlas.db-*
+*.db-wal
+*.db-shm
+*.db-journal
+
+# --- Secrets ------------------------------------------------------------------
+# Environment files at any depth (Vite also reads web/.env*). Templates stay.
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+# Private keys and credential files.
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_rsa.*
+id_dsa
+id_ecdsa
+id_ed25519
+credentials.json
+client_secret*.json
+service-account*.json
+
+# --- Build output and caches --------------------------------------------------
+/web/dist/
+*.tsbuildinfo
+.vite/
+.eslintcache
+__pycache__/
+*.py[cod]
+/*.tgz
+
+# --- Tests and test data (kept on the developer's computer, not published) ------
+# People who download CodeAtlas do not need them; see docs/decisions.md, D-019.
+# `npm run check` runs them when they are present. fixtures/ holds FAKE secrets
+# on purpose, which GitHub's push protection would stop.
+/fixtures/
+/server/test/
+/shared/test/
+/scripts/test/
+/web/src/**/*.test.ts
+/web/src/**/*.test.tsx
+/web/src/**/testData.ts
+/vitest.config.ts
+/scripts/evaluate.ts
+/demo/*/ground-truth.*.json
+/docs/evaluation.md
+/docs/evaluation-results.md
+/eval-results/
+
+# --- Tests / coverage ---------------------------------------------------------
+coverage/
+/tmp/
+
+# --- Logs ---------------------------------------------------------------------
+*.log
+npm-debug.log*
+
+# --- Personal tool settings ---------------------------------------------------
+.claude/settings.local.json
+CLAUDE.local.md
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.code-workspace
+.history/
+*.swp
+*.swo
+*~
+
+# --- OS junk ------------------------------------------------------------------
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+desktop.ini
+$RECYCLE.BIN/

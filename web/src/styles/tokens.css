@@ -1,0 +1,168 @@
+/*
+ * CodeAtlas design tokens.
+ * Direction: a cartographer's desk - calm paper neutrals (light) / deep ink (dark),
+ * one teal accent for interaction, amber for "attention/inferred", restrained status hues.
+ * Meaning is NEVER carried by color alone: every status also has an icon and/or text.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* typography */
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+  --font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Cascadia Code', 'Cascadia Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.875rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.3125rem;
+  --text-2xl: 1.75rem;
+  --leading: 1.55;
+
+  /* spacing (4px grid) */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+
+  --radius-sm: 5px;
+  --radius: 8px;
+  --radius-lg: 12px;
+
+  /* surfaces (light) */
+  --bg: #f6f4ef;
+  --bg-sunken: #efece5;
+  --surface: #fffefb;
+  --surface-2: #faf8f3;
+  --surface-hover: #f2efe8;
+  --border: #e2ddd2;
+  --border-strong: #cfc8ba;
+  --text: #1d2a33;
+  --text-2: #4a5761;
+  /* every text token meets WCAG AA (4.5:1) on every surface, sunken and soft status background
+     (checked by web/src/features/project/tokens.test.ts) */
+  --text-3: #606970;
+  --text-inverse: #f7f6f2;
+
+  /* accent */
+  --accent: #0f766e;
+  --accent-hover: #0b5f58;
+  --accent-soft: #dff1ee;
+  --accent-text: #0b5f58;
+  --focus: #2563eb;
+
+  /* status */
+  --ok: #2d7746;
+  --ok-soft: #e2f2e6;
+  --warn: #975c07;
+  --warn-soft: #fbf0d6;
+  --danger: #b42318;
+  --danger-soft: #fbe5e2;
+  --info: #1d5fa8;
+  --info-soft: #e3edf9;
+
+  /* evidence (paired with icons + text) */
+  --ev-confirmed: #2d7746;
+  --ev-runtime: #1d5fa8;
+  --ev-inferred: #975c07;
+  --ev-unknown: #606970;
+
+  /* architecture layers (node accents; always paired with kind icon + label). Some double as code
+     syntax colours and small labels, so they also meet 4.5:1 as text */
+  --layer-actor: #7c5cbf;
+  --layer-interface: #266ea5;
+  --layer-application: #0f766e;
+  --layer-domain: #3a7536;
+  --layer-data: #9a5a0c;
+  --layer-ai: #a43f8c;
+  --layer-infrastructure: #5b6b7a;
+  --layer-external: #8a8f94;
+  --layer-crosscutting: #82651d;
+  --layer-test: #6b7f2a;
+  --layer-tooling: #6a6f75;
+
+  --shadow-sm: 0 1px 2px rgba(29, 42, 51, 0.06);
+  --shadow: 0 1px 3px rgba(29, 42, 51, 0.08), 0 4px 14px rgba(29, 42, 51, 0.06);
+  --shadow-lg: 0 10px 40px rgba(29, 42, 51, 0.16);
+
+  --canvas-bg: #f3f1eb;
+  --canvas-dot: #d9d3c6;
+  --code-bg: #fbfaf6;
+  --code-highlight: #fff3c4;
+  --code-highlight-border: #e0b84d;
+
+  --topbar-h: 52px;
+  --motion: 160ms;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0f1a22;
+  --bg-sunken: #0b141b;
+  --surface: #15222c;
+  --surface-2: #192832;
+  --surface-hover: #1e303c;
+  --border: #253743;
+  --border-strong: #345061;
+  --text: #e6ecef;
+  --text-2: #b4c1c9;
+  --text-3: #96a4ad;
+  --text-inverse: #0f1a22;
+
+  --accent: #3cc2b1;
+  --accent-hover: #5fd4c5;
+  --accent-soft: #143a39;
+  --accent-text: #7fe0d3;
+  --focus: #7aa7ff;
+
+  --ok: #5cc27e;
+  --ok-soft: #173525;
+  --warn: #e3b04b;
+  --warn-soft: #3a2f14;
+  --danger: #f2796c;
+  --danger-soft: #3d1d1a;
+  --info: #79aef0;
+  --info-soft: #182c45;
+
+  --ev-confirmed: #5cc27e;
+  --ev-runtime: #79aef0;
+  --ev-inferred: #e3b04b;
+  --ev-unknown: #96a4ad;
+
+  --layer-actor: #a98be6;
+  --layer-interface: #6aaee3;
+  --layer-application: #3cc2b1;
+  --layer-domain: #84c17a;
+  --layer-data: #e69a45;
+  --layer-ai: #df7cc4;
+  --layer-infrastructure: #95a7b6;
+  --layer-external: #9aa2a8;
+  --layer-crosscutting: #d3b25a;
+  --layer-test: #b3c565;
+  --layer-tooling: #a3a9ae;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.25);
+  --shadow-lg: 0 10px 40px rgba(0, 0, 0, 0.5);
+
+  --canvas-bg: #101c25;
+  --canvas-dot: #22333f;
+  --code-bg: #121e27;
+  --code-highlight: #3a3315;
+  --code-highlight-border: #b8902f;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion: 0ms;
+  }
+}
+[data-reduced-motion='true'] {
+  --motion: 0ms;
+}

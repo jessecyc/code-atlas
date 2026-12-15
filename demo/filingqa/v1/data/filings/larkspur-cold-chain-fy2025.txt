@@ -1,0 +1,37 @@
+Company: Larkspur Cold Chain Ltd.
+Form: Annual Report
+Fiscal year: FY2025
+Notice: FICTIONAL SAMPLE FILING. The company, people and figures are invented for the FilingQA demo.
+
+BUSINESS OVERVIEW
+
+Larkspur Cold Chain Ltd. stores and transports temperature-sensitive goods for
+food and pharmaceutical producers. The company operates 38 temperature-controlled
+warehouses and a fleet of 1,250 refrigerated trucks. Contracts usually run for
+three to five years and are priced per pallet position and per delivery.
+
+FINANCIAL REVIEW
+
+Revenue for 2025 was $1.84 billion, up 6% from $1.74 billion in 2024.
+Pharmaceutical logistics grew 19% and made up 27% of revenue; food logistics
+grew 2%. Operating margin was 8.9%, compared with 9.4% in 2024, because of
+higher wages for drivers and warehouse staff. Net income was $96.2 million.
+
+Capital expenditures were $210 million, mostly for two new automated freezer
+facilities that open in 2026. Long-term debt was $640 million at year end and
+net debt was 1.9 times EBITDA.
+
+The board declared a dividend of $0.42 per share, unchanged from the prior year.
+
+PRINCIPAL RISKS
+
+Energy prices: electricity represented 11% of operating costs in 2025. A 10%
+rise in power prices would reduce operating income by about $14 million before
+any price adjustments to customers.
+
+Temperature excursions: three temperature excursion events in 2025 led to
+product write-offs of $2.1 million that were reimbursed to customers. Each event
+is investigated and reported to the affected customer within 48 hours.
+
+Workforce: the company employed 9,800 people at year end; driver shortages could
+limit growth of the transport business.

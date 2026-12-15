@@ -1,0 +1,34 @@
+# Dependabot version updates. (Dependabot *security* updates are enabled separately in
+# Settings -> Code security; they open PRs as soon as an advisory is published.)
+version: 2
+updates:
+  # npm: the root lockfile covers all workspaces (shared, server, web).
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: deps
+    groups:
+      # one PR per week for all minor/patch updates; majors arrive as separate PRs
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # TypeScript stays on 6.x on purpose: TypeScript 7 (native port) has no JavaScript compiler API,
+      # which the TS/JS parsers depend on (see docs/decisions.md).
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
+
+  # GitHub Actions used by the workflows in .github/workflows
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns: ['*']

@@ -1,0 +1,25 @@
+{
+  "name": "taskboard",
+  "version": "1.0.0",
+  "description": "A small full-stack task tracker: vanilla JS UI, Express REST API, SQLite storage.",
+  "private": true,
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "nodemon --watch server --watch db server/index.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.0.0",
+    "express": "^5.1.0",
+    "lodash": "^4.17.21",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.0"
+  }
+}

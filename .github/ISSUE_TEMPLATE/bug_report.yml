@@ -1,0 +1,85 @@
+name: Bug report
+description: Something in CodeAtlas does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem.
+
+        **Security problems** (a secret shown or stored, path traversal, SSRF, XSS, cross-site requests, ...)
+        must **not** be reported here. Use the repository's **Security** tab -> **Report a vulnerability**
+        (see `SECURITY.md`).
+
+        **Never paste** API keys, GitHub tokens, `.env` contents, the `data/` folder, or private source code.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you see, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Ideally with a bundled demo (TaskBoard / FilingQA) or a public repository link.
+      placeholder: |
+        1. Open demo "TaskBoard"
+        2. Go to Flows -> "Submit the task form"
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Import (GitHub link / private repo / folder / ZIP / local path)
+        - Architecture map / explorer
+        - Flows
+        - Code view / evidence links
+        - Concepts / explanations
+        - Ask (questions and answers)
+        - AI mode (Anthropic API)
+        - Learning / checks / mastery
+        - Changes / refresh
+        - Export
+        - Settings
+        - Installation / build / CI
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: ai
+    attributes:
+      label: AI mode
+      options:
+        - Offline (no AI)
+        - AI enabled
+        - Not sure
+  - type: input
+    id: version
+    attributes:
+      label: CodeAtlas version or commit
+      placeholder: e.g. 0.1.0 or a commit SHA
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node.js version (`node --version`), Python version (if relevant), browser.
+      placeholder: Windows 11, Node 26.13, Python 3.12, Chrome 140
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error messages or server log lines
+      description: CodeAtlas logs contain no secrets or source, but please check before pasting.
+      render: text
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I removed any secrets, tokens and private code from this report.
+          required: true
+        - label: I searched the existing issues for this problem.

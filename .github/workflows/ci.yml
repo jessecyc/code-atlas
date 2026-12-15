@@ -1,0 +1,76 @@
+# Continuous integration: type-check, build and security checks on every push and PR.
+# The tests are not part of this repository (docs/decisions.md, D-019): the maintainer runs them with
+# `npm run check` before pushing.
+name: CI
+
+on:
+  push:
+    branches: ['**'] # every branch push (tags do not trigger CI)
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: the workflow only reads the repository. No secrets are used by CI.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Typecheck and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies (exactly as locked)
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build the web UI
+        run: npm run build
+
+  security:
+    name: Secret scan and dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies (exactly as locked)
+        run: npm ci
+
+      # Uses CodeAtlas's own redaction engine on every committed file; prints file:line + secret type only.
+      - name: Secret scan
+        run: npm run scan:secrets
+
+      # BLOCKING for high/critical advisories in runtime dependencies (what `npm start` loads).
+      - name: Dependency audit (runtime, high/critical)
+        run: npm audit --omit=dev --audit-level=high
+
+      # Informational: dev/build tooling advisories are reported but do not fail CI.
+      - name: Dependency audit (all, informational)
+        continue-on-error: true
+        run: npm audit --audit-level=moderate

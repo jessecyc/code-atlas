@@ -1,0 +1,10 @@
+{
+  "id": "taskboard",
+  "name": "TaskBoard",
+  "description": "A small, real full-stack task tracker: a vanilla-JavaScript browser UI, an Express REST API with zod validation, and a SQLite database accessed through better-sqlite3. Version v2 adds an in-memory read-through cache and a task statistics endpoint.",
+  "archetype": "Full-stack web app (browser UI + REST API + SQLite)",
+  "versions": [
+    { "ref": "v1", "dir": "v1", "label": "v1 - initial version (UI, REST API, validation, SQLite)" },
+    { "ref": "v2", "dir": "v2", "label": "v2 - adds an in-memory task cache and GET /api/tasks/stats" }
+  ]
+}

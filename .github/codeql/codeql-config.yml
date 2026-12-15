@@ -1,0 +1,13 @@
+name: CodeAtlas CodeQL configuration
+
+# Security plus code-quality queries.
+queries:
+  - uses: security-and-quality
+
+# Only CodeAtlas's own code is analyzed. Excluded:
+#   demo/**        sample repositories that CodeAtlas *imports*
+#   build output   generated
+paths-ignore:
+  - demo/**
+  - web/dist/**
+  - '**/node_modules/**'

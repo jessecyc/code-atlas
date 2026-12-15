@@ -1,0 +1,59 @@
+# Line endings: every text file is stored in git with LF and checked out with LF
+# on every OS (Windows included), so tests, line numbers and hashes behave the
+# same in CI (Linux) and locally. Git detects text vs binary automatically.
+* text=auto eol=lf
+
+# Source and config (explicit, in case auto-detection is ever unsure)
+*.ts     text eol=lf
+*.tsx    text eol=lf
+*.mts    text eol=lf
+*.cts    text eol=lf
+*.js     text eol=lf
+*.jsx    text eol=lf
+*.mjs    text eol=lf
+*.cjs    text eol=lf
+*.py     text eol=lf
+*.json   text eol=lf
+*.jsonc  text eol=lf
+*.ipynb  text eol=lf
+*.md     text eol=lf
+*.yml    text eol=lf
+*.yaml   text eol=lf
+*.toml   text eol=lf
+*.css    text eol=lf
+*.html   text eol=lf
+*.sql    text eol=lf
+*.sh     text eol=lf
+*.txt    text eol=lf
+*.csv    text eol=lf
+*.svg    text eol=lf
+
+# Windows-only scripts keep CRLF
+*.cmd    text eol=crlf
+*.bat    text eol=crlf
+*.ps1    text eol=crlf
+
+# Binary files: never normalise or diff as text
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.ico    binary
+*.webp   binary
+*.avif   binary
+*.pdf    binary
+*.zip    binary
+*.gz     binary
+*.tgz    binary
+*.woff   binary
+*.woff2  binary
+*.ttf    binary
+*.otf    binary
+*.db     binary
+*.sqlite binary
+
+# GitHub presentation: the lockfile is generated (still diffable for review of
+# dependency changes); the demo apps are sample data and are excluded from the
+# repository language statistics.
+package-lock.json linguist-generated=true
+demo/**     linguist-vendored
