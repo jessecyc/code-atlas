@@ -444,3 +444,111 @@ Their own email address should not appear in the public history, in this commit 
 
 ### Open
 - Deleting the repository on GitHub, creating it again and pushing are the user's to do (see Chat 10).
+
+---
+
+## Chat 12 — 2026-12-15
+
+### What the user asked
+> i tried to use it. first the "what this project is" does not correctly capture the project. this is an excerpt of text from the readme of the project i provided and that is definitely not a good summary or overview of the project, if ai is required for this section to show correctly then disable it if api key is not provided by the user. second, why is the coverage not full, i.e. not all files analyzed? if that's your intention you should explain them, not leaving like this. if there is error look into the issue and fix it. for a lot of information if the contents would not be accurate without ai then disable those functionality and mark as available with AI. don't provide inaccurate guess. the recommended next part the blocks are clearly not designed well in terms of appearance. also categorizing d1 to d4/d5 is not intuitive enough. i want the app to be intuitive the users should not feel there is any barrier using this. apart from the problems above i want you to make this app more valuable in terms of providing information more organizedly and sturcturedly that genai in general would not easily achieve otherwise the user would just throw the whole folder for a random genai to analyze instead of using my app. i want you to also review the uiux and make it more intuitive, clear, easy to navigate and find where to use the main functionality. also you should check thoroughly and prevent potential flaws in the app both in terms of architecture and logical flow and ui/ux design.
+
+### How I understood it
+- Without an AI key, show only what the code proves or the author's own words, marked as a quote. Everything that needs judgement is "available with AI", and a key must really produce it.
+- Say honestly what was read and why some files are not read.
+- Replace the codes and jargon with plain words, fewer choices and fewer tabs.
+- Give what a general AI chat does not: complete, checkable lists with the exact line, a map, a check-up, what changed, and a short brief for other AI tools.
+- Look for flaws in the whole app, not only the ones named.
+
+### What was found (eight specialists, measured on four real projects and the demo)
+- "97 of 155 files" was not an error: all files were read, and 58 are documents, data and settings. The app did not say so.
+- The summary was the README's first paragraph. A key would not have helped, because the AI never wrote that section.
+- Many texts were guesses: ordinary questions without AI were answered correctly 6 times out of 33, and all 18 "documentation disagrees with the code" notes were wrong. Nearly all routes of one server showed the same wrong 107 steps.
+- The badly spaced boxes came from two style sheets using the same class name.
+- Large projects froze the app, and at about 10,000 files the import failed.
+
+### What was done (not in the app yet, see Chat 13)
+- A new design and contract, and round one of the rebuild: what the parsers find, what the project can do, the map, the facts, what was read, AI texts with checked quotes, reading in the background, and the new frame with six tabs.
+- Round two, the new screens, was started.
+- The clean commit from Chat 10 and 11 is on GitHub; the old history is gone.
+
+---
+
+## Chat 13 — 2026-12-15
+
+### What the user asked
+> pause here and remember exactly where you paused so next time you pick up exactly from here
+
+### How I understood it
+Stop now, lose nothing, and be able to continue from this exact point, also in a new conversation. Meanwhile the app must stay usable.
+
+### What was done
+- Stopped the eight builders of round two in the middle of their work, and all test servers. The app on port 4317 was left running.
+- Saved the unfinished redesign completely in the local git reference `refs/backup/redesign-wip`, with a second copy outside the project. A normal push does not send it. Restoring it was rehearsed in a throwaway copy: no differences.
+- Put this folder back to the published version with its own tests, because the unfinished code would have shown half-built screens and converted the database to a format this version cannot read. `npm run check` passes with 2,001 tests.
+- Wrote down where every builder stood, the next steps and the rules in Claude's own notes for this project (`redesign-notes/RESUME.md`, outside this folder).
+
+### Where to continue
+Say "continue the redesign". Next steps: restore the saved state, finish the eight screens, put them together, test with fresh eyes, update all guides, and only then replace the running app.
+
+---
+
+## Chat 14 — 2026-12-18
+
+### What the user asked
+> continue from where you dropped off last time
+
+### How I understood it
+Resume the redesign exactly at the pause (Chat 13) and carry on with the next steps: finish the new screens, put everything together, test with fresh eyes, update the guides.
+
+### What was done so far
+- Checked the folder first: only PROGRESS.md had changed since the pause, the README matched the published version, and GitHub still had the one clean commit.
+- Restored the paused work from the saved copy and proved it identical: no differences apart from this log, and the same numbers as at the pause (138 web type errors and 70 failing web tests, all in screens that were half-built).
+- Restarted the test server with the user's three projects, CodeAtlas itself and the TaskBoard demo, read by the current code.
+- Restarted the eight screen builders where each had stopped, with the same files, rules and notes.
+- All eight builders finished (Overview, Map and detailed diagram, What it can do, Facts, Code/Ask/Saved/Settings/Help, Learn screens and the learning server, plus the server "glue"). Every "used in this project" claim in Learn is now backed by a place in the code; the last sample of 60 was all correct.
+- Saved a second safety copy of that moment (local reference `refs/backup/redesign-round2`, plus a bundle file outside the project).
+- One integrator then merged everything and carried out all 28 requests the builders left for each other: old learning paths, practice checks, recommendations, focused flows, path finding and unused data fields removed; "Starts here" of a command now points at the line where the command is written; small layout fixes; the menu entry is now "Brief and report"; "Explain this part / connection / step" added (AI, sends nothing before a press). The database upgrade (still unreleased) drops the old recommendations table and turns saved places that pointed at old lessons into places that open Learn.
+- A test that failed only sometimes was a real bug (the time shown on a new AI explanation could differ by a millisecond from the stored one); fixed and made deterministic.
+- Checked myself after the merge: 0 type errors in all four parts, 2,611 of 2,611 tests pass, secret scan clean. Restarted the test server on the merged code with fresh data and looked at every main screen on three real projects.
+- Round three started: four independent reviewers (a person who never coded and a student; a developer plus look and accessibility at four widths, light and dark; an accuracy audit of the claims against the source files; code, security, upgrading a real format-2 database and very large projects). They only report; fixes follow.
+- All four reviews came back (reports kept outside the project in the redesign notes, folder round3). Main points: 366 claims checked, 320 correct, 5 wrong, 41 misleading (mostly "sometimes" stated as "always"); no safety answer; no backup before the database upgrade; some password forms not hidden; the brief could carry injected text; stopping the automatic re-read did not stick.
+- Three fixers started. The screens fixer finished (Find anything order, code search box, no ligatures, keyboard in menus and file tree, map lanes fit their boxes, phone-width bars, headings). The accuracy fixer and the security/upgrade/AI fixer were stopped part-way by the usage limit (resets 7:40 a.m. New York time). Their work so far is on disk; the type check is clean in all four parts.
+- Decision: with AI on, the project summary is still written by itself (as in the published version, behind a visible switch), but no longer restarted by settings changes, and a summary the user removed will not come back.
+- Saved copy of this moment: local reference `refs/backup/redesign-round3` plus a bundle outside the project.
+- Next: let the two stopped fixers finish, then round 3b (safety answer, English README paragraph, agent-graph steps, PDF reason, brief with the map), then documents, then `npm run check`.
+
+## Chat 15 — 2026-12-21
+
+### What the user asked
+> continue
+
+### How I understood it
+Carry on from the stop of Chat 14: finish the two interrupted fixes, then the missing pieces the newcomers needed, then the guides, the full check and the restart of the app.
+
+### What was done so far
+- Checked the folder: identical to the saved copy of 2026-12-18 apart from this log; 0 type errors; 2,673 of 2,673 tests pass. The computer had been restarted, so no CodeAtlas server was running.
+- Read the changes of the two interrupted fixers before letting them go on (no new dependencies, no network calls). Read the database upgrade in full: a complete copy is written next to the database before the first change, an earlier copy is never overwritten, and nothing is changed when the copy cannot be written.
+- Both fixers continue from where they stopped.
+- Both interrupted fixers finished: all 18 accuracy findings, and the security, upgrade and AI-trigger findings. Checked afterwards: 0 type errors, 2,707 of 2,707 tests. Safety copy renewed (`refs/backup/redesign-round3` = 155c551, bundle outside the project).
+- Did the small leftovers myself: Map and tour no longer promise a reading again that was stopped; "Large projects take several minutes" while adding a project; the band's icon stays beside its text on phones.
+- Looked at all main screens again on a frozen copy with the five projects.
+- Guides rewritten for the new app: README, user guide, AI guide; updated: installation (update, going back, large projects, new messages), security and privacy, architecture, capability matrix, traceability, plan, contributing; five new decisions (D-020 to D-024).
+- The one-click starter now shows where the copy of the projects is that is made before a database upgrade (it hid that line).
+- Round 3b started, two fixers: (1) steps of agent graphs such as LangGraph, alternatives, commands on the map; (2) "Before you run it" with "Is it safe to run?", the author's English words for a README in another language, why PDFs are not read, small leftovers and unused code.
+- Both 3b fixers finished: "Before you run it" (Facts, Overview row, Ask "Is it safe to run?"), the author's English paragraph, PDFs named with the reason, "Found on this line", one name "Check-up", unused code removed; agent graphs and alternatives as steps, commands on the map, notebooks first. Connected the last pieces myself.
+- Upgrade tried on a realistic old-format database: every row kept, copy written first, projects read again by themselves, no errors. Going back tried as the guide describes: the old version opened the copy.
+- New README pictures taken from the practice project. Bug report form and publishing guide updated.
+- A second, independent truth audit: 12 of the first 18 findings fully fixed, 6 partly; 30 random claims all correct; no sentence judges safety; but new faults, mostly in the newest sections (for example a site called "not contacted" that a start script downloads from, and a project that updates itself at every start, which was not mentioned). Two last fixers work on all of them (list: accuracy2.md in the redesign notes).
+- Both last fixers finished every item of the second audit: conditions are only left out when something happens on every way through the code; a repeated step keeps its effects; sites that are contacted are never called "not contacted"; AI models that a setting turns on say so; "Before you run it" now also names self-updates (and how to switch them off), microphone and camera, Docker ports, helper scripts and downloads; the brief says where the author describes the project. Every changed statement was compared with the old state by script, and all that became stronger were checked against the source.
+- Removed the names of real projects from code comments and from this log.
+- Built exactly the files that would be published, on their own: types and web pages are fine.
+- `npm run check` passed: types, 2,808 tests in 106 files, build, secret scan.
+- Started the user's app on port 4317 with the new version. Their database was upgraded from format 2 to 6 with every row kept; the copy from before is `data/codeatlas.before-format-6.db`. One of their projects was opened and read again by itself without errors.
+- Not committed and not pushed: the user does that themself (commands given in the chat).
+
+### Known limits
+- Programs that are only asked for their version count as "started". What a library contacts by itself cannot be seen.
+- A setting is named as the condition only when the code compares it with a fixed text or switches on it directly.
+- Reading a very large folder (14,353 files) takes about ten minutes and up to 4.5 GB of memory. Reading is 5 to 20% slower than before the last round of truth checks.
+- Texts by AI were only tested with a stand-in, never with the real service (no key was used).
+- The Mac start steps have still not been tried on a real Mac.

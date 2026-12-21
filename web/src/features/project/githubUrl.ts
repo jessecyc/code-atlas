@@ -129,7 +129,7 @@ export function checkRef(ref: string): string | null {
     r.endsWith('.lock') ||
     r.split('/').some((seg) => seg.startsWith('.'))
   ) {
-    return 'That is not a valid branch, tag or commit name (letters, digits, “.”, “_”, “-”, “+” and “/” only).';
+    return 'A branch, tag or commit has only letters, digits and the signs . _ - + and /.';
   }
   return null;
 }
@@ -142,15 +142,15 @@ export function normalizeSubdir(input: string): { value: string; error: null } |
   const raw = input.trim();
   if (!raw) return { value: '', error: null };
   if (raw.length > 400) return { value: null, error: 'That folder path is too long.' };
-  if (CONTROL_RE.test(raw)) return { value: null, error: 'The folder path contains control characters.' };
+  if (CONTROL_RE.test(raw)) return { value: null, error: 'The folder has characters in its name that cannot be used here.' };
   if (/^[A-Za-z]:/.test(raw) || raw.startsWith('\\\\')) {
-    return { value: null, error: 'Enter a folder inside the repository (for example packages/api), not a path on this computer.' };
+    return { value: null, error: 'Type a folder inside the project, for example packages/api, not its whole path.' };
   }
   const segs = raw
     .replace(/\\/g, '/')
     .split('/')
     .filter((s) => s !== '' && s !== '.');
-  if (segs.some((s) => s === '..')) return { value: null, error: 'The folder path cannot go up (“..”).' };
+  if (segs.some((s) => s === '..')) return { value: null, error: 'The folder must be inside the project. Its path cannot go up with “..”.' };
   if (segs.some((s) => s.trim() !== s)) return { value: null, error: 'Folder names cannot start or end with spaces.' };
   return { value: segs.join('/'), error: null };
 }
@@ -162,10 +162,10 @@ function validName(s: string, re: RegExp): boolean {
 /** Parse anything a user may paste: a github.com page URL, "owner/repo", or an SSH clone URL. */
 export function parseGitHubInput(input: string): GitHubParseResult {
   let text = input.trim();
-  if (!text) return fail('Enter a GitHub repository URL, for example https://github.com/owner/repository.');
-  if (text.length > MAX_INPUT) return fail('That URL is too long.');
-  if (CONTROL_RE.test(text) || /\s/.test(text)) return fail('The URL contains spaces or control characters. Paste the address exactly as shown in the browser.');
-  if (text.includes('\\')) return fail('The URL contains backslashes. Use forward slashes, as in https://github.com/owner/repository.');
+  if (!text) return fail('Paste a link to a project, for example https://github.com/owner/project.');
+  if (text.length > MAX_INPUT) return fail('This link is too long.');
+  if (CONTROL_RE.test(text) || /\s/.test(text)) return fail('A link has no spaces. Copy it from the address line of your browser.');
+  if (text.includes('\\')) return fail('A link has no backslashes. Example: https://github.com/owner/project.');
 
   // SSH clone URL: git@github.com:owner/repo(.git)
   const ssh = /^(?:ssh:\/\/)?git@github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(text);
@@ -179,28 +179,28 @@ export function parseGitHubInput(input: string): GitHubParseResult {
   try {
     u = new URL(text);
   } catch {
-    return fail('This does not look like a GitHub address. Use https://github.com/owner/repository or owner/repository.');
+    return fail('This is not a link to GitHub. Example: https://github.com/owner/project.');
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return fail('Use an https://github.com/… address.');
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return fail('A link to GitHub starts with https://github.com/.');
   const host = u.hostname.toLowerCase();
-  if (host === 'gist.github.com') return fail('Gists are not supported. Use a repository URL (https://github.com/owner/repository).');
+  if (host === 'gist.github.com') return fail('Gists cannot be read. Use a link to a project, like https://github.com/owner/project.');
   if (host === 'raw.githubusercontent.com' || host === 'api.github.com' || host === 'codeload.github.com') {
-    return fail('That is a file or download link. Paste the repository page URL instead (https://github.com/owner/repository).');
+    return fail('This link leads to a single file or a download. Use the page of the project, like https://github.com/owner/project.');
   }
   if (host !== 'github.com' && host !== 'www.github.com') {
-    return fail('Only github.com repositories can be imported by URL. For other hosts, download a ZIP and upload it.');
+    return fail('Only links to github.com work here. For a project from another site, download it as a ZIP file and add that.');
   }
-  if (u.username || u.password) return fail('Remove the user name or password from the URL; CodeAtlas never takes credentials in a link.');
-  if (u.port) return fail('GitHub URLs do not use a port number. Remove the “:port” part.');
+  if (u.username || u.password) return fail('Take the user name and password out of the link. CodeAtlas does not need them.');
+  if (u.port) return fail('A link to GitHub has no port number. Take out the part after the colon.');
   const segs = u.pathname.split('/').filter(Boolean);
-  if (!segs.length) return fail('Include the owner and the repository: https://github.com/owner/repository.');
-  if (segs[0].includes('%') || (segs[1] ?? '').includes('%')) return fail('The owner or repository name contains encoded characters (%), which GitHub does not use.');
+  if (!segs.length) return fail('The link needs an owner and a project: https://github.com/owner/project.');
+  if (segs[0].includes('%') || (segs[1] ?? '').includes('%')) return fail('The name of the owner or the project has a % in it, which GitHub does not use.');
   const owner = segs[0];
-  if (RESERVED_OWNERS.has(owner.toLowerCase())) return fail('That is a GitHub site page, not a repository. Open the repository and copy its address.');
-  if (!validName(owner, OWNER_RE)) return fail('The owner name in the URL contains characters GitHub does not allow.');
-  if (segs.length < 2) return fail(`That is the page of “${owner}”. Add the repository name: https://github.com/${owner}/<repository>.`);
+  if (RESERVED_OWNERS.has(owner.toLowerCase())) return fail('This is a page of GitHub itself, not a project. Open the project and copy its link.');
+  if (!validName(owner, OWNER_RE)) return fail('The name of the owner has characters that GitHub does not allow.');
+  if (segs.length < 2) return fail(`This is the page of “${owner}”. Open one of the projects there and copy its link.`);
   const repo = segs[1].replace(/\.git$/i, '');
-  if (!validName(repo, REPO_RE)) return fail('The repository name in the URL contains characters GitHub does not allow.');
+  if (!validName(repo, REPO_RE)) return fail('The name of the project has characters that GitHub does not allow.');
 
   const repoUrl = `https://github.com/${owner}/${repo}`;
   const base: GitHubPreview = {
@@ -221,16 +221,16 @@ export function parseGitHubInput(input: string): GitHubParseResult {
   if (!section) return { ok: true, value: base };
 
   if ((section === 'tree' || section === 'blob') && rest.length) {
-    if (section === 'blob' && rest.length < 2) return fail('A /blob/ link must name a branch and a file.');
+    if (section === 'blob' && rest.length < 2) return fail('The link ends too early. Copy it again from the page of the file.');
     const parts: string[] = [];
     for (const raw of rest) {
       let d = raw;
       try {
         d = decodeURIComponent(raw);
       } catch {
-        return fail('The link contains malformed percent-encoding (%).');
+        return fail('A part of the link with % is damaged. Copy it again.');
       }
-      if (d === '.' || d === '..' || /[/\\]/.test(d) || CONTROL_RE.test(d)) return fail('The link contains an unsafe path segment.');
+      if (d === '.' || d === '..' || /[/\\]/.test(d) || CONTROL_RE.test(d)) return fail('The link has a folder name that cannot be used. Copy it again.');
       parts.push(d);
     }
     const refErr = checkRef(parts[0]);
@@ -257,7 +257,7 @@ export function parseGitHubInput(input: string): GitHubParseResult {
 
   if (section === 'commit' && rest.length) {
     const sha = rest[0];
-    if (!SHA_RE.test(sha)) return fail('A commit link must end with a commit SHA (7–64 hexadecimal characters).');
+    if (!SHA_RE.test(sha)) return fail('A link to a commit ends with its number. Copy it again from the page of the commit.');
     return { ok: true, value: { ...base, kind: 'commit', ref: sha, impliedRef: sha } };
   }
   if (section === 'releases' && rest[0] === 'tag' && rest.length >= 2) {
@@ -282,6 +282,8 @@ export interface GitHubImportPlan {
   versionNote: 'entered' | 'from-link' | 'assumed' | 'default';
   folder: string;
   folderNote: 'entered' | 'from-link' | 'assumed' | 'whole';
+  /** the version and folder as they stand in the link, while only GitHub can tell one from the other */
+  unsplit: string | null;
   /** extra explanations to show under the preview */
   notes: string[];
 }
@@ -316,12 +318,12 @@ export function planGitHubImport(p: GitHubPreview, explicitRef: string, explicit
   if (ref) {
     version = ref;
     versionNote = 'entered';
-    if (p.ref && !refFromLink && p.ref !== ref) notes.push(`The branch, tag or commit you entered replaces “${p.ref}” from the link.`);
+    if (p.ref && !refFromLink && p.ref !== ref) notes.push(`The version you typed is used instead of “${p.ref}” from the link.`);
   } else if (p.ref) {
     version = p.kind === 'commit' ? p.ref.slice(0, 12) : p.ref;
     versionNote = p.ambiguous ? 'assumed' : 'from-link';
   } else {
-    version = 'default branch';
+    version = 'main version';
     versionNote = 'default';
   }
 
@@ -334,27 +336,27 @@ export function planGitHubImport(p: GitHubPreview, explicitRef: string, explicit
     folder = linkFolder;
     folderNote = linkAssumed ? 'assumed' : 'from-link';
   } else {
-    folder = 'whole repository';
+    folder = 'whole project';
     folderNote = 'whole';
   }
 
   if (linkAssumed && !ref) {
     notes.push(
-      `Branch names can contain “/” (for example feature/login), so reading “${p.ref}” as the branch is a best guess. The server checks the repository’s branches and tags and splits the link correctly.`,
+      'The name of a version can have a “/” in it, so the link alone does not say where it ends and the folder begins. CodeAtlas asks GitHub.',
     );
   }
   if (p.kind === 'blob' && p.file) {
     notes.push(
       sub
-        ? `The link points at the file “${p.file}”; the sub-folder you entered is analyzed instead of the file’s folder.`
-        : `The link points at the file “${p.file}”. CodeAtlas analyzes the folder that contains it${linkFolder ? '' : ' (here: the whole repository)'}, not just this one file.`,
+        ? `The link leads to the file “${p.file}”. The folder you typed is read instead.`
+        : `The link leads to the file “${p.file}”. CodeAtlas reads the folder it is in${linkFolder ? '' : ', here the whole project'}.`,
     );
   }
   if (p.kind === 'page' && p.page) {
-    notes.push(`The link points at ${p.page}; CodeAtlas imports the repository’s code${p.impliedRef ? ` at “${p.impliedRef}”` : ''}.`);
+    notes.push(`The link leads to ${p.page}. CodeAtlas reads the code of the project${p.impliedRef ? ` in the version “${p.impliedRef}”` : ''}.`);
   }
-  if (p.kind === 'release' && p.ref) notes.push(`Release links import the code at the release tag “${p.ref}”.`);
-  return { request, repository: `${p.owner}/${p.repo}`, version, versionNote, folder, folderNote, notes };
+  if (p.kind === 'release' && p.ref) notes.push(`This is the code as it was published under “${p.ref}”.`);
+  return { request, repository: `${p.owner}/${p.repo}`, version, versionNote, folder, folderNote, unsplit: versionNote === 'assumed' ? p.refPath : null, notes };
 }
 
 /**
@@ -365,19 +367,19 @@ export function checkGitHubToken(input: string): { error: string | null; warning
   const t = input.trim();
   if (!t) return { error: null, warning: null };
   if (/^(bearer|token)\s/i.test(t)) return { error: 'Paste only the token itself, without “Bearer” or “token” in front.', warning: null };
-  if (/\s/.test(t)) return { error: 'The token contains spaces or line breaks. Copy it again from GitHub.', warning: null };
-  if (!/^[A-Za-z0-9_]+$/.test(t)) return { error: 'That does not look like a GitHub token (only letters, digits and “_”).', warning: null };
-  if (t.length < 20) return { error: 'That token is too short. Copy the whole token from GitHub.', warning: null };
-  if (t.length > 255) return { error: 'That token is too long. Copy only the token.', warning: null };
+  if (/\s/.test(t)) return { error: 'The token has spaces or line breaks in it. Copy it again from GitHub.', warning: null };
+  if (!/^[A-Za-z0-9_]+$/.test(t)) return { error: 'This is not a token from GitHub. It has only letters, digits and “_”.', warning: null };
+  if (t.length < 20) return { error: 'This token is too short. Copy all of it from GitHub.', warning: null };
+  if (t.length > 255) return { error: 'This is too long for a token. Copy only the token.', warning: null };
   if (t.startsWith('github_pat_')) return { error: null, warning: null };
   if (t.startsWith('ghp_') || /^[0-9a-f]{40}$/.test(t)) {
     return {
       error: null,
-      warning: 'This is a classic token. It works, but it needs the “repo” scope, which grants read and write access to all your private repositories — more than CodeAtlas needs. A fine-grained token (github_pat_…) is safer.',
+      warning: 'This is a classic token. It works, but it can also change all your private projects, and CodeAtlas only needs to read. A fine-grained token (github_pat_…) is safer.',
     };
   }
   if (/^gh[ousr]_/.test(t)) {
-    return { error: null, warning: 'This looks like an OAuth or app token. A fine-grained personal access token (github_pat_…) with read-only access is recommended.' };
+    return { error: null, warning: 'This token was made for another app. A fine-grained token (github_pat_…) that can only read is safer.' };
   }
-  return { error: null, warning: 'This does not look like a current GitHub token format (github_pat_… or ghp_…). It will be checked with GitHub after saving.' };
+  return { error: null, warning: 'Tokens from GitHub start with github_pat_ or ghp_. CodeAtlas asks GitHub about this one after saving.' };
 }

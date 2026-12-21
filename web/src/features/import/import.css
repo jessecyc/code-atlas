@@ -1,0 +1,202 @@
+/* Adding a project (features/import, features/project/sourceInputs.tsx, GitHubRepoPicker.tsx). */
+
+.add-project {
+  display: grid;
+  gap: var(--s-4);
+  max-width: 760px;
+}
+.add-hint {
+  display: block;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--text-2);
+}
+.add-hint.error {
+  color: var(--danger);
+}
+.add-more summary {
+  width: fit-content;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--accent-text);
+}
+.add-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  align-items: start;
+  gap: var(--s-4) var(--s-6);
+  margin-top: var(--s-3);
+}
+.add-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.add-privacy {
+  display: flex;
+  gap: var(--s-2);
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.add-privacy > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ok);
+}
+
+/* ---------- dropping or choosing ---------- */
+.source-input {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-3);
+}
+.source-input > * {
+  width: 100%;
+}
+.source-input > .ui-link {
+  width: auto;
+}
+.drop-area {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--s-4);
+  min-height: 232px;
+  padding: var(--s-6) var(--s-5);
+  border: 1.5px dashed var(--border-control);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.drop-area.filled {
+  justify-items: start;
+  min-height: 0;
+  padding: var(--s-5);
+  border: 1px solid var(--border);
+}
+.drop-area.over {
+  border: 1.5px solid var(--accent);
+  background: var(--accent-soft);
+}
+.drop-invitation {
+  display: grid;
+  justify-items: center;
+  gap: var(--s-2);
+  text-align: center;
+  color: var(--text-2);
+}
+.drop-invitation > svg {
+  color: var(--accent);
+}
+.drop-invitation strong {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--text);
+}
+.drop-invitation p {
+  margin: var(--s-2) 0 0;
+  max-width: 48ch;
+  font-size: var(--text-sm);
+  text-wrap: balance;
+}
+.folder-summary {
+  display: grid;
+  gap: var(--s-2);
+  width: 100%;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.folder-summary p {
+  margin: 0;
+}
+.folder-summary ul {
+  margin: var(--s-1) 0 0;
+  padding-left: 1.2em;
+}
+.folder-summary .choice {
+  margin-top: var(--s-2);
+}
+.folder-summary-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s-2);
+}
+.folder-summary-name > svg {
+  color: var(--accent);
+}
+.folder-summary-name strong {
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* ---------- GitHub ---------- */
+.add-github {
+  display: grid;
+  gap: var(--s-4);
+}
+.add-plan p {
+  margin: 0;
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+.add-plan .add-hint {
+  margin-top: var(--s-1);
+  font-size: var(--text-sm);
+}
+.repo-access {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+p.repo-access {
+  display: block;
+}
+.repo-access-list {
+  flex-basis: 100%;
+}
+.repo-picker {
+  display: grid;
+  gap: var(--s-3);
+}
+.repo-none {
+  margin: 0;
+}
+
+/* ---------- reading ---------- */
+.add-progress {
+  max-width: 760px;
+}
+.add-progress h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+.add-progress > p {
+  margin: 2px 0 var(--s-4);
+  color: var(--text-2);
+}
+.add-progress > .job-panel,
+.add-progress > .add-sending {
+  margin-top: var(--s-3);
+}
+.add-sending {
+  display: grid;
+  gap: var(--s-2);
+  font-size: var(--text-md);
+}
+
+@media (max-width: 640px) {
+  .repo-when {
+    display: none;
+  }
+}

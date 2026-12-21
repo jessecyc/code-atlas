@@ -27,13 +27,15 @@ import type {
   ProjectListResponse,
   ProjectSource,
 } from '@codeatlas/shared';
+import { ANALYSIS_VERSION } from '@codeatlas/shared';
 import { parseGitHubUrl } from '../import/index.js';
 import { resolveGitHubTarget, validateRef, type GitHubTarget } from '../import/github.js';
 import { normalizeSubdir } from '../import/subdir.js';
-import { publicJob, publicRevision, newId, ACTIVE_STATUSES } from '../db/index.js';
+import { onAiAccessChanged } from '../ai/runs.js';
+import { publicRevision, newId, ACTIVE_STATUSES, type JobRow, type RevisionRow } from '../db/index.js';
 import { readDemoManifest, resolveDemoVersion } from '../jobs/demos.js';
-import { cancelJob, createSourceJob, retryJob } from '../jobs/service.js';
-import { uploadDirFor } from '../jobs/uploads.js';
+import { cancelJob, createSourceJob, jobView, retryJob } from '../jobs/service.js';
+import { removeDir, uploadDirFor } from '../jobs/uploads.js';
 import { deleteProject, deleteRevision } from '../services/deletion.js';
 import { track } from '../services/telemetry.js';
 import type { AppContext } from '../services/types.js';
@@ -84,7 +86,7 @@ function checkLocalSubdir(root: string, subdir: string): string {
       }
     }
     if (!match || !st) {
-      throw new ApiHttpError(400, 'subdir_not_found', `The sub-folder "${subdir}" does not exist in the selected folder.`, 'Check the sub-folder path (relative to the folder, with forward slashes), or leave it empty to analyze the whole folder.');
+      throw new ApiHttpError(400, 'subdir_not_found', `The sub-folder "${subdir}" does not exist in the selected folder.`, 'Check the sub-folder path (relative to the folder, with forward slashes), or leave it empty to read the whole folder.');
     }
     if (st.isSymbolicLink() || !st.isDirectory()) {
       throw new ApiHttpError(400, 'subdir_not_directory', `"${subdir}" is not a folder (or is a link, which CodeAtlas never follows).`, 'Enter a real folder inside the selected folder.');
@@ -95,6 +97,17 @@ function checkLocalSubdir(root: string, subdir: string): string {
   return actual.join('/');
 }
 
+/**
+ * Was the version in use read by another CodeAtlas, so that reading it again gives better facts? Pages that see this
+ * ask for it by themselves, so it is not said again after such an attempt failed or was canceled: the user decides then.
+ */
+function isOutdated(active: RevisionRow | null, latest: JobRow | null): boolean {
+  if (!active || active.analysisVersion === ANALYSIS_VERSION) return false;
+  const tried = latest?.kind === 'reanalyze' && latest.revisionId === active.id && latest.provenance.analysisVersion === ANALYSIS_VERSION;
+  const gaveUp = latest?.status === 'canceled' || (latest?.status === 'failed' && latest.issues.at(-1)?.code !== 'interrupted');
+  return !(tried && gaveUp);
+}
+
 export function projectDetail(ctx: AppContext, project: Project): ProjectDetailResponse {
   const revisions = ctx.repos.projects.listRevisions(project.id);
   const active = revisions.find((r) => r.id === project.activeRevisionId) ?? null;
@@ -103,7 +116,8 @@ export function projectDetail(ctx: AppContext, project: Project): ProjectDetailR
     project,
     revisions: revisions.map(publicRevision),
     activeRevision: active ? publicRevision(active) : null,
-    latestJob: latest ? publicJob(latest) : null,
+    latestJob: latest ? jobView(ctx, latest) : null,
+    analysisOutdated: isOutdated(active, latest),
   };
 }
 
@@ -116,8 +130,8 @@ function ensureNoActiveJob(ctx: AppContext, projectId: string): void {
     throw new ApiHttpError(
       409,
       'job_in_progress',
-      'An analysis is already queued or running for this project.',
-      'Wait for it to finish, or cancel it first.',
+      'This project is being read already.',
+      'Wait until it has finished, or cancel it first.',
     );
   }
 }
@@ -127,7 +141,7 @@ function localPathGuard(ctx: AppContext): void {
     throw new ApiHttpError(
       403,
       'local_path_disabled',
-      'Importing from a server-side folder path is disabled on this server.',
+      'Importing a folder by its path is switched off.',
       ctx.opts.localPathDisabledReason ?? 'Upload the folder or a ZIP archive instead.',
     );
   }
@@ -175,7 +189,12 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
       projects: projects.map((p) => {
         const active = p.activeRevisionId ? ctx.repos.projects.getRevision(p.id, p.activeRevisionId) : null;
         const latest = (p.latestJobId ? ctx.repos.jobs.get(p.id, p.latestJobId) : null) ?? null;
-        return { ...p, activeRevision: active ? publicRevision(active) : null, latestJob: latest ? publicJob(latest) : null };
+        return {
+          ...p,
+          activeRevision: active ? publicRevision(active) : null,
+          latestJob: latest ? jobView(ctx, latest) : null,
+          analysisOutdated: isOutdated(active, latest),
+        };
       }),
     };
   });
@@ -203,7 +222,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
       const job = createSourceJob(ctx, project, source, { refresh: false, uploadDir: dir.rel, jobId });
       track(ctx, { name: 'import.created', projectId, code: up.kind });
       reply.status(202);
-      return { project: ctx.repos.projects.get(projectId)!, revision: null, job: publicJob(job) };
+      return { project: ctx.repos.projects.get(projectId)!, revision: null, job: jobView(ctx, job) };
     }
 
     const body = parse(importJson, req.body ?? {});
@@ -276,7 +295,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const job = createSourceJob(ctx, project, source, { refresh: false, jobId });
     track(ctx, { name: 'import.created', projectId, code: body.kind });
     reply.status(202);
-    return { project: ctx.repos.projects.get(projectId)!, revision: null, job: publicJob(job) };
+    return { project: ctx.repos.projects.get(projectId)!, revision: null, job: jobView(ctx, job) };
   });
 
   // ---------------------------------------------------------------- project
@@ -296,6 +315,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
       aiConsent: patch.aiConsent,
       lastView: patch.lastView,
     }, { touch: patch.lastView === undefined || Object.keys(patch).length > 1 });
+    if (patch.aiConsent !== undefined && patch.aiConsent !== project.aiConsent) onAiAccessChanged(ctx, project.id);
     return updated!;
   });
 
@@ -316,18 +336,22 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
 
     if (req.isMultipart()) {
       if (project.source.kind !== 'zip' && project.source.kind !== 'folder') {
-        throw new ApiHttpError(400, 'source_mismatch', 'This project was not imported from an upload.', 'Refresh without uploading files.');
+        throw new ApiHttpError(400, 'source_mismatch', 'This project was not imported from an upload.', 'Update without uploading files.');
       }
       const dir = uploadDirFor(ctx.opts.dataDir, project.id, jobId);
       const up = await receiveUpload(ctx, req, dir.abs);
+      try {
+        // an upload takes a while: another refresh may have started, or the project may be gone
+        requireProject(ctx, project.id);
+        ensureNoActiveJob(ctx, project.id);
+      } catch (err) {
+        removeDir(dir.abs);
+        throw err;
+      }
       uploadDir = dir.rel;
       source = uploadSource(up);
-      if (up.ignorePatterns || up.aiConsent !== null) {
-        ctx.repos.projects.update(project.id, {
-          ignorePatterns: up.ignorePatterns ?? undefined,
-          aiConsent: up.aiConsent ?? undefined,
-        });
-      }
+      ctx.repos.projects.update(project.id, { ignorePatterns: up.ignorePatterns ?? undefined, aiConsent: up.aiConsent ?? undefined });
+      if (up.aiConsent !== null && up.aiConsent !== project.aiConsent) onAiAccessChanged(ctx, project.id);
     } else {
       const body = parse(refreshJson, req.body ?? {});
       const src = project.source;
@@ -335,8 +359,8 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         throw new ApiHttpError(
           400,
           'invalid_request',
-          'Choose either a branch, tag or commit, or "use the default branch" — not both.',
-          'Clear the version field to follow the default branch, or untick "use the default branch".',
+          'Choose either a branch, tag or commit, or the default branch, not both.',
+          'Empty the version field to follow the default branch, or untick "use the default branch".',
         );
       }
       if ((body.useDefaultBranch || body.subdir !== undefined) && src.kind !== 'github' && src.kind !== 'local-path') {
@@ -344,7 +368,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
           400,
           'invalid_request',
           body.subdir !== undefined ? 'A sub-folder can only be changed for GitHub and local-folder projects.' : 'Only GitHub projects have a default branch.',
-          'Refresh without these options, or import the source again.',
+          'Update without these options, or import the project again.',
         );
       }
       switch (src.kind) {
@@ -353,13 +377,13 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
           throw new ApiHttpError(
             400,
             'upload_required',
-            'This project was imported from an upload; refreshing needs the updated files.',
-            'Upload the new ZIP archive or folder (multipart refresh).',
+            'This project came from an upload, so updating it needs the new files.',
+            'Choose "Update" and upload the new ZIP file or folder.',
           );
         case 'local-path': {
           localPathGuard(ctx);
           if (body.ref || body.useDefaultBranch) {
-            throw new ApiHttpError(400, 'invalid_request', 'A local folder has no branches or tags to choose from.', 'Refresh without a version; CodeAtlas reads the folder as it is on disk.');
+            throw new ApiHttpError(400, 'invalid_request', 'A local folder has no branches or tags to choose from.', 'Update without a version. CodeAtlas reads the folder as it is now.');
           }
           let subdir = refreshSubdir(body.subdir);
           // validated against the disk now (like an import), with the on-disk spelling
@@ -401,7 +425,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const job = createSourceJob(ctx, fresh, source, { refresh: true, uploadDir, jobId });
     track(ctx, { name: 'refresh.created', projectId: project.id, code: source.kind });
     reply.status(202);
-    return { project: ctx.repos.projects.get(project.id)!, revision: null, job: publicJob(job) };
+    return { project: ctx.repos.projects.get(project.id)!, revision: null, job: jobView(ctx, job) };
   });
 
   // ---------------------------------------------------------------- jobs
@@ -411,15 +435,15 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const p = parse(jobParams, req.params, 'params');
     const project = requireProject(ctx, p.id);
     const job = ctx.repos.jobs.get(project.id, p.jobId);
-    if (!job) throw notFound('Job', 'Open the project page to see its latest job.');
+    if (!job) throw notFound('This step', 'Open the project to see what it is doing now.');
     return { project, job };
   }
 
-  app.get('/api/projects/:id/jobs/:jobId', async (req): Promise<AnalysisJob> => publicJob(jobFrom(req).job));
+  app.get('/api/projects/:id/jobs/:jobId', async (req): Promise<AnalysisJob> => jobView(ctx, jobFrom(req).job));
 
   app.post('/api/projects/:id/jobs/:jobId/cancel', async (req): Promise<AnalysisJob> => {
     const { project, job } = jobFrom(req);
-    return publicJob(cancelJob(ctx, project, job));
+    return jobView(ctx, cancelJob(ctx, project, job));
   });
 
   app.post('/api/projects/:id/jobs/:jobId/retry', async (req, reply): Promise<ImportResponse> => {
@@ -427,7 +451,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     ensureNoActiveJob(ctx, project.id);
     const next = retryJob(ctx, project, job);
     reply.status(202);
-    return { project: ctx.repos.projects.get(project.id)!, revision: null, job: publicJob(next) };
+    return { project: ctx.repos.projects.get(project.id)!, revision: null, job: jobView(ctx, next) };
   });
 
   // ---------------------------------------------------------------- revisions
@@ -437,9 +461,9 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const p = parse(revParams, req.params, 'params');
     const project = requireProject(ctx, p.id);
     const revision = ctx.repos.projects.getRevision(project.id, p.rev);
-    if (!revision) throw new ApiHttpError(404, 'revision_not_found', 'Revision not found in this project.');
+    if (!revision) throw new ApiHttpError(404, 'revision_not_found', 'This version no longer exists.');
     if (!revision.outcome) {
-      throw new ApiHttpError(409, 'revision_not_ready', 'This revision has no completed analysis.', 'Wait for the analysis to finish.');
+      throw new ApiHttpError(409, 'revision_not_ready', 'This version is still being read.', 'Wait until it has finished.');
     }
     const entry = ctx.bundles.get(project.id, revision.id);
     ctx.repos.db.tx(() => {
@@ -457,17 +481,17 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const p = parse(revParams, req.params, 'params');
     const project = requireProject(ctx, p.id);
     const revision = ctx.repos.projects.getRevision(project.id, p.rev);
-    if (!revision) throw new ApiHttpError(404, 'revision_not_found', 'Revision not found in this project.');
+    if (!revision) throw new ApiHttpError(404, 'revision_not_found', 'This version no longer exists.');
     if (revision.isActive || project.activeRevisionId === revision.id) {
-      throw new ApiHttpError(409, 'revision_active', 'The active revision cannot be deleted.', 'Activate another revision first, or delete the whole project.');
+      throw new ApiHttpError(409, 'revision_active', 'The version in use cannot be deleted.', 'Switch to another version first, or delete the whole project.');
     }
     const all = ctx.repos.projects.listRevisions(project.id);
     if (all.length <= 1) {
-      throw new ApiHttpError(409, 'revision_only', 'The only revision of a project cannot be deleted.', 'Delete the whole project instead.');
+      throw new ApiHttpError(409, 'revision_only', 'The only version of a project cannot be deleted.', 'Delete the whole project instead.');
     }
     const running = ctx.repos.jobs.listForProject(project.id).some((j) => ACTIVE_STATUSES.includes(j.status) && j.revisionId === revision.id);
     if (running || !revision.outcome) {
-      throw new ApiHttpError(409, 'revision_busy', 'This revision is still being analyzed.', 'Wait for the job to finish or cancel it.');
+      throw new ApiHttpError(409, 'revision_busy', 'This version is still being read.', 'Wait until it has finished, or cancel it.');
     }
     return deleteRevision(ctx, project, revision);
   });

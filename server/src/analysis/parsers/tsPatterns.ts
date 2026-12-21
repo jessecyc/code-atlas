@@ -9,25 +9,27 @@
  */
 import ts from 'typescript';
 import type {
+  ParsedCliCommand,
   ParsedDataAccess,
   ParsedHttpCall,
   ParsedMessaging,
   ParsedRoute,
-  ParsedUiHandler,
   SymbolInfo,
 } from '@codeatlas/shared';
-import { HTML_TAGS, basename, collapse, isStatusCode, joinRoutePath } from './common.js';
+import { aiOperation, isAiFunction } from './aiProviders.js';
+import { basename, collapse, isStatusCode, joinRoutePath } from './common.js';
+import { withBase } from './requests.js';
 import { jsPackageName, resolveJsSpecifier } from './resolve.js';
 import { classifySql, looksLikeSql } from './sql.js';
 import { addEmbeddedTables, type JsExtractor } from './typescript.js';
 import {
-  containsCall,
   exprPath,
   fnSummary,
   isFunctionLike,
   literalText,
   numericLiteral,
   objProp,
+  parameterDefault,
   propName,
   rootIdent,
   unwrap,
@@ -87,74 +89,8 @@ const FS_READ = new Set(['readFile', 'readFileSync', 'createReadStream', 'readdi
 const FS_WRITE = new Set(['writeFile', 'writeFileSync', 'appendFile', 'appendFileSync', 'createWriteStream', 'mkdir', 'mkdirSync', 'unlink', 'unlinkSync', 'rm', 'rmSync', 'rmdir', 'rmdirSync', 'rename', 'renameSync', 'copyFile', 'copyFileSync', 'writeJson', 'writeJsonSync', 'outputFile', 'outputJson', 'ensureDir', 'remove', 'cp', 'cpSync', 'truncate']);
 const AXIOS_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'request']);
 
-interface UiExtra {
-  label?: string | null;
-  intrinsic?: boolean;
-  componentName?: string | null;
-}
-
-/** Events that are never user actions: async completion, transport, process and stream signals. */
-const NON_UI_EVENTS = new Set([
-  'abort', 'message', 'messageerror', 'error', 'open', 'close', 'data', 'end', 'finish', 'exit', 'connect', 'connection', 'disconnect',
-  'timeout', 'drain', 'readable', 'request', 'response', 'upgrade', 'listening', 'uncaughtException', 'unhandledRejection', 'beforeExit',
-  'SIGINT', 'SIGTERM', 'SIGHUP', 'online', 'offline', 'storage', 'statechange', 'success', 'upgradeneeded', 'blocked', 'versionchange',
-  'complete', 'progress', 'loadstart', 'loadend', 'readystatechange', 'icecandidate', 'track', 'datachannel', 'controllerchange',
-  'updatefound', 'install', 'activate', 'fetch', 'push', 'sync', 'animationend', 'transitionend', 'animationstart', 'transitionstart',
-]);
-/** Page lifecycle events: a UI entry ("Load the page") only when registered on window/document. */
-const PAGE_EVENTS = new Set(['load', 'DOMContentLoaded', 'beforeunload', 'unload', 'pagehide', 'pageshow', 'visibilitychange', 'hashchange', 'popstate', 'resize']);
-/** Direct user-interaction events. */
-const USER_EVENTS = new Set([
-  'click', 'dblclick', 'submit', 'change', 'input', 'keydown', 'keyup', 'keypress', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout',
-  'mouseenter', 'mouseleave', 'pointerdown', 'pointerup', 'pointermove', 'touchstart', 'touchend', 'touchmove', 'focus', 'blur', 'focusin',
-  'focusout', 'scroll', 'wheel', 'contextmenu', 'dragstart', 'drag', 'dragend', 'dragover', 'dragenter', 'dragleave', 'drop', 'paste', 'copy',
-  'cut', 'select', 'reset', 'search', 'toggle',
-]);
-const NODE_BUILTIN_PKGS = new Set(['fs', 'path', 'http', 'https', 'http2', 'net', 'child_process', 'worker_threads', 'os', 'stream', 'zlib', 'cluster', 'dgram', 'tls', 'readline', 'events', 'crypto', 'url', 'util']);
-/** React-style state setter: setOpen(...), setItems(...) */
-const SETTER = /^set[A-Z]\w*$/;
-const NAVIGATION = /^(navigate|redirect|goto)$|^(router|history|navigation|location|Router)\.|^window\.(location|history|open)\b/;
-/** Calls rooted here are pure / local (no I/O): Math.max, JSON.parse, console.log, Number(x) ... */
-const TRIVIAL_ROOTS = new Set([
-  'Math', 'JSON', 'Number', 'String', 'Boolean', 'Object', 'Array', 'Date', 'console', 'Symbol', 'parseInt', 'parseFloat', 'isNaN', 'isFinite',
-  'encodeURIComponent', 'decodeURIComponent', 'structuredClone', 'Set', 'Map', 'URLSearchParams', 'RegExp', 'Intl', 'setTimeout', 'clearTimeout',
-  'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame', 'queueMicrotask',
-]);
-/** Methods that only compute values or touch the focused DOM node (no request, storage or navigation). */
-const TRIVIAL_METHODS = new Set([
-  'preventDefault', 'stopPropagation', 'stopImmediatePropagation', 'persist', 'focus', 'blur', 'select', 'scrollIntoView', 'scrollTo', 'toggle',
-  'map', 'filter', 'reduce', 'find', 'findIndex', 'findLast', 'findLastIndex', 'some', 'every', 'includes', 'indexOf', 'slice', 'concat', 'join',
-  'split', 'trim', 'trimStart', 'trimEnd', 'toLowerCase', 'toUpperCase', 'replace', 'replaceAll', 'sort', 'toSorted', 'reverse', 'toReversed',
-  'flat', 'flatMap', 'at', 'keys', 'values', 'entries', 'toString', 'toFixed', 'startsWith', 'endsWith', 'padStart', 'padEnd', 'has', 'getTime',
-  'toISOString', 'valueOf', 'localeCompare', 'charAt', 'substring', 'with', 'then', 'catch', 'finally',
-]);
-
-/**
- * Tidy a control label: collapse whitespace, drop empty brackets left by dynamic parts
- * (`Internal calls ({n})` -> "Internal calls") and edge punctuation/arrows; null when no word remains.
- */
-function cleanLabel(raw: string, max: number): string | null {
-  const r = raw.replace(/\s+/g, ' ').trim();
-  if (/^[+-]?\d+$/.test(r)) return r; // "+1", "-5"
-  const t = r
-    .replace(/\(\s*\)|\[\s*\]/g, ' ')
-    .replace(LABEL_EDGE, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return /\p{L}{2,}|\p{L}\p{N}|\p{N}\p{L}/u.test(t) ? collapse(t, max) : null;
-}
-const LABEL_EDGE = /^[\s·•←-↓‹›«»…–—:;,.!?|/*+=~^-]+|[\s·•←-↓‹›«»…–—:;,.!?|/*+=~^-]+$/g;
-
-/** JSX tag that renders a DOM element directly: lowercase (`button`, `my-element`), `svg:rect`, or `motion.button`-style wrappers of an HTML tag. */
-function isIntrinsicTag(tag: ts.JsxTagNameExpression): boolean {
-  if (ts.isIdentifier(tag)) return /^[a-z]/.test(tag.text);
-  if (ts.isJsxNamespacedName(tag)) return true;
-  if (ts.isPropertyAccessExpression(tag)) return HTML_TAGS.has(tag.name.text);
-  return false;
-}
-
 /** `req.url === '/x'`, `'/x' === req.url`, `pathname === '/x'` inside a node:http request handler. */
-const MANUAL_URL = /\b(?:req|request)\.url\s*===?\s*['"`]([^'"`]+)['"`]|['"`]([^'"`]+)['"`]\s*===?\s*(?:req|request)\.url\b|\bpathname\s*===?\s*['"`]([^'"`]+)['"`]/;
+const MANUAL_URL = /\b(?:req|request)\.url\s*===?\s*['"`]([^'"`]+)['"`]|['"`]([^'"`]+)['"`]\s*===?\s*(?:req|request)\.url\b|(?<!location\.)\bpathname\s*===?\s*['"`]([^'"`]+)['"`]|(\/\^(?:[^/\\]|\\.)+\/[a-z]*)\.test\((?:\w+\.)?pathname\)/;
 const MANUAL_METHOD = /\b(?:req|request)\.method\s*===?\s*['"`]([A-Za-z]+)['"`]|['"`]([A-Za-z]+)['"`]\s*===?\s*(?:req|request)\.method\b/;
 
 function methodOf(cond: string): string | null {
@@ -256,8 +192,6 @@ export class JsPatterns {
       if (pkg === 'koa' && last !== 'Router') return { kind: 'koa' };
       if (pkg === 'koa-router' || pkg === '@koa/router') return { kind: 'koa-router', detail: literalText(objProp(arg0, 'prefix') ?? undefined) ?? '' };
       if (pkg === 'hono' && last === 'Hono') return { kind: 'hono', detail: '' };
-      if (pkg === '@anthropic-ai/sdk') return { kind: 'anthropic' };
-      if (pkg === 'openai') return { kind: 'openai' };
       if (last === 'XMLHttpRequest') return { kind: 'xhr' };
       if (last === 'Map' || last === 'WeakMap' || last === 'Set' || last === 'WeakSet') return { kind: 'collection' };
       if (pkg === '@google-cloud/pubsub') return { kind: 'pubsub' };
@@ -319,6 +253,7 @@ export class JsPatterns {
     if (pkg === 'axios' && last === 'create') return { kind: 'axios-instance', detail: this.urlText(objProp(arg0, 'baseURL') ?? undefined) ?? '' };
     if (pkg === 'ky' && (last === 'create' || last === 'extend')) return { kind: 'ky-instance', detail: this.urlText(objProp(arg0, 'prefixUrl') ?? undefined) ?? '' };
     if (/(^|\.)querySelector(All)?$/.test(c) || /(^|\.)closest$/.test(c)) return { kind: 'element', detail: literalText(arg0) };
+    if (c === 'document.createElement') return { kind: 'element', detail: literalText(arg0) ? `<${literalText(arg0)}>` : null };
     if (/(^|\.)getElementById$/.test(c)) {
       const id = literalText(arg0);
       return { kind: 'element', detail: id ? `#${id}` : null };
@@ -421,41 +356,6 @@ export class JsPatterns {
     return null;
   }
 
-  /** Per-call metadata kept for the post-pass (HTTP-wrapper propagation). */
-  callArgsMeta(node: ts.CallExpression | ts.NewExpression): { argTexts?: (string | null)[]; methodLiteral?: string | null } {
-    const args = node.arguments ?? [];
-    if (!args.length) return {};
-    const argTexts = args.slice(0, 3).map((a) => this.urlText(a));
-    let methodLiteral: string | null = null;
-    for (const a of args) {
-      const m = literalText(objProp(a, 'method') ?? undefined);
-      if (m) methodLiteral = m.toUpperCase();
-    }
-    if (argTexts.every((t) => t === null) && !methodLiteral) return {};
-    return { argTexts, methodLiteral };
-  }
-
-  /** Readable label for an element receiver: '#task-form', 'document', 'form'. */
-  private elementLabel(recv: ts.Expression): string {
-    const u = unwrap(recv);
-    if (ts.isIdentifier(u)) {
-      const o = this.origins.get(u.text);
-      if (o?.kind === 'element' && o.detail) return o.detail;
-      return u.text;
-    }
-    if (ts.isPropertyAccessExpression(u) && u.expression.kind === ts.SyntaxKind.ThisKeyword) {
-      const o = this.origins.get(`this.${u.name.text}`);
-      if (o?.kind === 'element' && o.detail) return o.detail;
-    }
-    if (ts.isCallExpression(u)) {
-      const c = exprPath(u.expression);
-      const lit = literalText(u.arguments[0]);
-      if (lit && /getElementById$/.test(c)) return `#${lit}`;
-      if (lit && /querySelector(All)?$|^\$$|^jQuery$/.test(c)) return lit;
-    }
-    return collapse(u.getText(this.x.sf), 60);
-  }
-
   // -------------------------------------------------------------------------
   // dispatch
   // -------------------------------------------------------------------------
@@ -469,11 +369,11 @@ export class JsPatterns {
       this.httpMember(node, callee, method, recv, scope);
       this.dataMember(node, callee, method, recv, scope);
       this.messagingMember(node, callee, method, recv, scope);
-      this.aiMember(node, callee, method, recv, scope);
+      this.aiMember(node, callee, scope);
       this.jobsMember(node, callee, method, recv, scope);
       this.cliMember(node, method, recv, scope);
-      this.uiMember(node, method, recv, scope);
-      this.listen(node, method, recv, scope);
+      this.x.controls.onMemberCall(node, method, recv, scope);
+      this.listen(method, recv, scope);
     } else if (ts.isIdentifier(ex)) {
       this.identifierCall(node, ex.text, scope);
     } else if (ts.isElementAccessExpression(ex) && !ts.isStringLiteralLike(ex.argumentExpression) && !ts.isNumericLiteral(ex.argumentExpression)) {
@@ -511,12 +411,6 @@ export class JsPatterns {
     if ((pkg && /sqs/.test(pkg)) || /^(SendMessage|SendMessageBatch|ReceiveMessage)Command$/.test(last)) {
       if (/^SendMessage(Batch)?Command$/.test(last)) this.pushMessaging('publish', this.urlText(objProp(args[0], 'QueueUrl') ?? undefined), 'sqs', line, scope);
       else if (last === 'ReceiveMessageCommand') this.pushMessaging('consume', this.urlText(objProp(args[0], 'QueueUrl') ?? undefined), 'sqs', line, scope);
-    }
-    if (pkg === 'kafkajs' || pkg === '@langchain/langgraph' || pkg === 'langchain') {
-      // client construction: nothing to record beyond the call itself
-    }
-    if (pkg === '@langchain/anthropic' || pkg === '@langchain/openai') {
-      this.x.pf.aiCalls.push({ provider: pkg.includes('anthropic') ? 'anthropic' : 'openai', operation: `${last} (client)`, line, fromSymbolId: scope.sym?.id ?? null });
     }
   }
 
@@ -764,7 +658,7 @@ export class JsPatterns {
       mt = { kind: 'ref', expr: sym.qualifiedName, scope: null };
     }
     if (!mt) return;
-    this.x.link.mounts.push({ parentKey, prefix, line, target: mt, middleware, framework });
+    this.x.link.mounts.push({ parentKey, prefix, line, target: mt, middleware: [...(this.routerMiddleware.get(parentKey) ?? []), ...middleware], framework });
   }
 
   private addRoute(node: ts.CallExpression, method: string, rawPath: string, handlerArgs: ts.Expression[], rr: { framework: string; root: string }, scope: Scope): void {
@@ -787,7 +681,8 @@ export class JsPatterns {
     if (!fnArgs.length) return;
     const handlers = fnArgs.map((a) => this.handlerArg(a));
     const main = handlers[handlers.length - 1];
-    const middleware = [...(this.routerMiddleware.get(key) ?? []), ...optionMw];
+    const shared = this.routerMiddleware.get(key) ?? [];
+    const middleware = [...shared, ...optionMw];
     handlers.slice(0, -1).forEach((h, i) => {
       if (h.fn) middleware.push(this.x.syntheticFor(h.fn, `${M} ${path} middleware${i ? ` ${i + 1}` : ''}`, 'function', scope).name);
       else middleware.push(h.text);
@@ -802,6 +697,7 @@ export class JsPatterns {
       framework: rr.framework,
       ...(routerSym && routerSym.kind === 'variable' ? { routerName: routerSym.id } : {}),
       middleware,
+      ...(shared.length ? { sharedMiddleware: shared.length } : {}),
     };
     let synthetic: SymbolInfo | undefined;
     if (main.fn) {
@@ -811,7 +707,8 @@ export class JsPatterns {
       this.x.link.pendingRefs.push({ target: route as unknown as Record<string, unknown>, field: 'handlerSymbolId', expr: main.ref, scope: scope.sym });
     }
     this.x.pf.routes.push(route);
-    this.x.link.routes.push({ route, routerKey: key, rawPath, ownPrefix, scope: scope.sym, ...(synthetic ? { synthetic } : {}), ...(main.ref ? { handlerExpr: main.ref } : {}) });
+    const sends = main.fn ? this.x.answers.sentFile(main.fn) : null;
+    this.x.link.routes.push({ route, routerKey: key, rawPath, ownPrefix, scope: scope.sym, ...(synthetic ? { synthetic } : {}), ...(main.ref ? { handlerExpr: main.ref } : {}), ...(sends ? { sends } : {}) });
   }
 
   /** Next.js app-router / pages-api and SvelteKit +server routes derived from the file path. */
@@ -902,50 +799,27 @@ export class JsPatterns {
     return fact;
   }
 
-  private pushHttp(method: string | null, url: string | null, via: string, node: ts.Node, scope: Scope, urlExpr?: ts.Expression): ParsedHttpCall {
-    const fact: ParsedHttpCall = { method, url, line: this.x.lineOf(node), via, fromSymbolId: scope.sym?.id ?? null };
-    this.x.pf.httpCalls.push(fact);
-    if (url === null && urlExpr && ts.isIdentifier(unwrap(urlExpr)) && !scope.params.has((unwrap(urlExpr) as ts.Identifier).text)) {
-      this.x.link.pendingConsts.push({ target: fact as unknown as Record<string, unknown>, field: 'url', ident: (unwrap(urlExpr) as ts.Identifier).text });
-    }
-    if (url) {
-      const host = /^https?:\/\/([^/]+)/i.exec(url)?.[1]?.toLowerCase() ?? '';
-      if (host.includes('anthropic.com')) this.x.pf.aiCalls.push({ provider: 'anthropic', operation: `HTTP ${url.replace(/^https?:\/\/[^/]+/, '')}`, line: fact.line, fromSymbolId: fact.fromSymbolId });
-      else if (host.includes('openai.com')) this.x.pf.aiCalls.push({ provider: 'openai', operation: `HTTP ${url.replace(/^https?:\/\/[^/]+/, '')}`, line: fact.line, fromSymbolId: fact.fromSymbolId });
-    }
-    if (urlExpr) this.maybeWrapper(urlExpr, method, via, scope, node);
-    return fact;
-  }
-
-  /** A named function that fetches a URL built from its own parameter is an HTTP wrapper. */
-  private maybeWrapper(urlExpr: ts.Expression, method: string | null, via: string, scope: Scope, node: ts.Node): void {
-    if (!scope.sym || !scope.ownParams.length) return;
-    const ids: string[] = [];
-    const walk = (n: ts.Node): void => {
-      if (ts.isIdentifier(n)) ids.push(n.text);
-      ts.forEachChild(n, walk);
+  /** Record a request. The method is final text, an expression, or read from an options object (GET when it has none). */
+  private pushHttp(via: string, node: ts.Node, scope: Scope, r: { url?: ts.Expression; method?: ts.Expression | string; options?: ts.Expression; base?: string; client?: string }): void {
+    const base = r.base ?? '';
+    const fact: ParsedHttpCall = {
+      method: typeof r.method === 'string' ? r.method : null,
+      url: withBase(base, this.urlText(r.url)),
+      line: this.x.lineOf(node),
+      via,
+      fromSymbolId: scope.sym?.id ?? null,
     };
-    walk(urlExpr);
-    const p = ids.find((i) => scope.ownParams.includes(i));
-    if (!p) return;
-    const rendered = this.renderUrl(unwrap(urlExpr));
-    if (!rendered) return;
-    const template = rendered.text.split(`\${${p}}`).join('\u0000');
-    if (!template.includes('\u0000')) return;
-    let methodFromArgs = false;
-    if (ts.isCallExpression(node)) {
-      const opt = node.arguments[1] ? unwrap(node.arguments[1]) : null;
-      if (opt && ts.isIdentifier(opt) && scope.ownParams.includes(opt.text)) methodFromArgs = true;
-      if (opt && ts.isObjectLiteralExpression(opt)) {
-        for (const pr of opt.properties) {
-          if (ts.isSpreadAssignment(pr) && ts.isIdentifier(unwrap(pr.expression)) && scope.ownParams.includes((unwrap(pr.expression) as ts.Identifier).text)) methodFromArgs = true;
-          if (ts.isPropertyAssignment(pr) && propName(pr.name) === 'method' && !literalText(pr.initializer)) methodFromArgs = true;
-          if (ts.isShorthandPropertyAssignment(pr) && pr.name.text === 'method') methodFromArgs = true;
-        }
-      }
-    }
-    if (this.x.link.httpWrappers.some((w) => w.symbol === scope.sym)) return;
-    this.x.link.httpWrappers.push({ symbol: scope.sym, urlTemplate: template, urlParamIndex: scope.ownParams.indexOf(p), method, methodFromArgs, via });
+    if (!r.client) this.x.pf.httpCalls.push(fact);
+    const read = (e: ts.Expression) => this.x.values.read(e, scope.sym);
+    this.x.link.requests.push({
+      fact,
+      address: this.x.values.read(r.url, scope.sym),
+      base,
+      method: r.method && typeof r.method !== 'string' ? read(r.method) : null,
+      options: r.options ? read(r.options) : null,
+      scope: scope.sym,
+      ...(r.client ? { client: r.client } : {}),
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -956,29 +830,16 @@ export class JsPatterns {
     const args = node.arguments;
     const pkg = this.x.pkgOf(name);
     const line = this.x.lineOf(node);
-    if (name === 'fetch' || pkg === 'node-fetch' || pkg === 'cross-fetch' || pkg === 'undici' && name === 'fetch') {
-      if (scope.params.has('fetch')) return;
-      const url = this.urlText(args[0]);
-      let method: string | null = 'GET';
-      if (args[1]) {
-        const opt = unwrap(args[1]);
-        if (ts.isObjectLiteralExpression(opt)) {
-          const m = objProp(opt, 'method');
-          method = m ? literalText(m)?.toUpperCase() ?? null : 'GET';
-        } else method = null;
-      }
-      this.pushHttp(method, url, 'fetch', node, scope, args[0]);
+    if (this.isFetch(node, name, pkg, scope)) {
+      this.pushHttp('fetch', node, scope, args[1] ? { url: args[0], options: args[1] } : { url: args[0], method: 'GET' });
       return;
     }
     if (pkg === 'axios' || pkg === 'ky' || pkg === 'got' || this.origins.get(name)?.kind === 'axios-instance') {
       const via = pkg === 'ky' ? 'ky' : pkg === 'got' ? 'got' : 'axios';
+      const base = this.baseOf(name);
       const a0 = args[0] ? unwrap(args[0]) : undefined;
-      if (a0 && ts.isObjectLiteralExpression(a0)) {
-        this.pushHttp(literalText(objProp(a0, 'method') ?? undefined)?.toUpperCase() ?? 'GET', this.urlText(objProp(a0, 'url') ?? undefined), via, node, scope);
-      } else {
-        const m = literalText(objProp(args[1], 'method') ?? undefined);
-        this.pushHttp(m ? m.toUpperCase() : 'GET', this.withBase(name, this.urlText(args[0])), via, node, scope, args[0]);
-      }
+      if (a0 && ts.isObjectLiteralExpression(a0)) this.pushHttp(via, node, scope, { url: objProp(a0, 'url') ?? undefined, options: a0, base });
+      else this.pushHttp(via, node, scope, args[1] ? { url: a0, options: args[1], base } : { url: a0, method: 'GET', base });
       return;
     }
     if (name === 'eval') {
@@ -988,19 +849,15 @@ export class JsPatterns {
     if (name === 'setInterval' && args.length >= 1) {
       const ms = args[1] ? (numericLiteral(args[1]) !== null ? `${numericLiteral(args[1])} ms` : collapse(args[1].getText(this.x.sf), 40)) : null;
       const h = this.handlerOf(args[0], `setInterval job${ms ? ` every ${ms}` : ''}`, 'function', scope);
-      this.pushJob(h.ref ?? 'setInterval', ms ? `every ${ms}` : null, 'setInterval', h, line, scope);
+      this.pushJob(h.ref ?? 'setInterval', ms ? `every ${ms}` : null, 'timer', h, line, scope);
       return;
     }
     if (this.origins.get(name)?.kind === 'knex' || (pkg === 'knex' && this.x.link.bindings.get(name)?.imported !== 'default')) {
       this.knexCall(node, name, scope);
       return;
     }
-    if (pkg === 'ai' && /^(generateText|streamText|generateObject|streamObject|embed|embedMany)$/.test(name)) {
-      const modelExpr = objProp(args[0], 'model');
-      const mc = modelExpr ? exprPath(unwrap(modelExpr) as ts.Expression) : '';
-      const mpkg = this.x.pkgOf(mc.split('(')[0].split('.')[0]) ?? '';
-      const provider = /anthropic/.test(mpkg) || /anthropic/.test(mc) ? 'anthropic' : /openai/.test(mpkg) || /openai/.test(mc) ? 'openai' : /google/.test(mpkg) ? 'google' : 'other';
-      this.x.pf.aiCalls.push({ provider, operation: name, line, fromSymbolId: scope.sym?.id ?? null });
+    if (pkg && isAiFunction(pkg, name)) {
+      this.pushAi(node, name, name, name, scope);
       return;
     }
     if (pkg === 'node:fs' || pkg === 'fs-extra') {
@@ -1012,11 +869,18 @@ export class JsPatterns {
     if ((pkg === '@vercel/postgres' || pkg === 'postgres') && name === 'sql') return; // tagged templates handled elsewhere
   }
 
-  private withBase(receiver: string, url: string | null): string | null {
-    const o = this.origins.get(receiver);
-    if (!url || !o || (o.kind !== 'axios-instance' && o.kind !== 'ky-instance') || !o.detail) return url;
-    if (/^https?:\/\//i.test(url)) return url;
-    return `${o.detail.replace(/\/+$/, '')}/${url.replace(/^\/+/, '')}`;
+  /** The global fetch, one from a fetch package, or a parameter that is the global fetch unless a test replaces it. */
+  private isFetch(node: ts.CallExpression, name: string, pkg: string | null, scope: Scope): boolean {
+    if (pkg) return pkg === 'node-fetch' || pkg === 'cross-fetch' || (pkg === 'undici' && name === 'fetch');
+    if (!scope.params.has(name)) return name === 'fetch';
+    const def = parameterDefault(node, name);
+    return !!def && /^(globalThis\.)?fetch$/.test(exprPath(def));
+  }
+
+  /** Address every request of an axios / ky instance starts with. */
+  private baseOf(receiver: string | null): string {
+    const o = receiver ? this.origins.get(receiver) : undefined;
+    return (o?.kind === 'axios-instance' || o?.kind === 'ky-instance') && o.detail ? o.detail : '';
   }
 
   // -------------------------------------------------------------------------
@@ -1030,28 +894,27 @@ export class JsPatterns {
     const origin = this.originOf(recvPath) ?? this.originOf(root);
     const args = node.arguments;
     if ((pkg === 'axios' || origin?.kind === 'axios-instance') && AXIOS_METHODS.has(method) && recvPath === root) {
-      if (method === 'request') {
-        this.pushHttp(literalText(objProp(args[0], 'method') ?? undefined)?.toUpperCase() ?? 'GET', this.withBase(root ?? '', this.urlText(objProp(args[0], 'url') ?? undefined)), 'axios', node, scope);
-      } else this.pushHttp(method.toUpperCase(), this.withBase(root ?? '', this.urlText(args[0])), 'axios', node, scope, args[0]);
+      const base = this.baseOf(root);
+      if (method === 'request') this.pushHttp('axios', node, scope, { url: objProp(args[0], 'url') ?? undefined, options: args[0], base });
+      else this.pushHttp('axios', node, scope, { url: args[0], method: method.toUpperCase(), base });
       return;
     }
     if ((pkg === 'ky' || origin?.kind === 'ky-instance' || pkg === 'got' || pkg === 'superagent') && AXIOS_METHODS.has(method) && recvPath === root) {
       const via = pkg === 'got' ? 'got' : pkg === 'superagent' ? 'superagent' : 'ky';
-      this.pushHttp(method.toUpperCase(), this.withBase(root ?? '', this.urlText(args[0])), via, node, scope, args[0]);
+      this.pushHttp(via, node, scope, { url: args[0], method: method.toUpperCase(), base: this.baseOf(root) });
       return;
     }
     if ((root === '$' || root === 'jQuery') && recvPath === root) {
       if (method === 'ajax') {
         const o = args[0];
-        const m = literalText(objProp(o, 'method') ?? objProp(o, 'type') ?? undefined);
-        this.pushHttp(m ? m.toUpperCase() : 'GET', this.urlText(objProp(o, 'url') ?? undefined), 'jquery', node, scope);
+        this.pushHttp('jquery', node, scope, { url: objProp(o, 'url') ?? undefined, method: objProp(o, 'method') ?? objProp(o, 'type') ?? 'GET' });
       } else if (method === 'get' || method === 'getJSON' || method === 'post') {
-        this.pushHttp(method === 'post' ? 'POST' : 'GET', this.urlText(args[0]), 'jquery', node, scope, args[0]);
+        this.pushHttp('jquery', node, scope, { url: args[0], method: method === 'post' ? 'POST' : 'GET' });
       }
       return;
     }
     if (origin?.kind === 'xhr' && method === 'open' && args.length >= 2) {
-      this.pushHttp(literalText(args[0])?.toUpperCase() ?? null, this.urlText(args[1]), 'xhr', node, scope, args[1]);
+      this.pushHttp('xhr', node, scope, { url: args[1], method: args[0] });
       return;
     }
     if ((pkg === 'node:http' || pkg === 'node:https' || pkg === 'node:http2') && /^create(Secure)?Server$/.test(method)) {
@@ -1060,16 +923,19 @@ export class JsPatterns {
       return;
     }
     if ((pkg === 'node:http' || pkg === 'node:https') && (method === 'request' || method === 'get') && recvPath === root) {
-      const a0 = args[0];
-      const url = this.urlText(a0) ?? this.urlText(objProp(a0, 'path') ?? undefined);
-      const m = literalText(objProp(a0, 'method') ?? objProp(args[1], 'method') ?? undefined);
-      this.pushHttp(method === 'get' ? 'GET' : m?.toUpperCase() ?? 'GET', url, 'http', node, scope, a0);
+      const [a0, a1] = args;
+      const url = objProp(a0, 'path') ?? a0;
+      const verb = method === 'get' ? 'GET' : objProp(a0, 'method') ?? objProp(a1, 'method') ?? 'GET';
+      this.pushHttp('http', node, scope, { url, method: verb });
+      return;
+    }
+    if (/^(get|post|put|patch|delete|head)$/.test(method) && args.length && !pkg && !origin && !(root && scope.params.has(root)) && !isFunctionLike(unwrap(args[args.length - 1]))) {
+      // an axios / ky instance of another file: import { http } from './http'; http.get('/tasks')
+      this.pushHttp('axios', node, scope, { url: args[0], method: method.toUpperCase(), client: recvPath });
       return;
     }
     if (/^(window|globalThis|self)\.fetch$/.test(callee)) {
-      const opt = args[1] ? unwrap(args[1]) : null;
-      const m = opt && ts.isObjectLiteralExpression(opt) ? literalText(objProp(opt, 'method') ?? undefined) : null;
-      this.pushHttp(opt ? m?.toUpperCase() ?? (ts.isObjectLiteralExpression(opt) ? 'GET' : null) : 'GET', this.urlText(args[0]), 'fetch', node, scope, args[0]);
+      this.pushHttp('fetch', node, scope, args[1] ? { url: args[0], options: args[1] } : { url: args[0], method: 'GET' });
     }
   }
 
@@ -1123,10 +989,12 @@ export class JsPatterns {
     }
     // transactions
     if (method === 'transaction' || method === '$transaction') {
-      const isDb = origin?.kind === 'sql-db' || origin?.kind === 'prisma' || origin?.kind === 'knex' || /^(db|database|conn|connection|sqlite|pool|client|prisma|knex|sequelize|tx|trx)$/i.test(root ?? '') || !!this.fileSqlDriver();
-      if (isDb) {
+      const a0 = args[0] ? unwrap(args[0]) : null;
+      // a browser database takes the names of its stores: db.transaction(['handles'], 'readwrite')
+      const browserDb = !!a0 && (ts.isStringLiteralLike(a0) || (ts.isArrayLiteralExpression(a0) && a0.elements.some((e) => ts.isStringLiteralLike(e))));
+      if (!browserDb) {
+        const known = origin?.kind === 'sql-db' || origin?.kind === 'prisma' || origin?.kind === 'knex' || !!this.fileSqlDriver();
         const via = method === '$transaction' ? 'prisma' : this.sqlVia(root, recvPath);
-        const a0 = args[0] ? unwrap(args[0]) : null;
         // better-sqlite3: `const insertWithLog = db.transaction((t) => {...})` makes a callable named after the variable
         let decl: ts.Node = node;
         while (decl.parent && (ts.isParenthesizedExpression(decl.parent) || ts.isAwaitExpression(decl.parent))) decl = decl.parent;
@@ -1136,6 +1004,7 @@ export class JsPatterns {
         else if (a0 && isFunctionLike(a0) && !scope.sym) body = this.x.syntheticFor(a0, `${collapse(recvPath, 30)} transaction body`, 'function', scope);
         const fact = this.pushData('write', null, 'transaction', via, node, scope, root);
         if (body && varName) fact.fromSymbolId = body.id;
+        if (!known) this.x.link.pendingTransactions.push(fact);
         return;
       }
     }
@@ -1293,11 +1162,9 @@ export class JsPatterns {
    * handler: `if (req.method === 'GET' && req.url === '/notes') {...}` -> route GET /notes.
    */
   manualRoute(node: ts.IfStatement, scope: Scope): void {
-    if (!scope.inFunction || !this.manualHttp(scope)) return;
     const cond = node.expression.getText(this.x.sf);
-    const url = MANUAL_URL.exec(cond);
-    if (!url) return;
-    const path = url[1] ?? url[2] ?? url[3];
+    const path = this.manualPath(cond, scope);
+    if (path === null) return;
     const method = methodOf(cond);
     if (!method) {
       // `if (req.url === '/notes') { if (req.method === 'GET') {...} if (req.method === 'POST') {...} }`:
@@ -1309,6 +1176,18 @@ export class JsPatterns {
       }
     }
     this.pushManualRoute(method ?? 'ALL', path, cond, node, node.thenStatement, scope);
+  }
+
+  private manualPath(cond: string, scope: Scope): string | null {
+    const url = scope.inFunction && this.manualHttp(scope) ? MANUAL_URL.exec(cond) : null;
+    return url ? url[1] ?? url[2] ?? url[3] ?? url[4] : null;
+  }
+
+  /** `const route = request.method === "POST" && url.pathname === "/v1/messages" ? "messages" : null`: answered further down. */
+  manualChoice(node: ts.ConditionalExpression, scope: Scope): void {
+    const cond = node.condition.getText(this.x.sf);
+    const path = this.manualPath(cond, scope);
+    if (path !== null) this.pushManualRouteRange(methodOf(cond) ?? 'ALL', path, cond, node.condition, null, scope);
   }
 
   /**
@@ -1361,7 +1240,7 @@ export class JsPatterns {
     this.pushManualRouteRange(method, path, `if (${cond}) {…}`, node, this.x.stmtRange(body), scope);
   }
 
-  private pushManualRouteRange(method: string, path: string, text: string, node: ts.Node, bodyRange: { startLine: number; endLine: number }, scope: Scope): void {
+  private pushManualRouteRange(method: string, path: string, text: string, node: ts.Node, bodyRange: { startLine: number; endLine: number } | null, scope: Scope): void {
     const route: ParsedRoute = {
       method: method.toUpperCase(),
       path,
@@ -1371,7 +1250,7 @@ export class JsPatterns {
       framework: 'http',
       middleware: [],
       // only this branch serves the route: flows must start and end inside it, not walk the whole request handler
-      bodyRange,
+      ...(bodyRange ? { bodyRange } : {}),
     };
     this.x.pf.routes.push(route);
     this.x.link.routes.push({ route, routerKey: `${this.x.path}::__http__`, rawPath: path, ownPrefix: '', scope: scope.sym });
@@ -1508,39 +1387,16 @@ export class JsPatterns {
   // AI providers
   // -------------------------------------------------------------------------
 
-  private aiMember(node: ts.CallExpression, callee: string, method: string, recv: ts.Expression, scope: Scope): void {
-    const imports = this.x.importedPkgs;
-    const root = rootIdent(recv);
-    const origin = this.originOf(root);
-    const line = this.x.lineOf(node);
-    const push = (provider: string, operation: string) => this.x.pf.aiCalls.push({ provider, operation, line, fromSymbolId: scope.sym?.id ?? null });
-    const hasAnthropic = imports.has('@anthropic-ai/sdk') || origin?.kind === 'anthropic' || /anthropic|claude/i.test(root ?? '');
-    const hasOpenAI = imports.has('openai') || origin?.kind === 'openai' || /openai/i.test(root ?? '');
-    const m = /(?:^|\.)((?:beta\.)?messages(?:\.batches)?\.(?:create|stream|countTokens|parse))$/.exec(callee);
-    if (m && (hasAnthropic || !hasOpenAI)) {
-      if (hasAnthropic) push('anthropic', m[1].replace(/^beta\./, ''));
-      else if (hasOpenAI) push('openai', m[1]);
-      return;
-    }
-    const o = /(?:^|\.)((?:beta\.)?(?:chat\.completions|completions|embeddings|responses|images|moderations|audio\.\w+)\.(?:create|parse|stream|generate))$/.exec(callee);
-    if (o && (hasOpenAI || imports.has('groq-sdk') || imports.has('together-ai'))) {
-      push(hasOpenAI ? 'openai' : 'other', o[1]);
-      return;
-    }
-    const langchain = [...imports].some((p) => p === 'langchain' || p.startsWith('@langchain/'));
-    if (langchain && /^(invoke|stream|batch|call|streamEvents)$/.test(method)) {
-      push(imports.has('@langchain/langgraph') && /graph|app|workflow|agent/i.test(root ?? '') ? 'langgraph' : 'langchain', method);
-      return;
-    }
-    if ((imports.has('@google/generative-ai') || imports.has('@google/genai')) && /^generateContent(Stream)?$|^embedContent$/.test(method)) {
-      push('google', method);
-      return;
-    }
-    if (imports.has('cohere-ai') && /^(chat|embed|rerank|generate)$/.test(method)) {
-      push('cohere', method);
-      return;
-    }
-    if (imports.has('@huggingface/inference') && /^(textGeneration|featureExtraction|chatCompletion|textClassification|summarization)$/.test(method)) push('huggingface', method);
+  /** A call shaped like a request to a model; the post-pass keeps it when the receiver comes from a provider's package. */
+  private aiMember(node: ts.CallExpression, callee: string, scope: Scope): void {
+    const operation = aiOperation(callee);
+    if (operation) this.pushAi(node, callee, callee.slice(0, -operation.length - 1), operation, scope);
+  }
+
+  private pushAi(node: ts.CallExpression, callee: string, receiver: string, operation: string, scope: Scope): void {
+    const options = node.arguments.map((a) => unwrap(a)).find((a) => ts.isObjectLiteralExpression(a) || ts.isIdentifier(a));
+    const model = objProp(options, 'model');
+    this.x.link.aiSites.push({ line: this.x.lineOf(node), operation, receiver, callee, model: model ? this.x.values.read(model, scope.sym) : this.x.values.read(options, scope.sym), scope: scope.sym });
   }
 
   // -------------------------------------------------------------------------
@@ -1597,399 +1453,44 @@ export class JsPatterns {
       // walk the chain down to `.command('name ...')`
       let cur: ts.Expression = unwrap(recv);
       let name: string | null = null;
+      let help: ts.Expression | undefined;
       while (ts.isCallExpression(cur) && ts.isPropertyAccessExpression(unwrap(cur.expression))) {
         const pa = unwrap(cur.expression) as ts.PropertyAccessExpression;
+        if (pa.name.text === 'description' || pa.name.text === 'describe') help = cur.arguments[0];
         if (pa.name.text === 'command') {
           name = (literalText(cur.arguments[0]) ?? '').split(/\s+/)[0] || null;
+          help ??= cur.arguments[1];
           break;
         }
         cur = unwrap(pa.expression);
       }
       const label = name ?? basename(this.x.path).replace(/\.[^.]+$/, '');
       const h = this.handlerOf(node.arguments[0], `command ${label} action`, 'function', scope);
-      this.pushCli(label, isCommander ? 'commander' : imports.has('cac') ? 'cac' : 'sade', h, node, scope);
+      this.pushCli(label, isCommander ? 'commander' : imports.has('cac') ? 'cac' : 'sade', h, node, scope, help);
       return;
     }
     if (method === 'command' && isYargs) {
       const a0 = node.arguments[0] ? unwrap(node.arguments[0]) : null;
       if (a0 && ts.isObjectLiteralExpression(a0)) {
         const name = (literalText(objProp(a0, 'command') ?? undefined) ?? '').split(/\s+/)[0];
-        if (name) this.pushCli(name, 'yargs', this.handlerOf(objProp(a0, 'handler') ?? undefined, `command ${name} handler`, 'function', scope), node, scope);
+        if (name) this.pushCli(name, 'yargs', this.handlerOf(objProp(a0, 'handler') ?? undefined, `command ${name} handler`, 'function', scope), node, scope, objProp(a0, 'describe') ?? objProp(a0, 'desc') ?? undefined);
       } else {
         const name = (literalText(node.arguments[0]) ?? '').split(/\s+/)[0];
         const fnArg = [...node.arguments].reverse().find((a) => isFunctionLike(unwrap(a)) || ts.isIdentifier(unwrap(a)));
-        if (name && node.arguments.length >= 2) this.pushCli(name, 'yargs', this.handlerOf(fnArg, `command ${name} handler`, 'function', scope), node, scope);
+        if (name && node.arguments.length >= 2) this.pushCli(name, 'yargs', this.handlerOf(fnArg, `command ${name} handler`, 'function', scope), node, scope, node.arguments[1]);
       }
     }
   }
 
-  private pushCli(name: string, framework: string, h: { id: string | null; ref?: string }, node: ts.Node, scope: Scope): void {
-    const cmd = { name, framework, handlerSymbolId: h.id, line: this.x.lineOf(node) };
+  private pushCli(name: string, framework: string, h: { id: string | null; ref?: string }, node: ts.Node, scope: Scope, helpExpr?: ts.Expression): void {
+    const help = literalText(helpExpr);
+    const cmd: ParsedCliCommand = { name, framework, handlerSymbolId: h.id, line: this.x.lineOf(node), ...(help && helpExpr ? { help, helpLine: this.x.lineOf(helpExpr) } : {}) };
     this.x.pf.cliCommands.push(cmd);
     if (!h.id && h.ref) this.x.link.pendingRefs.push({ target: cmd as unknown as Record<string, unknown>, field: 'handlerSymbolId', expr: h.ref, scope: scope.sym });
   }
 
-  // -------------------------------------------------------------------------
-  // UI handlers
-  // -------------------------------------------------------------------------
-
-  private pushUi(event: string, element: string | null, handlerArg: ts.Expression | undefined, node: ts.Node, scope: Scope, forceSynthetic = true, syntheticName?: string, extra: UiExtra = {}): void {
-    const synName = syntheticName ?? `${element ?? ''} ${event} handler`.trim();
-    let id: string | null = null;
-    let text = '';
-    let ref: string | undefined;
-    if (handlerArg) {
-      const u = unwrap(handlerArg);
-      if (isFunctionLike(u)) {
-        text = fnSummary(u);
-        if (forceSynthetic || containsCall(u)) id = this.x.syntheticFor(u, synName, 'function', scope).id;
-      } else if (ts.isIdentifier(u) || ts.isPropertyAccessExpression(u)) {
-        ref = exprPath(u);
-        text = ref;
-      } else text = collapse(u.getText(this.x.sf), 80);
-    }
-    const ui: ParsedUiHandler = {
-      event,
-      element,
-      handlerSymbolId: id,
-      handlerText: text,
-      line: this.x.lineOf(node),
-      label: extra.label ?? null,
-      intrinsic: extra.intrinsic ?? true,
-      componentName: extra.componentName !== undefined ? extra.componentName : this.componentNameAt(node),
-      significant: handlerArg ? this.handlerSignificant(handlerArg, node) : true,
-    };
-    this.x.pf.uiHandlers.push(ui);
-    if (ref) this.x.link.pendingRefs.push({ target: ui as unknown as Record<string, unknown>, field: 'handlerSymbolId', expr: ref, scope: scope.sym });
-  }
-
-  /**
-   * `x.addEventListener(ev, fn)` / `x.onev = fn` registered on something that is not a DOM node (an
-   * AbortSignal, a socket, a worker, an emitter, `process`) is an internal/async handoff, not a user
-   * action. The inline callback still gets its own symbol so its body is not read as part of the
-   * enclosing function's sequence.
-   */
-  private internalListener(event: string, handlerArg: ts.Expression | undefined, scope: Scope): void {
-    const u = handlerArg ? unwrap(handlerArg) : undefined;
-    if (u && isFunctionLike(u)) this.x.syntheticFor(u, `on ${event} listener`, 'function', scope, true);
-  }
-
-  /** DOM-ness of an event-listener receiver: 'dom' (document, window, elements, refs), 'other' (signals, sockets, emitters...), 'unknown'. */
-  private listenerTarget(recv: ts.Expression): 'dom' | 'other' | 'unknown' {
-    const u = unwrap(recv);
-    const p = exprPath(u);
-    const last = p.split('.').pop() ?? p;
-    const root = rootIdent(u);
-    if (/^(window|document|document\.body|document\.documentElement|window\.document)$/.test(p)) return 'dom';
-    // where the receiver was created wins over its name (`const source = document.querySelector('source')`)
-    const origin = this.originOf(p);
-    if (origin) return origin.kind === 'element' ? 'dom' : 'other';
-    if (/signal$/i.test(last) || root === 'process' || /^(socket|ws|websocket|worker|port|channel|stream|emitter|events|eventSource|source|es|xhr|req|request|res|response|server|child|proc|subprocess|db|client|connection|conn|redis|bus|eventBus)$/i.test(last)) return 'other';
-    if (ts.isCallExpression(u)) {
-      const c = exprPath(u.expression);
-      if (/(^|\.)(querySelector(All)?|getElementById|getElementsBy\w+|closest|createElement|item)$/.test(c) || /^(\$|jQuery)$/.test(c)) return 'dom';
-    }
-    if (/(^|\.)current$/.test(p) && p !== 'current') return 'dom'; // React ref
-    if (/(^|\.)(target|currentTarget|srcElement|body|documentElement|parentElement|parentNode|firstElementChild|lastElementChild|nextElementSibling|previousElementSibling|ownerDocument|contentWindow|defaultView|shadowRoot|form)$/.test(p) && p.includes('.')) return 'dom';
-    if (p === 'this') {
-      const cls = this.x.link.classBases.get(this.enclosingClassName(recv) ?? '') ?? [];
-      if (cls.some((b) => /(HTMLElement|LitElement|Element)$/.test(b))) return 'dom';
-    }
-    return 'unknown';
-  }
-
-  private enclosingClassName(n: ts.Node): string | null {
-    for (let p: ts.Node | undefined = n.parent; p; p = p.parent) if (ts.isClassLike(p)) return p.name?.text ?? null;
-    return null;
-  }
-
-  private browserishCache: boolean | undefined;
-
-  /** The file reads like browser code (DOM globals or JSX) and imports no Node.js builtins. */
-  private browserish(): boolean {
-    if (this.browserishCache !== undefined) return this.browserishCache;
-    const nodeImports = [...this.x.importedPkgs].some((p) => p.startsWith('node:') || NODE_BUILTIN_PKGS.has(p));
-    const domRefs = /\b(document|window)\s*\.|\bquerySelector(All)?\s*\(|\bgetElementById\s*\(/.test(this.x.text) || /\.(tsx|jsx|vue|svelte|html?)$/i.test(this.x.path);
-    this.browserishCache = domRefs && !nodeImports;
-    return this.browserishCache;
-  }
-
-  /** Should a listener for `event` on `recv` be recorded as a UI handler (user action / page lifecycle)? */
-  private isUiListener(event: string, recv: ts.Expression): boolean {
-    if (NON_UI_EVENTS.has(event)) return false;
-    const target = this.listenerTarget(recv);
-    if (target === 'other') return false;
-    if (PAGE_EVENTS.has(event)) {
-      // page lifecycle (load, DOMContentLoaded, popstate ...) only on the page itself, not on an <img> or an XHR
-      const p = exprPath(unwrap(recv));
-      if (/^(window|document|document\.body|window\.document)$/.test(p)) return true;
-      return /^(self|globalThis)$/.test(p) && this.browserish();
-    }
-    if (target === 'dom') return true;
-    return this.browserish() || (USER_EVENTS.has(event) && ![...this.x.importedPkgs].some((p) => p.startsWith('node:') || NODE_BUILTIN_PKGS.has(p)));
-  }
-
-  private uiMember(node: ts.CallExpression, method: string, recv: ts.Expression, scope: Scope): void {
-    const args = node.arguments;
-    if (method === 'addEventListener' && args.length >= 2) {
-      const ev = literalText(args[0]);
-      if (!ev) return;
-      if (this.isUiListener(ev, recv)) this.pushUi(ev, this.elementLabel(recv), args[1], node, scope, true, undefined, { intrinsic: true });
-      else this.internalListener(ev, args[1], scope);
-      return;
-    }
-    const u = unwrap(recv);
-    const isJq = ts.isCallExpression(u) && /^(\$|jQuery)$/.test(exprPath(u.expression));
-    if (isJq) {
-      if (method === 'on' && args.length >= 2) {
-        const ev = literalText(args[0]);
-        if (ev) this.pushUi(ev, this.elementLabel(recv), args[args.length - 1], node, scope, true, undefined, { intrinsic: true });
-      } else if (/^(click|submit|change|keyup|keydown|input|focus|blur|dblclick)$/.test(method) && args.length >= 1) {
-        this.pushUi(method, this.elementLabel(recv), args[0], node, scope, true, undefined, { intrinsic: true });
-      }
-    }
-  }
-
-  onJsxAttribute(node: ts.JsxAttribute, scope: Scope): void {
-    const name = ts.isIdentifier(node.name) ? node.name.text : node.name.getText(this.x.sf);
-    if (!/^on[A-Z]/.test(name)) return;
-    const init = node.initializer;
-    if (!init || !ts.isJsxExpression(init) || !init.expression) return;
-    const opening = node.parent?.parent;
-    let tag: string | null = null;
-    let intrinsic = false;
-    if (opening && (ts.isJsxOpeningElement(opening) || ts.isJsxSelfClosingElement(opening))) {
-      tag = opening.tagName.getText(this.x.sf);
-      intrinsic = isIntrinsicTag(opening.tagName);
-    }
-    const owner = scope.sym?.name ?? '';
-    const element = tag ? `<${tag}>` : null;
-    const synName = `${owner ? `${owner} ` : ''}${element ?? ''} ${name} handler`.replace(/\s+/g, ' ').trim();
-    const label = opening && (ts.isJsxOpeningElement(opening) || ts.isJsxSelfClosingElement(opening)) ? this.jsxLabel(opening, tag ?? '') : null;
-    // inline JSX handlers only get a synthetic symbol when they do something (call a function)
-    this.pushUi(name, element, init.expression, node, scope, false, synName, { intrinsic, label });
-  }
-
-  // ---- UI handler details: labels, owning component, significance ---------------------------
-
-  /** Literal value of a JSX attribute (`title="Save"`, `aria-label={'Close'}`); null when computed. */
-  private jsxAttr(el: ts.JsxOpeningElement | ts.JsxSelfClosingElement, attr: string): string | null {
-    for (const p of el.attributes.properties) {
-      if (!ts.isJsxAttribute(p) || p.name.getText(this.x.sf) !== attr || !p.initializer) continue;
-      const i = p.initializer;
-      const v = ts.isStringLiteral(i) ? i.text : ts.isJsxExpression(i) && i.expression ? literalText(i.expression) : null;
-      return v === null ? null : cleanLabel(v, 80);
-    }
-    return null;
-  }
-
-  /** Visible text of a JSX element's children (text and string literals only); null when there is none or it is long. */
-  private jsxText(el: ts.JsxElement, depth = 0): string | null {
-    const raw = this.jsxRawText(el, depth);
-    return raw.length > 60 ? null : cleanLabel(raw, 60);
-  }
-
-  private jsxRawText(el: ts.JsxElement, depth: number): string {
-    const parts: string[] = [];
-    for (const c of el.children) {
-      if (ts.isJsxText(c)) parts.push(c.text);
-      else if (ts.isJsxExpression(c) && c.expression) {
-        const lit = literalText(c.expression);
-        if (lit !== null) parts.push(lit);
-      } else if (ts.isJsxElement(c) && depth < 3) {
-        // a <label> wrapping a field: the field's own options are not part of the label
-        if (/^(select|textarea|option|datalist)$/.test(c.openingElement.tagName.getText(this.x.sf))) continue;
-        parts.push(this.jsxRawText(c, depth + 1));
-      }
-    }
-    return parts.join(' ').replace(/\s+/g, ' ').trim();
-  }
-
-  /** Text of a `<label>` element wrapping the control (`<label>Status <select .../></label>`). */
-  private wrappingLabel(el: ts.JsxOpeningElement | ts.JsxSelfClosingElement): string | null {
-    let p: ts.Node | undefined = ts.isJsxOpeningElement(el) ? el.parent.parent : el.parent;
-    for (let i = 0; p && i < 6 && !ts.isFunctionLike(p); p = p.parent, i++) {
-      if (ts.isJsxElement(p) && p.openingElement.tagName.getText(this.x.sf) === 'label') {
-        const raw = this.jsxRawText(p, 0);
-        return raw.length > 60 ? null : cleanLabel(raw, 60);
-      }
-    }
-    return null;
-  }
-
-  /** Visible label of a control: its text, aria-label, title, placeholder, value, alt (for a form: its submit button's text). */
-  private jsxLabel(el: ts.JsxOpeningElement | ts.JsxSelfClosingElement, tag: string): string | null {
-    const attr = (a: string) => this.jsxAttr(el, a);
-    const full = ts.isJsxOpeningElement(el) ? el.parent : null;
-    if (tag === 'form' && full) {
-      const submit = this.findSubmit(full);
-      return attr('aria-label') ?? submit ?? attr('name') ?? attr('id');
-    }
-    const isField = /^(input|select|textarea)$/.test(tag);
-    // a <select>'s children are its options, not its label
-    const text = full && !isField ? this.jsxText(full) : null;
-    const buttonInput = tag === 'input' && /^(submit|button|reset)$/i.test(attr('type') ?? '');
-    return text ?? attr('aria-label') ?? attr('title') ?? attr('placeholder') ?? attr('label') ?? attr('alt') ?? (buttonInput ? attr('value') : null) ?? (isField ? this.wrappingLabel(el) ?? attr('name') ?? attr('id') : null);
-  }
-
-  /** Text of a form's submit control (first `<button>` without type="button", or `<input type="submit" value>`). */
-  private findSubmit(form: ts.JsxElement): string | null {
-    let found: string | null = null;
-    const walk = (n: ts.Node): void => {
-      if (found !== null) return;
-      if (ts.isJsxElement(n) && n.openingElement.tagName.getText(this.x.sf) === 'button' && this.jsxAttr(n.openingElement, 'type') !== 'button') {
-        found = this.jsxText(n) ?? this.jsxAttr(n.openingElement, 'aria-label');
-        if (found !== null) return;
-      }
-      if (ts.isJsxSelfClosingElement(n) && n.tagName.getText(this.x.sf) === 'input' && this.jsxAttr(n, 'type') === 'submit') {
-        found = this.jsxAttr(n, 'value');
-        if (found !== null) return;
-      }
-      ts.forEachChild(n, walk);
-    };
-    ts.forEachChild(form, walk);
-    return found;
-  }
-
-  /** Name of the nearest enclosing PascalCase function / class (the UI component), or the .vue/.svelte file name. */
-  private componentNameAt(node: ts.Node): string | null {
-    for (let p: ts.Node | undefined = node.parent; p; p = p.parent) {
-      const n = this.nameOfFunctionOrClass(p);
-      if (n && /^[A-Z]/.test(n)) return n;
-    }
-    const m = /([^/]+)\.(vue|svelte)$/i.exec(this.x.path);
-    return m ? m[1] : null;
-  }
-
-  private nameOfFunctionOrClass(n: ts.Node): string | null {
-    if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n) || ts.isClassExpression(n) || ts.isFunctionExpression(n)) && n.name) return n.name.text;
-    if (ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isClassExpression(n)) {
-      // const Foo = () => ..., const Foo = memo(() => ...), const Foo = forwardRef(function (...) {...})
-      let e: ts.Node = n;
-      while (e.parent && (ts.isParenthesizedExpression(e.parent) || ts.isAsExpression(e.parent) || ts.isSatisfiesExpression(e.parent) || (ts.isCallExpression(e.parent) && e.parent.arguments.includes(e as ts.Expression)))) e = e.parent;
-      if (e.parent && ts.isVariableDeclaration(e.parent) && ts.isIdentifier(e.parent.name)) return e.parent.name.text;
-    }
-    return null;
-  }
-
-  /**
-   * A handler is not significant when it provably only updates local UI state: React state setters,
-   * preventDefault/focus-style DOM calls, pure builtins, and same-file functions that do only that.
-   * Requests, storage, navigation, prop callbacks and anything unresolved keep it significant.
-   */
-  private handlerSignificant(handler: ts.Expression, at: ts.Node): boolean {
-    return this.trivialHandler(handler, at, 0) !== true;
-  }
-
-  private trivialHandler(handler: ts.Expression, at: ts.Node, depth: number): boolean | null {
-    if (depth > 3) return null;
-    const u = unwrap(handler);
-    if (isFunctionLike(u)) return this.trivialBody(u.body, at, depth);
-    if (ts.isIdentifier(u)) {
-      if (SETTER.test(u.text)) return true;
-      const decl = this.localFunction(u.text, at);
-      return decl ? this.trivialBody(decl, at, depth + 1) : null;
-    }
-    if (ts.isPropertyAccessExpression(u) && u.expression.kind === ts.SyntaxKind.ThisKeyword) {
-      const decl = this.classMethod(u.name.text, at);
-      return decl ? this.trivialBody(decl, at, depth + 1) : null;
-    }
-    return null;
-  }
-
-  private trivialBody(body: ts.Node, at: ts.Node, depth: number): boolean | null {
-    if (depth > 3) return null; // deep (or mutually recursive) helpers: unknown, keep significant
-    let verdict: boolean | null = true;
-    const visit = (n: ts.Node): void => {
-      if (verdict !== true) return;
-      if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
-        const r = this.trivialCall(n, at, depth);
-        if (r !== true) {
-          verdict = r === null ? false : r;
-          return;
-        }
-      } else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-        const left = exprPath(n.left);
-        if (/^(window\.)?location\b|^document\.(cookie|location)$|^(window\.)?(localStorage|sessionStorage)\b/.test(left)) {
-          verdict = false; // navigation / persistent storage
-          return;
-        }
-      }
-      ts.forEachChild(n, visit);
-    };
-    visit(body);
-    return verdict;
-  }
-
-  private trivialCall(n: ts.CallExpression | ts.NewExpression, at: ts.Node, depth: number): boolean | null {
-    const c = exprPath(n.expression);
-    const segs = c.split('.');
-    const root = segs[0];
-    const last = segs[segs.length - 1];
-    if (NAVIGATION.test(c)) return false;
-    if (ts.isNewExpression(n)) return TRIVIAL_ROOTS.has(c) ? true : false;
-    if (segs.length === 1 && SETTER.test(c)) return true; // React state setter
-    if (c === 'this.setState' || c === 'this.forceUpdate') return true;
-    if (TRIVIAL_ROOTS.has(root) && root !== c) return true; // Math.max, JSON.parse, console.log, Object.keys ...
-    if (segs.length === 1 && TRIVIAL_ROOTS.has(root)) return true; // Number(x), String(x), parseInt(x)
-    if (segs.length > 1 && TRIVIAL_METHODS.has(last) && !/^(window|document|localStorage|sessionStorage|navigator|history|location|router|api|client|db|store|socket|ws)$/.test(root)) return true;
-    if (segs.length === 1) {
-      const decl = this.localFunction(c, at);
-      if (decl) return this.trivialBody(decl, at, depth + 1);
-    }
-    if (segs.length === 2 && root === 'this') {
-      const decl = this.classMethod(last, at);
-      if (decl) return this.trivialBody(decl, at, depth + 1);
-    }
-    return false;
-  }
-
-  /** Body of a function named `name` declared in an enclosing function body or at module level of this file. */
-  private localFunction(name: string, at: ts.Node): ts.Node | null {
-    const fromStatements = (stmts: readonly ts.Statement[]): ts.Node | null => {
-      for (const st of stmts) {
-        if (ts.isFunctionDeclaration(st) && st.name?.text === name && st.body) return st.body;
-        if (ts.isVariableStatement(st)) {
-          for (const d of st.declarationList.declarations) {
-            if (!ts.isIdentifier(d.name) || d.name.text !== name || !d.initializer) continue;
-            let init = unwrap(d.initializer);
-            // useCallback(() => ..., deps)
-            if (ts.isCallExpression(init) && /^(React\.)?(useCallback|useEvent|useEffectEvent)$/.test(exprPath(init.expression)) && init.arguments[0]) init = unwrap(init.arguments[0]);
-            if (isFunctionLike(init)) return init.body;
-          }
-        }
-      }
-      return null;
-    };
-    for (let p: ts.Node | undefined = at.parent; p; p = p.parent) {
-      if (ts.isBlock(p) || ts.isSourceFile(p)) {
-        const hit = fromStatements(p.statements);
-        if (hit) return hit;
-      }
-    }
-    return null;
-  }
-
-  private classMethod(name: string, at: ts.Node): ts.Node | null {
-    for (let p: ts.Node | undefined = at.parent; p; p = p.parent) {
-      if (!ts.isClassLike(p)) continue;
-      for (const m of p.members) {
-        if (propName(m.name) !== name) continue;
-        if (ts.isMethodDeclaration(m) && m.body) return m.body;
-        if (ts.isPropertyDeclaration(m) && m.initializer && isFunctionLike(unwrap(m.initializer))) return (unwrap(m.initializer) as ts.ArrowFunction).body;
-      }
-      return null;
-    }
-    return null;
-  }
-
   onAssignment(node: ts.BinaryExpression, left: string, right: ts.Expression, scope: Scope): void {
-    const m = /^(.*)\.on([a-z]+)$/.exec(left);
-    if (m && m[1] && (isFunctionLike(right) || ts.isIdentifier(right) || ts.isPropertyAccessExpression(right)) && /^(click|submit|change|input|load|keydown|keyup|keypress|mouseover|mouseout|focus|blur|dblclick|message|error|open|close|scroll|resize|hashchange|popstate|abort)$/.test(m[2])) {
-      const recv = (node.left as ts.PropertyAccessExpression).expression;
-      if (this.isUiListener(m[2], recv)) this.pushUi(m[2], this.elementLabel(recv), right, node, scope, true, undefined, { intrinsic: true });
-      else this.internalListener(m[2], right, scope);
-    }
+    this.x.controls.onAssignment(node, left, right, scope);
     // this.insertStmt = db.prepare('...')
     if (ts.isCallExpression(right) && /\.prepare$/.test(exprPath(right.expression))) {
       const sql = this.sqlText(right.arguments[0]);
@@ -2045,7 +1546,7 @@ export class JsPatterns {
   // main-module detection
   // -------------------------------------------------------------------------
 
-  private listen(node: ts.CallExpression, method: string, recv: ts.Expression, scope: Scope): void {
+  private listen(method: string, recv: ts.Expression, scope: Scope): void {
     if (method !== 'listen') return;
     const root = rootIdent(recv);
     const o = this.originOf(root);

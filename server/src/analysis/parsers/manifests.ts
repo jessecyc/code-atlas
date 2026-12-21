@@ -202,6 +202,13 @@ function tomlLine(lines: Lines, section: string, key: string): number | null {
   return lines.inSection(`[${section}`, `"${key}`, false) ?? lines.inSection(`[${section}`, `${key} =`, false) ?? lines.inSection(`[${section}`, `${key}=`, false) ?? lines.find(`"${key}`) ?? lines.find(`${key} =`);
 }
 
+/** line of `key = ...` inside a table; "notes" must not find "notes-evals" */
+function tomlKeyLine(text: string, section: string, key: string): number | null {
+  const header = text.indexOf(`[${section}]`);
+  const at = new RegExp(`^\\s*["']?${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']?\\s*=`, 'm').exec(text.slice(Math.max(0, header)));
+  return at ? new LineIndex(text).line(Math.max(0, header) + at.index + at[0].search(/\S/)) : null;
+}
+
 function addPyDep(m: ManifestInfo, lines: Lines, section: string, req: string, scope: ManifestDependency['scope']): void {
   const r = parsePep508(req);
   if (!r) return;
@@ -219,11 +226,11 @@ function poetrySpec(v: unknown): string | null {
   return null;
 }
 
-function pyScriptEntries(ctx: ResolverContext, path: string, target: string): string | null {
-  const mod = target.split(':')[0].trim();
-  if (!mod) return null;
-  const r = resolvePythonModule(ctx, path, mod, 0);
-  return r.resolvedPath;
+/** "package.module:function" -> the project file and function it runs */
+function pythonTarget(ctx: ResolverContext, path: string, target: string): { targetPath: string | null; targetSymbolId: string | null } {
+  const [mod, fn] = target.split(':').map((x) => x.trim().split(/\s/)[0]);
+  const targetPath = mod ? resolvePythonModule(ctx, path, mod, 0).resolvedPath : null;
+  return { targetPath, targetSymbolId: targetPath && fn ? `sym:${targetPath}#${fn}` : null };
 }
 
 export function parsePyproject(path: string, text: string, ctx: ResolverContext): ManifestResult {
@@ -281,9 +288,9 @@ export function parsePyproject(path: string, text: string, ctx: ResolverContext)
     for (const [name, target] of Object.entries(table as Record<string, unknown>)) {
       const cmd = typeof target === 'string' ? target : typeof (target as { callable?: unknown })?.callable === 'string' ? String((target as { callable: string }).callable) : null;
       if (!cmd) continue;
-      m.scripts.push({ name, command: cmd, line: tomlLine(lines, section, name) });
-      const e = pyScriptEntries(ctx, path, cmd);
-      if (e) entries.add(e);
+      const runs = pythonTarget(ctx, path, cmd);
+      m.scripts.push({ name, command: cmd, line: tomlKeyLine(text, section, name) ?? tomlLine(lines, section, name), ...runs });
+      if (runs.targetPath) entries.add(runs.targetPath);
     }
   }
   m.entryFiles = [...entries];
@@ -308,7 +315,7 @@ export function parsePipfile(path: string, text: string): ManifestResult {
   }
   const scripts = doc.scripts;
   if (scripts && typeof scripts === 'object') {
-    for (const [name, cmd] of Object.entries(scripts as Record<string, unknown>)) if (typeof cmd === 'string') m.scripts.push({ name, command: cmd, line: tomlLine(lines, 'scripts', name) });
+    for (const [name, cmd] of Object.entries(scripts as Record<string, unknown>)) if (typeof cmd === 'string') m.scripts.push({ name, command: cmd, line: tomlKeyLine(text, 'scripts', name) });
   }
   return { manifest: m, parsed: manifestParsed(m, 'toml') };
 }
@@ -350,9 +357,9 @@ export function parseSetupPy(path: string, text: string, ctx: ResolverContext): 
     for (const q of quotedStrings(cs[1])) {
       const [name, target] = q.split('=').map((x) => x.trim());
       if (!name || !target) continue;
-      m.scripts.push({ name, command: target, line: idx.line(cs.index + cs[0].indexOf(q)) });
-      const e = pyScriptEntries(ctx, path, target);
-      if (e) entries.add(e);
+      const runs = pythonTarget(ctx, path, target);
+      m.scripts.push({ name, command: target, line: idx.line(cs.index + cs[0].indexOf(q)), ...runs });
+      if (runs.targetPath) entries.add(runs.targetPath);
     }
   }
   m.entryFiles = [...entries];
@@ -415,9 +422,9 @@ export function parseSetupCfg(path: string, text: string, ctx: ResolverContext):
     cs.value.split('\n').forEach((l, k) => {
       const [name, target] = l.split('=').map((x) => x.trim());
       if (!name || !target) return;
-      m.scripts.push({ name, command: target, line: cs.line + k });
-      const e = pyScriptEntries(ctx, path, target);
-      if (e) entries.add(e);
+      const runs = pythonTarget(ctx, path, target);
+      m.scripts.push({ name, command: target, line: cs.line + k, ...runs });
+      if (runs.targetPath) entries.add(runs.targetPath);
     });
   }
   m.entryFiles = [...entries];

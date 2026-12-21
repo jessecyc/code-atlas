@@ -11,12 +11,14 @@ current directory nor PYTHON* environment variables influence it.
 Compatible with Python >= 3.8.
 """
 import ast
+import builtins
 import json
 import re
 import sys
+from http import HTTPStatus
 
 MAX_TEXT = 120
-SQL_RE = re.compile(r"^\s*(?:--[^\n]*\n\s*)*(SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|WITH|PRAGMA|TRUNCATE|MERGE|UPSERT|BEGIN|COMMIT)\b", re.I)
+SQL_RE = re.compile(r"^\s*(?:--[^\n]*\n\s*)*(SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|WITH|PRAGMA|TRUNCATE|MERGE|UPSERT|BEGIN|COMMIT|GRANT|REVOKE)\b", re.I)
 ROUTE_ATTRS = {"get", "post", "put", "patch", "delete", "head", "options", "route", "api_route", "websocket"}
 HTTP_LIB_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "request", "stream"}
 REDIS_READ = {"get", "mget", "hget", "hgetall", "hmget", "exists", "keys", "scan", "lrange", "llen", "smembers", "sismember", "scard", "zrange", "zrangebyscore", "zscore", "zcard", "ttl", "hexists", "hkeys", "hvals", "xread", "xrange"}
@@ -29,6 +31,26 @@ DJANGO_WRITE = {"create", "update", "delete", "get_or_create", "update_or_create
 PANDAS_READ = re.compile(r"^read_(csv|parquet|json|excel|sql|sql_query|sql_table|feather|pickle|table|html|xml|orc|hdf|fwf|ndjson|ipc|avro|delta)$")
 PANDAS_WRITE = re.compile(r"^(to|write)_(csv|parquet|json|excel|sql|feather|pickle|hdf|orc|xml|ndjson|ipc|avro|delta|database)$")
 STATUS_NAME = re.compile(r"HTTP_(\d{3})_")
+HTTP_CLIENTS = ("requests", "httpx", "httpx2")
+STDLIB = getattr(sys, "stdlib_module_names", frozenset())
+BUILTIN_NAMES = frozenset(dir(builtins))
+# subprocess functions and friends: name -> the command is one line for a shell
+PROGRAM_STARTS = {
+    "subprocess.run": False, "subprocess.Popen": False, "subprocess.call": False, "subprocess.check_call": False, "subprocess.check_output": False,
+    "subprocess.getoutput": True, "subprocess.getstatusoutput": True, "os.system": True, "os.popen": True, "os.startfile": False,
+    "asyncio.create_subprocess_exec": False, "asyncio.create_subprocess_shell": True, "pty.spawn": False,
+}
+ERROR_RESPONSE = re.compile(r"(^|\.)(HTTPException|HTTPError|HttpError|APIError|ApiError|APIException)$")
+RESPONSE_CLASS = re.compile(r"(^|\.)((JSON|ORJSON|UJSON|PlainText|HTML|File|Streaming|Redirect|Http|Json|EventSource)?Response|jsonify|send_file|make_response)$")
+# widgets of page libraries that a person presses; other fields only count with a handler of their own
+PAGE_BUTTONS = {"button", "form_submit_button", "download_button", "link_button", "chat_input"}
+PAGE_FIELDS = {"checkbox", "toggle", "radio", "selectbox", "multiselect", "slider", "select_slider", "text_input", "text_area", "number_input", "date_input", "time_input", "file_uploader", "color_picker", "camera_input", "data_editor"}
+TK_WIDGETS = {"Button": "button", "Checkbutton": "input", "Radiobutton": "input", "Scale": "input", "CTkButton": "button", "CTkCheckBox": "input", "CTkSwitch": "input"}
+# calls that register something once per row when they stand in a loop over a literal list
+REGISTRATIONS = {"add_parser", "add_node", "add_edge", "add_conditional_edges", "add_url_rule", "add_api_route", "add_route"}
+MAX_ROWS = 60
+NONE = {"k": "none"}
+UNKNOWN = {"k": "unknown"}
 
 
 def collapse(s, maxlen=MAX_TEXT):
@@ -59,6 +81,9 @@ def dotted(node):
     return None
 
 
+PATH_CALLS = ("read_text", "read_bytes", "write_text", "write_bytes", "unlink")
+
+
 def root_name(node):
     while isinstance(node, (ast.Attribute, ast.Call, ast.Subscript)):
         node = node.func if isinstance(node, ast.Call) else node.value
@@ -82,16 +107,83 @@ def is_upper_const(name):
     return bool(re.match(r"^_?[A-Z][A-Z0-9_]*$", name))
 
 
-class Scope(object):
-    __slots__ = ("qname", "kind", "params", "ann", "sym", "cls")
+def text_val(text):
+    return {"k": "text", "parts": [text]}
 
-    def __init__(self, qname, kind, params=None, ann=None, sym=None, cls=None):
+
+def own_statements(body):
+    """statements of a function body, not those of functions and classes inside it"""
+    for st in body:
+        yield st
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for field in ("body", "orelse", "finalbody"):
+            for inner in own_statements(getattr(st, field, None) or []):
+                yield inner
+        for h in getattr(st, "handlers", None) or []:
+            for inner in own_statements(h.body):
+                yield inner
+        for c in getattr(st, "cases", None) or []:
+            for inner in own_statements(c.body):
+                yield inner
+
+
+def assignments(body):
+    """names set in a function: the value expression when a name is set once and directly, else None"""
+    seen = {}
+    for st in own_statements(body):
+        if isinstance(st, ast.Assign):
+            targets = st.targets
+        elif isinstance(st, (ast.With, ast.AsyncWith)):
+            targets = [i.optional_vars for i in st.items if i.optional_vars is not None]
+        else:
+            targets = [st.target] if isinstance(st, (ast.AugAssign, ast.AnnAssign, ast.For, ast.AsyncFor)) else []
+        for t in targets:
+            for n in ast.walk(t):
+                if isinstance(n, ast.Name):
+                    plain = isinstance(st, (ast.Assign, ast.AnnAssign)) and isinstance(t, ast.Name)
+                    seen[n.id] = None if n.id in seen or not plain else st.value
+    return seen
+
+
+MAKES_REDIS = re.compile(r"^(redis\.(asyncio\.)?)?(Redis|StrictRedis)(\.from_url)?$|^redis\.(asyncio\.)?from_url$")
+
+
+def redis_fields(tree):
+    """`client = redis.Redis(...)` and then `Cache(client)`: the fields in which a class of the file keeps that client."""
+    if not any(isinstance(n, (ast.Import, ast.ImportFrom)) and "redis" in [(getattr(n, "module", None) or "").split(".")[0]] + [a.name.split(".")[0] for a in n.names] for n in ast.walk(tree)):
+        return {}
+    classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+    out = {}
+    for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+        inside = list(ast.walk(fn))
+        clients = {t.id for n in inside if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and MAKES_REDIS.match(dotted(n.value.func) or "") for t in n.targets if isinstance(t, ast.Name)}
+        for call in [n for n in inside if clients and isinstance(n, ast.Call) and dotted(n.func) in classes]:
+            cls = classes[dotted(call.func)]
+            init = next((s for s in cls.body if isinstance(s, ast.FunctionDef) and s.name == "__init__"), None)
+            if init is None:
+                continue
+            params = [a.arg for a in init.args.args[1:]]
+            given = {p for p, a in zip(params, call.args) if isinstance(a, ast.Name) and a.id in clients}
+            given |= {k.arg for k in call.keywords if isinstance(k.value, ast.Name) and k.value.id in clients}
+            for n in ast.walk(init):
+                if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name) and n.value.id in given:
+                    out.setdefault(cls.name, set()).update(dotted(t) for t in n.targets if isinstance(t, ast.Attribute) and dotted(t))
+    return out
+
+
+class Scope(object):
+    __slots__ = ("qname", "kind", "params", "ann", "sym", "cls", "inputs", "assigned")
+
+    def __init__(self, qname, kind, params=None, ann=None, sym=None, cls=None, inputs=None, assigned=None):
         self.qname = qname
         self.kind = kind
         self.params = params or set()
         self.ann = ann or {}
         self.sym = sym
         self.cls = cls
+        self.inputs = inputs or {}        # parameter -> (position without self, default expression)
+        self.assigned = assigned or {}    # local name -> its only value, None when it has several
 
 
 class Extractor(object):
@@ -103,7 +195,8 @@ class Extractor(object):
             "path": path, "ok": True, "error": None, "moduleDoc": None, "isMain": False, "mainCalls": [],
             "allNames": None, "imports": [], "symbols": [], "moduleVars": [], "constants": {},
             "classBases": {}, "classFields": {}, "instances": [], "calls": [], "routes": [], "mounts": [],
-            "http": [], "data": [], "cli": [], "jobs": [], "messaging": [], "ai": [], "env": [],
+            "http": [], "data": [], "cli": [], "jobs": [], "messaging": [], "env": [], "ui": [], "answers": [], "starts": [], "cliGroups": [],
+            "values": {}, "results": {}, "returned": {}, "appMiddleware": [],
             "branches": [], "errors": [], "dynamic": [], "airflow": [], "langgraph": [],
             "conditionals": [], "tryRegions": [],
         }
@@ -133,6 +226,14 @@ class Extractor(object):
         self.argparse_seen = False
         self.taskflow_dags = {}    # @dag function name -> dag entry
         self.elif_nodes = set()    # ids of If nodes that are `elif` links of an already-emitted chain
+        self.loop_values = {}      # loop variable -> expression of the row that is registered now
+        self.page_names = set()    # names that stand for a Streamlit page or a part of it
+        self.pressed = {}          # `go = st.button("Ask")`: name -> its control entry
+        self.widgets = {}          # name -> control entry that still gets its handler (`btn.click(fn)`)
+        self.parser_programs = {}  # ArgumentParser variable -> prog
+        self.pressed_calls = {}    # id of a button call -> its control entry
+        self.paired_status = {}    # id of a response call -> the status returned with it
+        self.given_clients = {}    # class name -> fields that hold a Redis client the file makes and hands to it
 
     # ------------------------------------------------------------------ text
     def seg(self, node, maxlen=MAX_TEXT):
@@ -168,6 +269,8 @@ class Extractor(object):
         return res[0]
 
     def _render(self, node):
+        if isinstance(node, ast.Name) and node.id in self.loop_values:
+            node = self.loop_values[node.id]
         s = const_str(node)
         if s is not None:
             return (s, True)
@@ -208,6 +311,172 @@ class Extractor(object):
         if isinstance(node, ast.Attribute):
             return ("{" + (dotted(node) or self.seg(node, 40)) + "}", False)
         return None
+
+    # ------------------------------------------------------------------ values
+    def val(self, node, depth=0):
+        """The expression in the small value form of values.ts: literals, names and gaps. Nothing is evaluated."""
+        if node is None:
+            return NONE
+        if depth > 7:
+            return UNKNOWN
+        here = self.this_folder(node)
+        if here is not None:
+            return {"k": "here", "up": here}
+        if isinstance(node, ast.Constant):
+            return self.constant_val(node.value)
+        if isinstance(node, (ast.Await, ast.NamedExpr)):
+            return self.val(node.value, depth)
+        if isinstance(node, ast.JoinedStr):
+            return {"k": "text", "parts": [str(p.value) if isinstance(p, ast.Constant) else self.part(p.value, depth) for p in node.values]}
+        if isinstance(node, ast.Name):
+            return self.name_val(node.id, depth)
+        if isinstance(node, ast.Attribute):
+            return self.attribute_val(node, depth)
+        if isinstance(node, ast.BoolOp):
+            options = [self.val(v, depth + 1) for v in node.values]
+            return {"k": "either", "options": options, "decided": "first"} if isinstance(node.op, ast.Or) else {"k": "either", "options": [options[-1], NONE], "decided": "running"}
+        if isinstance(node, ast.IfExp):
+            return {"k": "either", "options": [self.val(node.body, depth + 1), self.val(node.orelse, depth + 1)], "decided": "running"}
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+            return self.joined([node.left, node.right], "/" if isinstance(node.op, ast.Div) else "", depth)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return {"k": "list", "items": [UNKNOWN if isinstance(e, ast.Starred) else self.val(e, depth + 1) for e in node.elts[:MAX_ROWS]]}
+        if isinstance(node, ast.Dict):
+            props, rest = {}, []
+            for k, v in list(zip(node.keys, node.values))[:MAX_ROWS]:
+                if k is None:
+                    rest.append(self.val(v, depth + 1))
+                elif const_str(k) is not None:
+                    props[const_str(k)] = self.val(v, depth + 1)
+            return {"k": "object", "props": props, "rest": rest}
+        if isinstance(node, ast.Call):
+            return self.call_val(node, depth)
+        return UNKNOWN
+
+    def constant_val(self, v):
+        if v is None:
+            return NONE
+        if isinstance(v, (str, bytes)):
+            return text_val(v if isinstance(v, str) else v.decode("utf-8", "replace"))
+        # no infinities and no numbers JSON cannot carry exactly
+        return {"k": "number", "value": v} if type(v) in (int, float) and abs(v) < 1e15 else UNKNOWN
+
+    def part(self, node, depth):
+        v = self.val(node, depth + 1)
+        return {"src": self.seg(node, 60), "val": v}
+
+    def joined(self, nodes, separator, depth):
+        """`a + b`, `folder / name`, os.path.join(a, b)"""
+        parts = []
+        for n in nodes:
+            if parts and separator:
+                parts.append(separator)
+            v = self.val(n, depth + 1)
+            if v["k"] == "number" and not separator:
+                return UNKNOWN
+            parts.extend(v["parts"] if v["k"] == "text" else [{"src": self.seg(n, 60), "val": v}])
+        return {"k": "text", "parts": parts}
+
+    def name_val(self, name, depth):
+        if name in self.loop_values:
+            return self.val(self.loop_values[name], depth + 1)
+        for s in reversed(self.scopes):
+            if s.kind != "function":
+                continue
+            if name in s.inputs:
+                if s.sym is None or s.qname != self.sym_scope():
+                    return UNKNOWN
+                index, default = s.inputs[name]
+                out = {"k": "param", "index": index, "name": name, "path": []}
+                if default is not None:
+                    out["fallback"] = self.val(default, depth + 1)
+                return out
+            if name in s.assigned:
+                return self.val(s.assigned[name], depth + 1) if s.assigned[name] is not None else UNKNOWN
+            if name in s.params:
+                return UNKNOWN
+        return {"k": "name", "path": [name]}
+
+    def attribute_val(self, node, depth):
+        d = self.canon(dotted(node) or "")
+        if d == "sys.executable":
+            return text_val("python")
+        of = self.val(node.value, depth + 1)
+        if of["k"] == "param":
+            return {"k": "param", "index": of["index"], "name": of["name"], "path": of["path"] + [node.attr]}
+        if of["k"] == "name":
+            return {"k": "name", "path": of["path"] + [node.attr]}
+        return UNKNOWN
+
+    def call_val(self, node, depth):
+        callee = dotted(node.func)
+        canon = self.canon(callee or "")
+        last = (callee or "").split(".")[-1]
+        if isinstance(node.func, ast.Attribute):
+            if last in ("resolve", "absolute", "as_posix", "strip", "upper", "lower", "encode", "expanduser", "as_uri") or last == "format":
+                return self.val(node.func.value, depth + 1)
+            if last == "joinpath":
+                return self.joined([node.func.value] + node.args, "/", depth)
+            if last == "with_name" and node.args and self.this_file(node.func.value):
+                return {"k": "text", "parts": [{"src": "", "val": {"k": "here", "up": 0}}, "/"] + [self.part(node.args[0], depth)]}
+        if canon in ("os.path.join", "pathlib.Path", "pathlib.PurePath") and node.args:
+            return self.joined(node.args, "/", depth)
+        if canon in ("os.path.abspath", "os.path.realpath", "json.dumps") and node.args:
+            return self.val(node.args[0], depth + 1)
+        if callee == "dict" and not node.args:
+            return {"k": "object", "props": {k.arg: self.val(k.value, depth + 1) for k in node.keywords if k.arg}, "rest": [self.val(k.value, depth + 1) for k in node.keywords if not k.arg]}
+        if callee is None or "(" in callee or "[" in callee:
+            return UNKNOWN
+        out = {"k": "call", "callee": callee, "args": [UNKNOWN if isinstance(a, ast.Starred) else self.val(a, depth + 1) for a in node.args[:6]]}
+        if node.keywords:
+            out["named"] = {k.arg: self.val(k.value, depth + 1) for k in node.keywords if k.arg}
+        return out
+
+    def field_val(self, value):
+        """Value of a field; the parameters of the method that sets it are not known to the other methods."""
+        scopes, self.scopes = self.scopes, [Scope("", "function", params=self.scope.params)]
+        try:
+            return self.val(value)
+        finally:
+            self.scopes = scopes
+
+    def this_file(self, node):
+        """`__file__`, `Path(__file__)`, also resolved"""
+        if isinstance(node, ast.Name):
+            return node.id == "__file__"
+        if isinstance(node, ast.Call):
+            d = dotted(node.func) or ""
+            if d.split(".")[-1] in ("resolve", "absolute") and isinstance(node.func, ast.Attribute):
+                return self.this_file(node.func.value)
+            return d.split(".")[-1] in ("Path", "abspath", "realpath") and len(node.args) == 1 and self.this_file(node.args[0])
+        return False
+
+    def this_folder(self, node):
+        """How many levels above the folder of this file: Path(__file__).parent -> 0, .parents[2] -> 2."""
+        if isinstance(node, ast.Attribute) and node.attr == "parent":
+            if self.this_file(node.value):
+                return 0
+            up = self.this_folder(node.value)
+            return None if up is None else up + 1
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "parents" and self.this_file(node.value.value):
+            i = node.slice.value if hasattr(ast, "Index") and isinstance(node.slice, getattr(ast, "Index")) else node.slice
+            return i.value if isinstance(i, ast.Constant) and isinstance(i.value, int) else None
+        if isinstance(node, ast.Call):
+            d = dotted(node.func) or ""
+            if d.split(".")[-1] == "dirname" and len(node.args) == 1:
+                if self.this_file(node.args[0]):
+                    return 0
+                up = self.this_folder(node.args[0])
+                return None if up is None else up + 1
+            if d.split(".")[-1] in ("resolve", "absolute") and isinstance(node.func, ast.Attribute):
+                return self.this_folder(node.func.value)
+        return None
+
+    def named_ref(self, node):
+        """name an expression stands for, also when it is the variable of a loop over literal rows"""
+        if isinstance(node, ast.Name) and node.id in self.loop_values:
+            node = self.loop_values[node.id]
+        return dotted(node)
 
     # ------------------------------------------------------------------ scope helpers
     @property
@@ -282,8 +551,13 @@ class Extractor(object):
                 s = const_str(st.value)
                 if s is not None:
                     self.consts[st.target.id] = s
+        self.given_clients = redis_fields(tree)
         self.out["constants"] = dict(self.consts)
         self.out["allNames"] = self.all_names
+        for name, value in assignments(tree.body).items():
+            v = self.val(value) if value is not None else UNKNOWN
+            if v["k"] != "unknown":
+                self.out["values"][name] = v
         for st in tree.body:
             self.visit(st)
         self.out["moduleVars"] = sorted(self.module_vars)
@@ -435,6 +709,10 @@ class Extractor(object):
             return None
         if isinstance(ann, ast.Constant) and isinstance(ann.value, str) and re.match(r"^[A-Za-z_][\w.]*$", ann.value):
             return ann.value
+        if isinstance(ann, ast.BinOp) and isinstance(ann.op, ast.BitOr):
+            # Client | None
+            types = [t for t in (self.type_name(ann.left), self.type_name(ann.right)) if t]
+            return types[0] if len(types) == 1 else None
         d = dotted(ann)
         if d and "(" not in d and "[" not in d and d not in ("str", "int", "float", "bool", "dict", "list", "Any", "None", "bytes"):
             return d
@@ -454,6 +732,9 @@ class Extractor(object):
         if not self.in_function() and self.sym_scope() is None:
             self.module_vars.add(node.name)
         self.scopes.append(Scope(qname, "class", sym=sym))
+        given = self.given_clients.get(node.name, ())
+        for field in given:
+            self.origins[field] = "redis"
         for st in node.body:
             # class-level annotated fields: repo: TaskRepo
             if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
@@ -461,6 +742,8 @@ class Extractor(object):
                 if t:
                     self.out["classFields"].setdefault(qname, {})[st.target.id] = t
             self.visit(st)
+        for field in given:
+            self.origins.pop(field, None)
         self.scopes.pop()
 
     def v_FunctionDef(self, node, is_async=False):
@@ -487,12 +770,34 @@ class Extractor(object):
         if node.name in self.taskflow_dags:
             self.dag_stack.append(self.taskflow_dags[node.name])
             pushed_dag = True
-        self.scopes.append(Scope(qname, "function", params=names | self.closure_params(), ann=ann, sym=sym, cls=cls))
+        self.scopes.append(Scope(qname, "function", params=names | self.closure_params(), ann=ann, sym=sym, cls=cls,
+                                 inputs=self.positions(node.args, parent.kind == "class"), assigned=assignments(node.body)))
         for st in node.body:
             self.visit(st)
+        self.returns_of(node, qname)
         self.scopes.pop()
         if pushed_dag:
             self.dag_stack.pop()
+
+    def positions(self, args, in_class):
+        """parameter -> (position as a caller counts it, default expression)"""
+        pos = list(getattr(args, "posonlyargs", []) or []) + list(args.args)
+        defaults = [None] * (len(pos) - len(args.defaults)) + list(args.defaults)
+        skip = 1 if in_class and pos and pos[0].arg in ("self", "cls") else 0
+        out = {a.arg: (i - skip, d) for i, (a, d) in enumerate(zip(pos, defaults)) if i >= skip}
+        out.update({a.arg: (len(pos) + i, d) for i, (a, d) in enumerate(zip(args.kwonlyargs, args.kw_defaults))})
+        return out
+
+    def returns_of(self, node, qname):
+        """What the function hands back: values that can be followed, and the names objects come from."""
+        returned = [st.value for st in own_statements(node.body) if isinstance(st, ast.Return) and st.value is not None]
+        names = [dotted(v.func if isinstance(v, ast.Call) else v) for v in (r.value if isinstance(r, ast.Await) else r for r in returned)]
+        if any(names):
+            self.out["returned"][qname] = [n for n in names if n]
+        if 0 < len(returned) <= 3:
+            options = [self.val(r) for r in returned]
+            if any(o["k"] != "unknown" for o in options):
+                self.out["results"][qname] = options[0] if len(options) == 1 else {"k": "either", "options": options, "decided": "running"}
 
     def v_AsyncFunctionDef(self, node):
         self.v_FunctionDef(node, is_async=True)
@@ -507,7 +812,7 @@ class Extractor(object):
     def v_Lambda(self, node):
         names, ann, _ = self.param_info(node.args)
         cur = self.scope
-        self.scopes.append(Scope(cur.qname, "function", params=names | self.closure_params(), ann={}, sym=None, cls=cur.cls))
+        self.scopes.append(Scope(cur.qname, "function", params=names | self.closure_params(), ann={}, sym=None, cls=cur.cls, inputs=self.positions(node.args, False)))
         self.visit(node.body)
         self.scopes.pop()
 
@@ -535,7 +840,13 @@ class Extractor(object):
                 fw = "typer" if (recv in self.typer_apps or (self.uses("typer") and not self.uses("click"))) else "click"
                 if not name:
                     name = node.name.replace("_", "-")
-                self.out["cli"].append({"name": name, "framework": fw, "handler": qname, "line": dec.lineno})
+                entry = {"name": name, "framework": fw, "handler": qname, "line": dec.lineno, "app": recv}
+                if attr == "group":
+                    self.out["cliGroups"].append([node.name, name])
+                self.out["cli"].append(self.with_help(entry, kw(call, "help") if call is not None else None, node))
+            # @app.middleware("http"), @app.before_request
+            elif recv in self.routers and (attr == "before_request" or (attr == "middleware" and call is not None)):
+                self.out["appMiddleware"].append([recv, node.name, dec.lineno])
             # celery tasks
             elif (attr == "task" and (recv in self.celery_apps or recv in ("app", "celery", "celery_app") and self.uses("celery"))) or attr == "shared_task" or canon.endswith("celery.shared_task"):
                 name = const_str(kw(call, "name")) if call is not None else None
@@ -566,6 +877,15 @@ class Extractor(object):
             elif self.uses("dagster") and attr in ("job", "asset", "op", "schedule"):
                 sched = const_str(kw(call, "cron_schedule")) if call is not None else None
                 self.out["jobs"].append({"name": node.name, "schedule": sched, "framework": "dagster", "handler": qname, "line": dec.lineno})
+
+    def with_help(self, entry, text, function=None):
+        """Add the author's help text: help="..." or the first paragraph of the docstring."""
+        literal = const_str(self.loop_values.get(text.id, text) if isinstance(text, ast.Name) else text)
+        if literal:
+            entry["help"], entry["helpLine"] = collapse(literal, 300), text.lineno
+        elif function is not None and ast.get_docstring(function):
+            entry["help"], entry["helpLine"] = first_para(ast.get_docstring(function)), function.body[0].lineno
+        return entry
 
     def schedule_of(self, call):
         if call is None:
@@ -618,17 +938,25 @@ class Extractor(object):
                 mw.append(od or self.seg(other, 60))
         prefix = rinfo.get("prefix") or ""
         rscope = self.sym_scope() or ""
+        self.plain_answer(node, qname, kw(dec, "status_code"), rinfo["framework"])
+        sent = [n.args[0] for n in ast.walk(node) if isinstance(n, ast.Call) and n.args and (dotted(n.func) or "").split(".")[-1] in ("FileResponse", "send_file")]
         for m in methods:
             self.out["routes"].append({
                 "method": m, "rawPath": raw, "ownPrefix": prefix, "overridable": bool(rinfo.get("overridable")),
                 "handler": qname, "handlerIsSymbol": True, "line": dec.lineno, "framework": rinfo["framework"],
                 "routerVar": recv.split(".")[0], "routerScope": rscope if recv.split(".")[0] not in self.module_vars else "",
-                "middleware": mw, "handlerText": node.name,
+                "middleware": mw, "handlerText": node.name, "sends": self.val(sent[0]) if len(sent) == 1 else None,
             })
         return True
 
     # assignments: origins, instances, fields, constants
     def v_Assign(self, node):
+        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Tuple) and isinstance(node.value, ast.Tuple) and len(node.targets[0].elts) == len(node.value.elts):
+            # budget, client = Budget(cap), make_client()
+            self.visit(node.value)
+            for t, v in zip(node.targets[0].elts, node.value.elts):
+                self.assign_target(t, v, node)
+            return
         # t1 = PythonOperator(task_id='x') -> remember t1 -> 'x' (Airflow dependency arrows use variables)
         if isinstance(node.value, ast.Call):
             tid = kw(node.value, "task_id")
@@ -657,6 +985,7 @@ class Extractor(object):
         self.generic(node)
 
     def assign_target(self, t, value, node):
+        self.page_part(t, value)
         if isinstance(t, (ast.Tuple, ast.List)):
             for e in t.elts:
                 if isinstance(e, ast.Name) and self.scope.kind == "module" and not self.in_function():
@@ -666,6 +995,8 @@ class Extractor(object):
             d = dotted(t) or ""
             m = re.match(r"^(self|cls)\.(\w+)$", d)
             cls = self.enclosing_class()
+            if id(value) in self.pressed_calls:
+                self.widgets[d] = self.pressed_calls[id(value)]
             if m and cls:
                 typ = None
                 v = value.value if isinstance(value, ast.Await) else value
@@ -674,12 +1005,16 @@ class Extractor(object):
                     # Repo(...), create_repo(...) (typed through its return annotation), redis.Redis(...), dict()
                     if callee and "(" not in callee and "[" not in callee:
                         typ = callee
-                elif isinstance(value, ast.Name) and value.id in self.scope.ann:
-                    typ = self.scope.ann[value.id]
+                elif isinstance(value, ast.Name):
+                    # client = Client() ... self.client = client, or a parameter with a type
+                    made = [t for q, v, t in self.out["instances"] if v == value.id and q == self.sym_scope()]
+                    typ = made[-1] if made else self.scope.ann.get(value.id)
                 else:
                     typ = self.literal_type(value)
                 if typ:
                     self.out["classFields"].setdefault(cls, {})[m.group(2)] = typ
+                key = cls + "." + m.group(2)
+                self.out["values"][key] = UNKNOWN if key in self.out["values"] else self.field_val(value)
                 self.record_origin(d, value)
             if d.endswith("conf.beat_schedule") or d.endswith("beat_schedule"):
                 self.celery_beat(value)
@@ -687,6 +1022,9 @@ class Extractor(object):
         if not isinstance(t, ast.Name):
             return
         name = t.id
+        pressed = self.pressed_calls.get(id(value))
+        if pressed is not None:
+            self.pressed[name] = self.widgets[name] = pressed
         module_level = self.scope.kind == "module" and not self.in_function()
         if module_level:
             self.module_vars.add(name)
@@ -753,12 +1091,11 @@ class Extractor(object):
             self.celery_apps.add(name)
         elif last == "ArgumentParser":
             o = "argparse"
+            self.parser_programs[name] = self.strval(kw(value, "prog"))
         elif last == "add_subparsers":
-            self.subparsers[name] = self.strval(kw(value, "dest")) or None
+            self.subparsers[name] = self.parser_programs.get(recv)
         elif last == "add_parser" and recv in self.subparsers:
-            cmd = self.add_subcommand(value)
-            if cmd is not None:
-                self.subcommands[name] = cmd
+            self.subcommands[name] = self.subcommand_entry(value)
         elif last == "KafkaProducer" or (last == "Producer" and self.uses("confluent_kafka")) or last == "AIOKafkaProducer":
             o = "kafka-producer"
         elif last in ("KafkaConsumer", "AIOKafkaConsumer") or (last == "Consumer" and self.uses("confluent_kafka")):
@@ -773,12 +1110,15 @@ class Extractor(object):
             o = "amqp-channel"
         elif canon in ("redis.Redis", "redis.StrictRedis", "redis.from_url", "redis.Redis.from_url", "redis.asyncio.Redis", "redis.asyncio.from_url") or (last in ("Redis", "StrictRedis") and self.uses("redis")):
             o = "redis"
+        elif last == "pipeline" and recv_origin == "redis":
+            o = "redis"
         elif last == "pubsub" and recv_origin == "redis":
             o = "redis-pubsub"
         elif canon in ("requests.Session", "requests.session"):
             o = "http:requests"
-        elif canon in ("httpx.Client", "httpx.AsyncClient"):
+        elif canon in ("httpx.Client", "httpx.AsyncClient", "httpx2.Client", "httpx2.AsyncClient"):
             o = "http:httpx"
+            detail = self.strval(kw(value, "base_url"))
         elif canon == "aiohttp.ClientSession":
             o = "http:aiohttp"
         elif canon.startswith("sqlite3.connect") or (last == "connect" and recv == "sqlite3"):
@@ -808,14 +1148,8 @@ class Extractor(object):
             self.out["jobs"].append({"name": dag_id, "schedule": sched, "framework": "airflow", "handler": None, "line": value.lineno})
             o = "dag"
             detail = len(self.dags) - 1
-        elif last in ("SentenceTransformer", "CrossEncoder"):
-            o = "st-model"
         elif last in ("BackgroundScheduler", "BlockingScheduler", "AsyncIOScheduler"):
             o = "scheduler"
-        elif last in ("Anthropic", "AsyncAnthropic", "AnthropicBedrock", "AnthropicVertex"):
-            o = "anthropic"
-        elif last in ("OpenAI", "AsyncOpenAI", "AzureOpenAI"):
-            o = "openai"
         elif last in ("get_or_create_collection", "get_collection", "create_collection") and self.uses("chromadb"):
             o = "chroma-collection"
             detail = self.strval(value.args[0]) if value.args else self.strval(kw(value, "name"))
@@ -826,11 +1160,16 @@ class Extractor(object):
             if detail is not None:
                 self.origin_detail[name] = detail
 
-    def add_subcommand(self, call):
+    def subcommand_entry(self, call):
+        """The command of `sub.add_parser("run", help="...")`, recorded once however it is written."""
         name = self.strval(call.args[0]) if call.args else self.strval(kw(call, "name"))
         if not name:
             return None
-        entry = {"name": name, "framework": "argparse", "handler": None, "line": call.lineno}
+        known = self.cli_by_name.get(name)
+        if known is not None and known["line"] == call.lineno:
+            return known
+        entry = {"name": name, "framework": "argparse", "handler": None, "line": call.lineno, "parent": self.subparsers.get(dotted(call.func.value) or "")}
+        self.with_help(entry, kw(call, "help") or kw(call, "description"))
         self.out["cli"].append(entry)
         self.cli_by_name[name] = entry
         return entry
@@ -867,6 +1206,7 @@ class Extractor(object):
                     continue
                 if isinstance(item.optional_vars, ast.Name):
                     self.record_origin(item.optional_vars.id, ce)
+                    self.page_part(item.optional_vars, ce)
                     callee_last = callee.split(".")[-1]
                     if callee_last[:1].isupper() and "(" not in callee:
                         self.out["instances"].append([self.sym_scope() or "", item.optional_vars.id, callee])
@@ -878,6 +1218,40 @@ class Extractor(object):
     v_AsyncWith = v_With
 
     # control flow
+    def v_For(self, node):
+        rows = self.literal_rows(node)
+        registers = rows and any(isinstance(n, ast.Call) and (dotted(n.func) or "").split(".")[-1] in REGISTRATIONS for st in node.body for n in ast.walk(st))
+        if not registers:
+            self.generic(node)
+            return
+        # `for name, text in (("run", "..."), ...): sub.add_parser(name, help=text)` registers once per row
+        self.visit(node.iter)
+        outer = self.loop_values
+        for i, row in enumerate(rows):
+            self.loop_values = dict(outer, **row)
+            kept = {k: len(v) for k, v in self.out.items() if i and isinstance(v, list) and k not in ("cli", "routes")}
+            for st in node.body:
+                self.visit(st)
+            for k, n in kept.items():
+                del self.out[k][n:]
+        self.loop_values = outer
+
+    v_AsyncFor = v_For
+
+    def literal_rows(self, node):
+        """Loop variables of a loop over a literal list, per row: [{name: expression}]."""
+        if not isinstance(node.iter, (ast.Tuple, ast.List)) or len(node.iter.elts) > MAX_ROWS:
+            return []
+        rows = []
+        for e in node.iter.elts:
+            if isinstance(node.target, ast.Name):
+                rows.append({node.target.id: e})
+            elif isinstance(node.target, ast.Tuple) and isinstance(e, ast.Tuple) and len(e.elts) == len(node.target.elts) and all(isinstance(t, ast.Name) for t in node.target.elts):
+                rows.append({t.id: v for t, v in zip(node.target.elts, e.elts)})
+            else:
+                return []
+        return rows
+
     def v_If(self, node):
         test = node.test
         if self.is_main_guard(test):
@@ -905,7 +1279,9 @@ class Extractor(object):
         if self.in_function():
             self.branch(node)
         self.argparse_dispatch(node)
+        self.server_path(node)
         self.generic(node)
+        self.pressed_test(node)
 
     # ------------------------------------------------------------------ conditionals / try regions
     def end_of(self, stmts):
@@ -932,6 +1308,11 @@ class Extractor(object):
         # abort(404) / sys.exit(1) raise internally
         if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and (dotted(st.value.func) or "").split(".")[-1] in ("abort", "exit", "_exit"):
             return "throw"
+        if isinstance(st, (ast.With, ast.AsyncWith)):
+            return self.exit_of(st.body)
+        if isinstance(st, ast.Try):
+            own = self.exit_of(st.orelse or st.body)
+            return own if own and all(self.exit_of(h.body) for h in st.handlers) else None
         if isinstance(st, ast.If) and st.orelse:
             a, b = self.exit_of(st.body), self.exit_of(st.orelse)
             if a and b:
@@ -1095,23 +1476,183 @@ class Extractor(object):
         m = STATUS_NAME.search(d)
         if m:
             return int(m.group(1))
-        return None
+        named = re.search(r"(^|\.)HTTPStatus\.([A-Z_]+)$", d)
+        return int(getattr(HTTPStatus, named.group(2), 0)) or None if named else None
 
     def argparse_dispatch(self, node):
-        if not self.cli_by_name:
+        if not self.cli_by_name or self.loop_values:
             return
         t = node.test
         if isinstance(t, ast.Compare) and len(t.comparators) == 1 and isinstance(t.ops[0], ast.Eq):
             name = const_str(t.comparators[0]) or const_str(t.left)
             if name in self.cli_by_name and self.cli_by_name[name]["handler"] is None:
-                for st in node.body:
-                    for n in ast.walk(st):
-                        if isinstance(n, ast.Call):
-                            d = dotted(n.func)
-                            if d and "(" not in d and d.split(".")[-1] not in ("print", "exit", "info", "debug", "warning", "error"):
-                                self.cli_by_name[name]["handler"] = d
-                                self.cli_by_name[name]["handlerIsRef"] = True
-                                return
+                entry = self.cli_by_name[name]
+                entry["bodyStart"], entry["bodyEnd"] = self.arm_range(node.body)
+                # one call does the work; otherwise the lines of this branch are the command
+                calls = [c for c in (self.statement_call(st) for st in node.body) if c and not re.match(r"(print|exit|info|debug|warning|error|log|[A-Z]\w*)$", c.split(".")[-1])]
+                entry["handler"] = calls[0] if len(calls) == 1 else self.sym_scope()
+                entry["handlerIsRef"] = len(calls) == 1
+
+    def statement_call(self, st):
+        v = getattr(st, "value", None)
+        v = v.value if isinstance(v, ast.Await) else v
+        d = dotted(v.func) if isinstance(v, ast.Call) else None
+        return d if d and "(" not in d else None
+
+    # ------------------------------------------------------------------ plain http.server
+    def server_path(self, node):
+        """`if self.path == "/data":` inside do_GET of a request handler is the address GET /data."""
+        method = re.match(r"^do_(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$", (self.sym_scope() or "").split(".")[-1])
+        if not method:
+            return
+        for n in ast.walk(node.test):
+            if not isinstance(n, ast.Compare) or len(n.comparators) != 1 or not self.is_request_path(n.left):
+                continue
+            path = const_str(n.comparators[0])
+            if path is None or not path.startswith("/"):
+                continue
+            if isinstance(n.ops[0], ast.Eq):
+                start, end = self.arm_range(node.body)
+            elif isinstance(n.ops[0], ast.NotEq) and self.exit_of(node.body):
+                # every other address is refused first: the rest of the method answers this one
+                start, end = self.end_of(node.body) + 1, self.scope_end()
+            else:
+                continue
+            self.out["routes"].append({"method": method.group(1), "rawPath": path, "ownPrefix": "", "overridable": False, "handler": self.sym_scope(), "handlerIsSymbol": True, "line": n.lineno,
+                                       "framework": "http", "routerVar": "__http__", "routerScope": "", "middleware": [], "handlerText": self.seg(node.test, 80), "bodyStart": start, "bodyEnd": max(start, end)})
+
+    def is_request_path(self, node):
+        if isinstance(node, ast.Name):
+            for s in reversed(self.scopes):
+                if s.kind == "function" and s.assigned.get(node.id) is not None:
+                    return any(dotted(n) == "self.path" for n in ast.walk(s.assigned[node.id]))
+            return False
+        return any(dotted(n) == "self.path" for n in ast.walk(node))
+
+    def scope_end(self):
+        for s in reversed(self.scopes):
+            if s.sym is not None:
+                return s.sym["endLine"]
+        return len(self.lines)
+
+    # ------------------------------------------------------------------ answers to requests
+    def answer(self, status, body, node, scope=None):
+        self.out["answers"].append({"status": self.status_val(status), "body": self.val(body), "line": node.lineno, "scope": scope or self.sym_scope()})
+
+    def plain_answer(self, fn, qname, status, framework):
+        """FastAPI and Flask send what a handler returns with status 200, or the one named in the decorator."""
+        data = (ast.Dict, ast.DictComp, ast.List, ast.ListComp, ast.Constant, ast.JoinedStr)
+        returned = [st for st in own_statements(fn.body) if isinstance(st, ast.Return) and isinstance(st.value, data)]
+        if framework not in ("fastapi", "flask") or not (returned or self.code_of(status)):
+            return
+        at = returned[-1] if returned else fn
+        self.answer(status if status is not None else ast.Constant(value=200), None, at, scope=qname)
+
+    def status_val(self, node):
+        """a number, or the named constants status.HTTP_404_NOT_FOUND and HTTPStatus.NOT_FOUND"""
+        code = self.code_of(node)
+        return {"k": "number", "value": code} if code else self.val(node)
+
+    def answers_of(self, node, callee, canon):
+        last = callee.split(".")[-1]
+        args = node.args
+        number = {"k": "number", "value": 200}
+        if last == "abort" and args and canon.split(".")[0] in ("flask", "quart", "bottle", "starlette", "werkzeug"):
+            self.answer(args[0], args[1] if len(args) > 1 else kw(node, "description"), node)
+        elif ERROR_RESPONSE.search(callee):
+            status = kw(node, "status_code") or kw(node, "status") or next((a for a in args if self.code_of(a) or (isinstance(a, ast.Name) and re.search(r"status|code", a.id) and self.val(a)["k"] == "param")), None)
+            if status is not None:
+                rest = [a for a in args if a is not status]
+                self.answer(status, kw(node, "detail") or kw(node, "message") or (rest[0] if rest else None), node)
+        elif RESPONSE_CLASS.search(callee) and self.uses("fastapi", "starlette", "flask", "quart", "django", "aiohttp", "bottle", "sanic"):
+            status = kw(node, "status_code") or kw(node, "status") or (args[1] if len(args) > 1 and last not in ("send_file", "FileResponse", "jsonify") else None)
+            body = args[0] if args and last not in ("send_file", "FileResponse", "StreamingResponse", "EventSourceResponse", "RedirectResponse") else kw(node, "content")
+            if last == "jsonify" and node.keywords and not args:
+                body = ast.copy_location(ast.Dict(keys=[ast.copy_location(ast.Constant(value=k.arg), node) for k in node.keywords if k.arg], values=[k.value for k in node.keywords if k.arg]), node)
+            paired = self.paired_status.get(id(node))
+            entry = {"status": self.status_val(status if status is not None else paired) if status is not None or paired is not None else ({"k": "number", "value": 307} if last == "RedirectResponse" else number),
+                     "body": self.val(body), "line": node.lineno, "scope": self.sym_scope()}
+            self.out["answers"].append(entry)
+        elif callee in ("self.send_response", "self.send_error") and args:
+            self.answer(args[0], args[1] if len(args) > 1 and last == "send_error" else None, node)
+
+    def v_Return(self, node):
+        # Flask: return jsonify(error="..."), 404 / return {"error": "..."}, 404
+        v = node.value
+        if isinstance(v, ast.Tuple) and len(v.elts) >= 2 and self.code_of(v.elts[1]) and self.uses("flask", "quart", "bottle"):
+            if isinstance(v.elts[0], ast.Call) and RESPONSE_CLASS.search(dotted(v.elts[0].func) or ""):
+                self.paired_status[id(v.elts[0])] = v.elts[1]
+            else:
+                self.answer(v.elts[1], v.elts[0], node)
+        self.generic(node)
+
+    # ------------------------------------------------------------------ programs
+    def program_start(self, node, canon):
+        if canon not in PROGRAM_STARTS or not (node.args or kw(node, "args")):
+            return
+        shell_kw = kw(node, "shell")
+        command = node.args[0] if node.args else kw(node, "args")
+        rest = node.args[1:] if canon in ("asyncio.create_subprocess_exec",) else []
+        self.out["starts"].append({
+            "via": canon, "line": node.lineno, "scope": self.sym_scope(), "program": self.val(command),
+            "args": {"k": "list", "items": [UNKNOWN if isinstance(a, ast.Starred) else self.val(a) for a in rest]} if rest else NONE,
+            "shell": PROGRAM_STARTS[canon] or (isinstance(shell_kw, ast.Constant) and shell_kw.value is True),
+        })
+
+    # ------------------------------------------------------------------ pages written in Python
+    def page_part(self, target, value):
+        """Remember names that stand for a part of a Streamlit page: `left, right = st.columns(2)`."""
+        if isinstance(value, ast.Subscript):
+            value = value.value
+        root = root_name(value) if value is not None else None
+        if root is None or not (self.module_of(root) == "streamlit" or root in self.page_names):
+            return
+        if (dotted(value) or "").split(".")[-1].replace("(...)", "") in PAGE_BUTTONS | PAGE_FIELDS:
+            return
+        for n in ast.walk(target):
+            if isinstance(n, ast.Name):
+                self.page_names.add(n.id)
+
+    def control(self, node, event, tag, label, label_from, handler=None):
+        entry = {"event": event, "element": (dotted(node.func) or "").split(".")[-1], "control": tag, "label": collapse(label, 80) if label else None, "labelFrom": label_from if label else None,
+                 "line": node.lineno, "scope": self.sym_scope(), "handler": dotted(handler) if handler is not None else None, "handlerText": self.seg(handler, 80) if handler is not None else "", "bodyStart": None, "bodyEnd": None}
+        self.out["ui"].append(entry)
+        return entry
+
+    def controls_of(self, node, callee):
+        root = root_name(node.func)
+        parts = callee.split(".")
+        last = parts[-1]
+        text = self.strval(node.args[0]) if node.args else self.strval(kw(node, "label"))
+        if len(parts) > 1 and (self.module_of(root or "") == "streamlit" or root in self.page_names) and "(" not in callee:
+            handler = kw(node, "on_click") or kw(node, "on_change") or kw(node, "on_submit")
+            if last in PAGE_BUTTONS:
+                entry = self.control(node, "submit" if last in ("chat_input", "form_submit_button") else "click", "input" if last == "chat_input" else "a" if last == "link_button" else "button", text, "placeholder" if last == "chat_input" else "text", handler)
+                self.pressed_calls[id(node)] = entry
+            elif last in PAGE_FIELDS and handler is not None:
+                self.control(node, "change", "input", text, "label", handler)
+            return
+        canon = self.canon(callee)
+        module = canon.split(".")[0]
+        if last in TK_WIDGETS and module in ("tkinter", "customtkinter", "ttkbootstrap"):
+            self.control(node, "click", TK_WIDGETS[last], self.strval(kw(node, "text")), "text", kw(node, "command"))
+        elif module == "nicegui" and last in ("button", "input", "checkbox", "switch", "select"):
+            handler = kw(node, "on_click") or kw(node, "on_change")
+            if handler is not None:
+                self.control(node, "click" if last == "button" else "change", "button" if last == "button" else "input", text, "text" if last == "button" else "label", handler)
+        elif (module == "gradio" and last == "Button") or (module in ("PyQt5", "PyQt6", "PySide2", "PySide6") and last in ("QPushButton", "QToolButton", "QAction")):
+            self.pressed_calls[id(node)] = self.control(node, "click", "button", text or self.strval(kw(node, "value")), "text")
+        elif last in ("click", "submit", "connect") and node.args and self.widgets.get(re.sub(r"\.(clicked|triggered)$", "", ".".join(parts[:-1]))) is not None:
+            entry = self.widgets[re.sub(r"\.(clicked|triggered)$", "", ".".join(parts[:-1]))]
+            entry["handler"], entry["handlerText"] = dotted(node.args[0]), self.seg(node.args[0], 80)
+
+    def pressed_test(self, node):
+        """`if st.button("Ask"):` and `go = st.button("Ask")` ... `if go:` run these lines when it is pressed."""
+        t = node.test
+        call = t.value if isinstance(t, ast.NamedExpr) else t
+        entry = self.pressed_calls.get(id(call)) if isinstance(call, ast.Call) else self.pressed.get(t.id) if isinstance(t, ast.Name) else None
+        if entry is not None and entry["handler"] is None and entry["bodyStart"] is None:
+            entry["bodyStart"], entry["bodyEnd"] = self.arm_range(node.body)
 
     def v_Try(self, node):
         scope = self.sym_scope()
@@ -1157,9 +1698,6 @@ class Extractor(object):
             self.airflow_chain(v)
         self.generic(node)
 
-    def v_Return(self, node):
-        self.generic(node)
-
     # ------------------------------------------------------------------ calls
     def callee_text(self, func):
         d = dotted(func)
@@ -1182,28 +1720,49 @@ class Extractor(object):
         cur = self.scope
         param_root = bool(root and root in cur.params and root not in cur.ann and root not in ("self", "cls"))
         args_prev = collapse(", ".join([self.seg(a, 60) for a in node.args] + [(k.arg + "=" if k.arg else "**") + self.seg(k.value, 40) for k in node.keywords]), 80)
-        arg_texts = [self.strval(a) for a in node.args[:3]]
-        mlit = None
-        mk = kw(node, "method")
-        if mk is not None and const_str(mk):
-            mlit = const_str(mk).upper()
-        entry = [scope, callee_text, node.lineno, args_prev, id(node) in self.awaited, param_root, arg_texts, mlit, False]
+        entry = [scope, callee_text, node.lineno, args_prev, id(node) in self.awaited, param_root, False, self.followed(node, root, param_root)]
         self.out["calls"].append(entry)
+        # (folder / "a.json").read_text(): these names only belong to a path, whatever stands before the dot
+        if callee is None and isinstance(node.func, ast.Attribute) and node.func.attr in PATH_CALLS:
+            self.path_call(node, node.func.attr)
+            entry[6] = True
         if callee:
             before = self.fact_count()
             try:
                 self.classify(node, callee, scope)
+                canon = self.canon(callee)
+                self.answers_of(node, callee, canon)
+                self.program_start(node, canon)
+                self.controls_of(node, callee)
                 # calls recognised as an effect (data access, HTTP, messaging, AI, route, job, CLI) are not "unresolved code"
-                entry[8] = self.fact_count() != before
+                entry[6] = self.fact_count() != before
             except Exception as exc:  # classification must never break extraction
                 self.out["dynamic"].append([node.lineno, "extractor could not classify call %s: %s" % (collapse(callee, 40), collapse(str(exc), 60))])
         elif isinstance(node.func, ast.Subscript):
             self.out["dynamic"].append([node.lineno, "computed call: " + self.seg(node.func, 80) + "(...)"])
         self.generic(node)
 
+    def followed(self, node, root, param_root):
+        """What the post-pass needs to follow a call: argument values, names given as arguments, the parameter that is called."""
+        out = {}
+        if param_root:
+            v = self.val(node.func)
+            if v["k"] == "param":
+                out["param"] = [v["index"], v["path"][-1] if v["path"] else v["name"]]
+        refs = [[i, None, dotted(a)] for i, a in enumerate(node.args) if isinstance(a, (ast.Name, ast.Attribute)) and dotted(a)]
+        refs += [[None, k.arg, dotted(k.value)] for k in node.keywords if k.arg and isinstance(k.value, (ast.Name, ast.Attribute)) and dotted(k.value)]
+        if refs:
+            out["refs"] = refs
+        module = self.module_of(root or "").split(".")[0]
+        if root and not param_root and module not in STDLIB and root not in BUILTIN_NAMES and (node.args or node.keywords):
+            out["args"] = [UNKNOWN if isinstance(a, ast.Starred) else self.val(a) for a in node.args[:6]]
+            if node.keywords:
+                out["named"] = {k.arg or "**": self.val(k.value) for k in node.keywords[:12]}
+        return out or None
+
     def fact_count(self):
         o = self.out
-        return len(o["data"]) + len(o["http"]) + len(o["messaging"]) + len(o["ai"]) + len(o["routes"]) + len(o["mounts"]) + len(o["jobs"]) + len(o["cli"]) + len(o["env"])
+        return len(o["data"]) + len(o["http"]) + len(o["messaging"]) + len(o["routes"]) + len(o["mounts"]) + len(o["jobs"]) + len(o["cli"]) + len(o["env"])
 
     def msg(self, kind, channel, via, node, ident=None, handler=None, scope=None):
         self.out["messaging"].append({"kind": kind, "channel": channel, "via": via, "line": node.lineno,
@@ -1213,13 +1772,11 @@ class Extractor(object):
         self.out["data"].append({"kind": kind, "target": target, "statement": statement, "via": via, "line": node.lineno,
                                  "scope": self.sym_scope(), "sql": sql, "redisOp": redis_op})
 
-    def http(self, method, url_node, via, node):
-        url = self.strval(url_node)
-        ident = dotted(url_node) if url is None and url_node is not None and isinstance(url_node, (ast.Name, ast.Attribute)) else None
-        self.out["http"].append({"method": method, "url": url, "via": via, "line": node.lineno, "scope": self.sym_scope(), "urlIdent": ident})
-
-    def ai(self, provider, op, node):
-        self.out["ai"].append({"provider": provider, "operation": op, "line": node.lineno, "scope": self.sym_scope()})
+    def http(self, method, url_node, via, node, receiver=None, client=None):
+        """`method` is text, an expression, or None when it is not known."""
+        self.out["http"].append({"method": method if isinstance(method, str) else None, "methodVal": None if method is None or isinstance(method, str) else self.val(method),
+                                 "url": self.strval(url_node), "address": self.val(url_node), "base": self.origin_detail.get(receiver) if receiver else None,
+                                 "via": via, "line": node.lineno, "scope": self.sym_scope(), "client": client})
 
     def classify(self, node, callee, scope):
         parts = callee.split(".")
@@ -1255,55 +1812,20 @@ class Extractor(object):
             return
 
         # ---- HTTP clients
-        if croot in ("requests", "httpx") and parts[0] == root_name(node.func) and len(parts) == 2 and last in HTTP_LIB_METHODS:
+        client = croot if croot in HTTP_CLIENTS and len(parts) == 2 and parts[0] == root_name(node.func) else origin[5:] if origin and origin.startswith("http:") else None
+        if client and last in HTTP_LIB_METHODS:
+            receiver = None if croot in HTTP_CLIENTS else recv
             if last in ("request", "stream"):
-                self.http((const_str(a0) or "").upper() or None, args[1] if len(args) > 1 else kw(node, "url"), croot, node)
+                self.http((const_str(a0) or "").upper() or a0 or kw(node, "method"), args[1] if len(args) > 1 else kw(node, "url"), client, node, receiver)
             else:
-                self.http(last.upper(), a0 if a0 is not None else kw(node, "url"), croot, node)
+                self.http(last.upper(), a0 if a0 is not None else kw(node, "url"), client, node, receiver)
             return
-        if origin and origin.startswith("http:") and last in HTTP_LIB_METHODS:
-            if last in ("request", "stream"):
-                self.http((const_str(a0) or "").upper() or None, args[1] if len(args) > 1 else kw(node, "url"), origin[5:], node)
-            else:
-                self.http(last.upper(), a0 if a0 is not None else kw(node, "url"), origin[5:], node)
-            return
+        if last in HTTP_LIB_METHODS and recv and not origin and a0 is not None and len(args) <= 2 and "(" not in recv and "[" not in recv and root_name(node.func) not in self.scope.params and (last != "get" or len(args) == 1):
+            # a client made elsewhere: client = self._http(); client.get(url). Kept when it comes from an HTTP package
+            by_name = last in ("request", "stream")
+            self.http((a0 if by_name else last.upper()), (args[1] if len(args) > 1 else None) if by_name else a0, "httpx", node, None, client=recv)
         if canon.endswith("urlopen") or canon in ("urllib.request.Request",):
-            self.http(const_str(kw(node, "method")), a0, "urllib", node)
-            return
-
-        # ---- AI providers
-        if re.search(r"(^|\.)messages\.(create|stream|count_tokens|parse)$", callee) and (self.uses("anthropic") or origin == "anthropic"):
-            self.ai("anthropic", "messages." + last, node)
-            return
-        if re.search(r"(^|\.)(chat\.completions|completions|embeddings|responses|images|moderations|ChatCompletion|Completion|Embedding)\.(create|parse|generate|stream)$", callee) and (self.uses("openai") or origin == "openai"):
-            self.ai("openai", ".".join(parts[-3:]) if len(parts) >= 3 else callee, node)
-            return
-        if last in ("SentenceTransformer", "CrossEncoder"):
-            self.ai("sentence-transformers", last + "(" + (self.strval(a0) or "") + ")", node)
-            return
-        if origin == "st-model" and last in ("encode", "predict", "rank", "encode_query", "encode_document"):
-            self.ai("sentence-transformers", last, node)
-            return
-        if croot == "transformers" or (self.uses("transformers") and last in ("pipeline", "from_pretrained")):
-            if last == "pipeline":
-                self.ai("huggingface", "pipeline:" + (self.strval(a0) or self.strval(kw(node, "task")) or "?"), node)
-                return
-            if last == "from_pretrained":
-                self.ai("huggingface", parts[-2] + ".from_pretrained", node)
-                return
-        if last in ("ChatOpenAI", "ChatAnthropic", "OpenAIEmbeddings", "ChatGoogleGenerativeAI", "HuggingFaceEmbeddings") and self.uses_prefix("langchain"):
-            prov = "anthropic" if "Anthropic" in last else "openai" if "OpenAI" in last else "google" if "Google" in last else "huggingface"
-            self.ai(prov, last + " (client)", node)
-            return
-        if last in ("invoke", "ainvoke", "stream", "astream", "batch", "abatch", "stream_events", "astream_events") and (self.uses_prefix("langchain") or self.uses_prefix("langgraph")):
-            prov = "langgraph" if (recv in self.compiled_graphs or self.uses_prefix("langgraph") and re.search(r"graph|app|workflow|agent", recv or "", re.I)) else "langchain"
-            self.ai(prov, last, node)
-            return
-        if self.uses("cohere") and last in ("chat", "embed", "rerank", "generate"):
-            self.ai("cohere", last, node)
-            return
-        if (self.uses_prefix("google.generativeai") or self.uses_prefix("google.genai") or self.uses("vertexai")) and last in ("generate_content", "embed_content", "generate_content_async"):
-            self.ai("google", last, node)
+            self.http(const_str(kw(node, "method")) or kw(node, "method") or "GET", a0, "urllib", node)
             return
 
         # ---- LangGraph graph construction
@@ -1311,9 +1833,10 @@ class Extractor(object):
         if g is not None:
             if last == "add_node":
                 if len(args) >= 2:
-                    g["nodes"].append({"name": self.strval(args[0]) or self.seg(args[0], 40), "fn": dotted(args[1]) or self.seg(args[1], 60), "line": node.lineno})
+                    g["nodes"].append({"name": self.strval(args[0]) or self.seg(args[0], 40), "fn": self.named_ref(args[1]) or self.seg(args[1], 60), "line": node.lineno})
                 elif a0 is not None:
-                    g["nodes"].append({"name": dotted(a0) or self.seg(a0, 40), "fn": dotted(a0) or self.seg(a0, 60), "line": node.lineno})
+                    name = self.named_ref(a0) or self.seg(a0, 40)
+                    g["nodes"].append({"name": name.split(".")[-1], "fn": name, "line": node.lineno})
             elif last == "add_edge" and len(args) >= 2:
                 g["edges"].append([self.node_name(args[0]), self.node_name(args[1])])
             elif last == "add_conditional_edges" and len(args) >= 2:
@@ -1323,7 +1846,7 @@ class Extractor(object):
                     targets = [self.node_name(v) for v in m.values]
                 elif isinstance(m, (ast.List, ast.Tuple)):
                     targets = [self.node_name(v) for v in m.elts]
-                g["conditional"].append({"from": self.node_name(args[0]), "router": dotted(args[1]) or self.seg(args[1], 60), "targets": targets, "line": node.lineno})
+                g["conditional"].append({"from": self.node_name(args[0]), "router": self.named_ref(args[1]) or self.seg(args[1], 60), "targets": targets, "line": node.lineno})
             elif last == "set_entry_point" and a0 is not None:
                 g["edges"].append(["START", self.node_name(a0)])
             elif last == "set_finish_point" and a0 is not None:
@@ -1399,10 +1922,14 @@ class Extractor(object):
             self.argparse_seen = True
             prog = self.strval(kw(node, "prog"))
             stem = re.sub(r"\.pyw?$", "", self.path.split("/")[-1])
-            self.out["cli"].append({"name": prog or stem, "framework": "argparse", "handler": scope, "line": node.lineno})
+            self.out["cli"].append(self.with_help({"name": prog or stem, "framework": "argparse", "handler": scope, "line": node.lineno}, kw(node, "description")))
             return
         if last == "add_parser" and recv in self.subparsers:
-            return  # recorded via assignment (or below when not assigned)
+            self.subcommand_entry(node)
+            return
+        if last == "add_typer" and a0 is not None and dotted(a0):
+            self.out["cliGroups"].append([dotted(a0), self.strval(kw(node, "name"))])
+            return
         if last == "set_defaults" and recv in self.subcommands:
             f = kw(node, "func") or kw(node, "handler") or kw(node, "command")
             if f is not None and dotted(f):
@@ -1428,6 +1955,9 @@ class Extractor(object):
                                            "prefix": prefix, "targetExpr": dotted(target), "targetModule": None,
                                            "override": last == "register_blueprint" and kw(node, "url_prefix") is not None,
                                            "line": node.lineno, "framework": "flask" if last == "register_blueprint" else "fastapi"})
+            return
+        if last == "add_middleware" and a0 is not None and recv in self.routers:
+            self.out["appMiddleware"].append([recv, self.seg(a0, 60), node.lineno])
             return
         if last == "add_api_route" and len(args) >= 2:
             methods = self.methods_kw(node) or ["GET"]
@@ -1570,8 +2100,24 @@ class Extractor(object):
             self.data("write" if write else "read", self.strval(a0), "open(" + (mode or "r") + ")", "open", node)
             return
         if last in ("read_text", "read_bytes", "write_text", "write_bytes") and recv:
-            tgt = self.strval(node.func.value) if isinstance(node.func, ast.Attribute) else None
-            self.data("write" if last.startswith("write") else "read", tgt, "Path." + last, "open", node)
+            self.path_call(node, last)
+            return
+        if last == "savefig" and recv:
+            self.data("write", self.strval(a0) or self.strval(kw(node, "fname")), "savefig", "open", node)
+            return
+        if last == "ParquetFile" and self.uses("pyarrow"):
+            self.data("read", self.strval(a0) or self.strval(kw(node, "source")), "ParquetFile", "pandas", node)
+            return
+        if canon in ("os.remove", "os.unlink", "os.rmdir", "os.removedirs", "shutil.rmtree", "os.replace", "os.rename", "shutil.move", "shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree"):
+            moves = last in ("replace", "rename", "move", "copy", "copy2", "copyfile", "copytree")
+            self.data("write", self.strval(args[1]) if moves and len(args) > 1 else self.strval(a0), canon, "open", node)
+            return
+        if last in ("unlink", "rmdir") and recv and not args:
+            self.data("write", self.strval(node.func.value), "Path." + last, "open", node)
+            return
+        if last in ("replace", "rename") and recv and len(args) == 1 and not node.keywords and self.uses("pathlib") and not isinstance(a0, (ast.Dict, ast.List, ast.Constant)):
+            # str.replace takes two arguments: with one it is Path.replace(target)
+            self.data("write", self.strval(a0), "Path." + last, "open", node)
             return
         if croot == "numpy" and last in ("save", "savez", "savez_compressed", "savetxt", "load", "loadtxt", "genfromtxt", "fromfile"):
             self.data("read" if last.startswith("load") or last in ("genfromtxt", "fromfile") else "write", self.strval(a0) if last.startswith("load") or last in ("genfromtxt", "fromfile") else self.strval(a0), "numpy." + last, "numpy", node)
@@ -1595,6 +2141,10 @@ class Extractor(object):
         if len(parts) >= 3 and parts[-2] == "objects" and (last in DJANGO_READ or last in DJANGO_WRITE):
             self.data("write" if last in DJANGO_WRITE else "read", parts[-3], parts[-3] + ".objects." + last, "django-orm", node)
             return
+        if last in ("create_all", "drop_all") and recv and self.uses("sqlalchemy", "sqlmodel", "flask_sqlalchemy") and re.search(r"(^|\.)(metadata|db)$", recv):
+            # makes (or removes) every table the code describes
+            self.data("write", None, recv + "." + last, "sqlalchemy", node)
+            return
         if self.uses("sqlalchemy", "sqlmodel", "flask_sqlalchemy") and (origin == "sqlalchemy-session" or re.search(r"(^|\.)(session|db\.session|Session|db|sess)$", recv or "")):
             if last in ("add", "add_all", "delete", "merge", "commit", "flush", "bulk_save_objects", "bulk_insert_mappings"):
                 tgt = None
@@ -1616,8 +2166,11 @@ class Extractor(object):
             self.data("write" if write else "read", tgt, (tgt or recv) + "." + last, "pymongo", node)
             return
 
+    def path_call(self, node, method):
+        self.data("read" if method.startswith("read") else "write", self.strval(node.func.value), "Path." + method, "open", node)
+
     def uses_prefix(self, prefix):
-        return any(m == prefix or m.startswith(prefix + ".") or m.startswith(prefix + "_") for m in self.imported)
+        return any(m == prefix or m.startswith(prefix + ".") for m in self.imported)
 
     def sql_via(self, origin):
         if origin and origin.startswith("sql:"):
@@ -1641,7 +2194,7 @@ class Extractor(object):
             return
         if framework == "django" and not path.startswith("/"):
             pass
-        hd = dotted(view) or self.seg(view, 60)
+        hd = self.named_ref(view) or self.seg(view, 60)
         hd = re.sub(r"\.as_view\(\.\.\.\)$", "", hd)
         rinfo = self.routers.get(router_var) or {}
         self.out["routes"].append({
@@ -1652,6 +2205,8 @@ class Extractor(object):
         })
 
     def node_name(self, n):
+        if isinstance(n, ast.Name) and n.id in self.loop_values:
+            n = self.loop_values[n.id]
         s = const_str(n)
         if s is not None:
             return s
@@ -1730,7 +2285,8 @@ def main():
             results.append(extract(item.get("path", ""), item.get("content", "")))
         except Exception as e:  # never let one file break the batch
             results.append({"path": item.get("path", ""), "ok": False, "error": "extractor error: %s: %s" % (e.__class__.__name__, collapse(str(e), 120))})
-    sys.stdout.buffer.write(json.dumps(results, ensure_ascii=False).encode("utf-8"))
+    # "replace": a lone surrogate in one string literal must not cost the whole batch
+    sys.stdout.buffer.write(json.dumps(results, ensure_ascii=False).encode("utf-8", "replace"))
     sys.stdout.flush()
 
 

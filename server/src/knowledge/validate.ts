@@ -121,14 +121,6 @@ export function isCanonicalConceptId(id: string): id is CanonicalConceptId {
   return CANONICAL_CONCEPT_IDS.has(id);
 }
 
-/** Which PLAN.md group a canonical id belongs to (null for non-canonical ids). */
-export function conceptGroupOf(id: string): ConceptGroup | null {
-  for (const [group, slugs] of Object.entries(CANONICAL_CONCEPT_GROUPS) as [ConceptGroup, readonly string[]][]) {
-    if (slugs.some((s) => `concept:${s}` === id)) return group;
-  }
-  return null;
-}
-
 // ---------------------------------------------------------------------------
 // Library validation
 // ---------------------------------------------------------------------------

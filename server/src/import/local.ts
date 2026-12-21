@@ -92,6 +92,15 @@ async function readSmall(file: string): Promise<string> {
   return fs.readFile(file, 'utf8');
 }
 
+function folderNotReadable(): ImportError {
+  return new ImportError(
+    'path-not-found',
+    'The folder does not exist or cannot be read.',
+    'Check the path (absolute path on this computer) and folder permissions.',
+    404,
+  );
+}
+
 export async function importLocalDirectory(dir: string, opts: ImportOptions): Promise<RawSnapshot> {
   const { limits, signal } = opts;
   throwIfAborted(signal);
@@ -100,12 +109,7 @@ export async function importLocalDirectory(dir: string, opts: ImportOptions): Pr
   try {
     root = await fs.realpath(path.resolve(dir));
   } catch {
-    throw new ImportError(
-      'path-not-found',
-      'The folder does not exist or cannot be read.',
-      'Check the path (absolute path on this computer) and folder permissions.',
-      404,
-    );
+    throw folderNotReadable();
   }
   const rootStat = await fs.stat(root);
   if (!rootStat.isDirectory()) {
@@ -116,7 +120,6 @@ export async function importLocalDirectory(dir: string, opts: ImportOptions): Pr
   const filter = opts.applyExclusionRules === false ? null : new ImportFilter(opts.ignorePatterns ?? []);
   collector.setFilter(filter);
   let entriesSeen = 0;
-  let unreadable = 0;
   // Iterative depth-first walk; relative POSIX paths.
   const stack: string[] = [''];
 
@@ -127,7 +130,9 @@ export async function importLocalDirectory(dir: string, opts: ImportOptions): Pr
     try {
       names = (await fs.readdir(abs)).sort();
     } catch {
-      unreadable++;
+      if (!rel) throw folderNotReadable();
+      // listed with its reason, so the project can say which folder is missing
+      collector.addPruned(`${rel}/`, 'unreadable');
       continue;
     }
     if (filter) {
@@ -161,7 +166,8 @@ export async function importLocalDirectory(dir: string, opts: ImportOptions): Pr
       try {
         st = await fs.lstat(childAbs);
       } catch {
-        unreadable++;
+        const decision = collector.checkPath(childRel);
+        if (decision.kind === 'file') collector.addSkipped(decision.path, 0, 'unreadable');
         continue;
       }
       if (st.isSymbolicLink()) {
@@ -171,7 +177,9 @@ export async function importLocalDirectory(dir: string, opts: ImportOptions): Pr
       }
       if (st.isDirectory()) {
         const decision = collector.checkPath(childRel, true);
-        if (decision.kind === 'dir' && childRel.split('/').length < MAX_PATH_DEPTH) subdirs.push(childRel);
+        if (decision.kind !== 'dir') continue;
+        if (childRel.split('/').length < MAX_PATH_DEPTH) subdirs.push(childRel);
+        else collector.addPruned(`${childRel}/`, 'too-deep');
         continue;
       }
       const decision = collector.checkPath(childRel);
@@ -196,10 +204,6 @@ export async function importLocalDirectory(dir: string, opts: ImportOptions): Pr
     }
     // Push in reverse so directories are visited in sorted order.
     for (let i = subdirs.length - 1; i >= 0; i--) stack.push(subdirs[i]);
-  }
-
-  if (unreadable > 0) {
-    collector.addWarning(`${unreadable} files or folders could not be read (permissions) and were skipped.`);
   }
 
   const git = await readLocalGitHead(root);

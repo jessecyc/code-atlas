@@ -65,7 +65,9 @@ the app:
   render repository text as HTML; keep path, symlink, archive-size, SSRF and origin protections intact.
 - Never log or return secrets, request bodies, source text or prompts. Logs carry method, route, status,
   duration and error codes only.
-- Every claim shown to the user needs evidence (`SourceRef`) or an explicit inferred/unknown label.
+- Never guess. Every sentence about a project is a fact with its place in the code, a marked quote, general knowledge
+  from the library, or marked AI text. What cannot be told from the files is said, not filled in (D-020 in
+  [docs/decisions.md](docs/decisions.md)). Pages use plain words: `node`, `inferred` or `D1` never reach the screen.
 - Formatting: UTF-8, LF line endings, 2-space indentation (4 for Python), final newline. `.editorconfig` and
   `.gitattributes` enforce this; git converts line endings for you.
 - Update the documentation that your change affects: README, `docs/*`, `.env.example`, the Help page and

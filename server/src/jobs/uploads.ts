@@ -1,15 +1,17 @@
 /**
  * Storage of uploaded ZIP / folder payloads under <dataDir>/uploads/<projectId>/<jobId>/ while they are
  * analyzed. The raw payload is NOT redacted, so it is kept only as long as a retry may need it:
- *  - deleted as soon as an analysis built from it succeeds (ready or partial) — reanalysis uses the
- *    stored redacted snapshot and only failed/canceled jobs can be retried;
- *  - kept after a failed or canceled analysis (so Retry works) until a later revision of the project
- *    succeeds or the project is deleted.
+ *  - deleted as soon as an analysis built from it succeeds (ready or partial): reading again uses the
+ *    stored redacted text and only failed/canceled jobs can be retried;
+ *  - kept after a failed or canceled analysis (so Retry works) until a later version of the project
+ *    succeeds or the project is deleted;
+ *  - deleted at start-up when no job can use it any more (CodeAtlas was closed during an upload).
  *
  * Folder uploads are stored as numbered blobs + manifest.json (relative paths are validated but never
  * used as filesystem paths, so odd names cannot escape the directory or collide with reserved names).
  * Files that are secret-bearing by name (.env, private keys, credentials.json, ...) are never written:
- * the manifest records them as excluded (path + size only). A ZIP archive is stored as uploaded.
+ * the manifest records them as excluded (path + size only), like the files the browser could not send.
+ * A ZIP archive is stored as uploaded.
  * Reading a stored folder upload is lazy: each file is read from disk only when the importer admits it, so a
  * large upload never has to fit in memory at once.
  */
@@ -25,8 +27,8 @@ export interface FolderManifestEntry {
   /** blob file name; null when the file was not written (see `excluded`) */
   blob: string | null;
   size: number;
-  /** set when the content was intentionally not stored (secret-bearing by name) */
-  excluded?: 'secret-file';
+  /** why there is no content: secret-bearing by name, or left out by the browser (an import skip reason) */
+  excluded?: string;
 }
 
 /** One file of a stored folder upload, as handed to the importer. */
@@ -92,9 +94,9 @@ export async function readFolderUpload(absDir: string): Promise<StoredFolderFile
   for (const e of manifest) {
     const rel = normalizeRelativePath(e.relativePath);
     if (!rel) continue;
-    if (e.excluded === 'secret-file' && e.blob === null) {
+    if (e.excluded && e.blob === null) {
       const size = Number.isFinite(e.size) && e.size >= 0 ? e.size : 0;
-      out.push({ relativePath: rel, content: Buffer.alloc(0), size, skipReason: 'secret-file' });
+      out.push({ relativePath: rel, content: Buffer.alloc(0), size, skipReason: e.excluded });
       continue;
     }
     if (typeof e.blob !== 'string' || !/^[0-9]{6,}\.bin$/.test(e.blob)) continue;
@@ -130,7 +132,7 @@ export function removeProjectUploads(dataDir: string, projectId: string): boolea
 }
 
 /**
- * After a revision of the project succeeded: delete every stored raw upload of the project, INCLUDING
+ * After a version of the project succeeded: delete every stored raw upload of the project, INCLUDING
  * the one just analyzed (its redacted copy is in the database; it has no further use). Payloads of jobs
  * that are still queued or running (`keepRels`, relative to dataDir) are kept. Returns the number of
  * payload directories removed.
@@ -159,4 +161,19 @@ export function pruneProjectUploads(dataDir: string, projectId: string, keepRels
     }
   }
   return removed;
+}
+
+/** Delete every stored upload that no job needs (`keepRels`, relative to dataDir). Returns how many were removed. */
+export function removeUnusedUploads(dataDir: string, keepRels: Iterable<string>): number {
+  const keep = [...keepRels];
+  let projects: string[];
+  try {
+    projects = fs.readdirSync(uploadsRoot(dataDir));
+  } catch {
+    return 0;
+  }
+  return projects.reduce((removed, projectId) => {
+    const own = keep.filter((rel) => rel.startsWith(`uploads/${projectId}/`));
+    return removed + pruneProjectUploads(dataDir, projectId, own);
+  }, 0);
 }

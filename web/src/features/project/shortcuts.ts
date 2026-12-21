@@ -1,34 +1,49 @@
-/** Global keyboard shortcuts (implemented in layout/AppShell.tsx; documented in Help and the "?" dialog). */
-export const SHORTCUTS: { keys: string[]; description: string; scope: 'Global' | 'Inside a project' | 'Dialogs & panels' }[] = [
-  { keys: ['Ctrl', 'K'], description: 'Open search (⌘K on macOS)', scope: 'Global' },
-  { keys: ['/'], description: 'Open search', scope: 'Global' },
-  { keys: ['?'], description: 'Show keyboard shortcuts', scope: 'Global' },
-  { keys: ['g', 'p'], description: 'Go to the project library', scope: 'Global' },
-  { keys: ['g', 's'], description: 'Go to Settings', scope: 'Global' },
-  { keys: ['g', 'h'], description: 'Project home', scope: 'Inside a project' },
-  { keys: ['g', 'a'], description: 'Architecture explorer', scope: 'Inside a project' },
-  { keys: ['g', 'f'], description: 'Flow lab', scope: 'Inside a project' },
-  { keys: ['g', 'c'], description: 'Code explorer', scope: 'Inside a project' },
-  { keys: ['g', 'k'], description: 'Knowledge atlas', scope: 'Inside a project' },
-  { keys: ['g', 'l'], description: 'Learning workspace', scope: 'Inside a project' },
-  { keys: ['g', 'v'], description: 'Coverage ledger', scope: 'Inside a project' },
-  { keys: ['g', 'x'], description: 'Changes between revisions', scope: 'Inside a project' },
-  { keys: ['g', 'w'], description: 'Workspace (bookmarks, notes, exports)', scope: 'Inside a project' },
-  { keys: ['Shift', 'A'], description: 'Ask about the current selection', scope: 'Inside a project' },
-  { keys: ['Esc'], description: 'Close the open dialog, drawer or menu', scope: 'Dialogs & panels' },
-  { keys: ['↑', '↓'], description: 'Move through search results', scope: 'Dialogs & panels' },
-  { keys: ['Enter'], description: 'Open the highlighted result', scope: 'Dialogs & panels' },
-];
+/** Keyboard shortcuts (handled in layout/useShortcuts.ts; listed in Help and in the "?" dialog). */
 
-/** section key -> sub-path for "g <key>" chords inside a project */
-export const SECTION_KEYS: Record<string, string> = {
+/** second key of "g then <key>" inside a project -> place under /p/:id */
+export const PAGE_KEYS: Record<string, string> = {
+  o: '',
+  m: 'explore',
+  d: 'flows',
+  t: 'facts',
+  c: 'code',
+  l: 'learn',
+  w: 'saved',
+  x: 'changes',
+};
+/** keys of earlier versions; they still work but are not listed */
+export const OLD_PAGE_KEYS: Record<string, string> = {
   h: '',
   a: 'explore',
   f: 'flows',
-  c: 'code',
-  k: 'knowledge',
-  l: 'learn',
-  v: 'coverage',
-  x: 'changes',
-  w: 'workspace',
+  k: 'learn?tab=ideas',
+  v: 'facts?section=read',
 };
+
+export interface Shortcut {
+  keys: string[];
+  /** "then": one after the other; "or": either of them; "+": together */
+  joined: 'then' | 'or' | '+';
+  description: string;
+  scope: 'Anywhere' | 'Inside a project' | 'In menus, panels and search';
+}
+
+export const SHORTCUTS: Shortcut[] = [
+  { keys: ['Ctrl', 'K'], joined: '+', description: 'Find anything (⌘K on a Mac)', scope: 'Anywhere' },
+  { keys: ['/'], joined: '+', description: 'Find anything', scope: 'Anywhere' },
+  { keys: ['?'], joined: '+', description: 'Show this list', scope: 'Anywhere' },
+  { keys: ['g', 'p'], joined: 'then', description: 'All projects', scope: 'Anywhere' },
+  { keys: ['g', 's'], joined: 'then', description: 'Settings', scope: 'Anywhere' },
+  { keys: ['g', 'o'], joined: 'then', description: 'Overview', scope: 'Inside a project' },
+  { keys: ['g', 'm'], joined: 'then', description: 'Map', scope: 'Inside a project' },
+  { keys: ['g', 'd'], joined: 'then', description: 'What it can do', scope: 'Inside a project' },
+  { keys: ['g', 't'], joined: 'then', description: 'Facts', scope: 'Inside a project' },
+  { keys: ['g', 'c'], joined: 'then', description: 'Code', scope: 'Inside a project' },
+  { keys: ['g', 'l'], joined: 'then', description: 'Learn', scope: 'Inside a project' },
+  { keys: ['g', 'w'], joined: 'then', description: 'Saved places and notes', scope: 'Inside a project' },
+  { keys: ['g', 'x'], joined: 'then', description: 'What changed', scope: 'Inside a project' },
+  { keys: ['Shift', 'A'], joined: '+', description: 'Ask about what is selected', scope: 'Inside a project' },
+  { keys: ['Esc'], joined: '+', description: 'Close the open menu, panel or dialog', scope: 'In menus, panels and search' },
+  { keys: ['↑', '↓'], joined: 'or', description: 'Move through the results', scope: 'In menus, panels and search' },
+  { keys: ['Enter'], joined: '+', description: 'Open the chosen result', scope: 'In menus, panels and search' },
+];

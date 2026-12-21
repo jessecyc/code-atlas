@@ -5,10 +5,15 @@
  */
 import type { CodeAnnotation, SourceRef, SymbolDetailResponse } from '@codeatlas/shared';
 import { stepNumbering } from '../flows/assemble.js';
+import { plainRoute } from '../flows/route-table.js';
+import { conceptName } from '../../learning/util.js';
 import type { BundleIndex } from '../query.js';
 import { ext, flowSummary, isResourceNode } from './ext-index.js';
 
 const KIND_ORDER: CodeAnnotation['kind'][] = ['entry-point', 'route', 'node', 'flow-step', 'data-access', 'http-call', 'ai-call', 'concept'];
+
+/** what a line does, in front of the name of what it does it with */
+const EDGE_WORDS: Partial<Record<string, string>> = { reads: 'reads', writes: 'saves to', publishes: 'sends messages to', consumes: 'gets messages from', http: 'sends a request to', 'invokes-ai': 'asks' };
 
 const EDGE_KIND_TO_ANNOTATION: Partial<Record<string, CodeAnnotation['kind']>> = {
   reads: 'data-access',
@@ -47,7 +52,7 @@ export function annotations(ix: BundleIndex, path: string): CodeAnnotation[] {
   }
   const fileLines = x.fileByPath.get(path)?.lines ?? 0;
   for (const n of b.nodes) {
-    // symbols and files are annotated above; stores/externals through their data-access/HTTP/AI edges below
+    // functions and files are annotated above; stores and services through the lines that use them below
     if (n.id.startsWith('sym:') || n.id.startsWith('file:') || isResourceNode(n)) continue;
     let count = 0;
     for (const r of n.evidence.refs) {
@@ -56,7 +61,7 @@ export function annotations(ix: BundleIndex, path: string): CodeAnnotation[] {
       // a component's whole-file reference says nothing about specific lines
       if (fileLines > 0 && l.endLine - l.startLine + 1 >= fileLines * 0.9) continue;
       count++;
-      add({ ...l, kind: 'node', label: `${n.name} (${n.kind})`, target: { type: 'node', nodeId: n.id } });
+      add({ ...l, kind: 'node', label: n.name, target: { type: 'node', nodeId: n.id } });
     }
   }
   for (const ep of b.entryPoints) {
@@ -65,7 +70,7 @@ export function annotations(ix: BundleIndex, path: string): CodeAnnotation[] {
     add({
       ...l,
       kind: ep.kind === 'http-route' ? 'route' : 'entry-point',
-      label: ep.kind === 'http-route' ? `${ep.method ?? ''} ${ep.route ?? ep.name}`.trim() : `${ep.kind}: ${ep.name}`,
+      label: ep.kind === 'http-route' ? `${ep.method ?? ''} ${ep.route ? plainRoute(ep.route) : ep.name}`.trim() : `${ep.kind}: ${ep.name}`,
       target: ep.flowId ? { type: 'flow', flowId: ep.flowId } : { type: 'node', nodeId: ep.nodeId },
     });
   }
@@ -76,7 +81,7 @@ export function annotations(ix: BundleIndex, path: string): CodeAnnotation[] {
     for (const r of e.evidence.refs) {
       const l = r.path === path ? lines(r) : null;
       if (!l) continue;
-      add({ ...l, kind, label: `${e.kind} ${other}${e.data ? ` (${e.data})` : ''}`, target: { type: 'edge', edgeId: e.id } });
+      add({ ...l, kind, label: `${EDGE_WORDS[e.kind]} ${other}${e.data ? ` (${e.data})` : ''}`, target: { type: 'edge', edgeId: e.id } });
     }
   }
   for (const f of b.flows) {
@@ -94,7 +99,7 @@ export function annotations(ix: BundleIndex, path: string): CodeAnnotation[] {
     for (const r of c.refs) {
       const l = r.path === path ? lines(r) : null;
       if (!l) continue;
-      add({ ...l, kind: 'concept', label: c.conceptId.replace(/^concept:/, '').replace(/-/g, ' '), target: { type: 'concept', conceptId: c.conceptId } });
+      add({ ...l, kind: 'concept', label: conceptName(c.conceptId), target: { type: 'concept', conceptId: c.conceptId } });
     }
   }
   return out.sort((a, b) => a.startLine - b.startLine || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.endLine - b.endLine);

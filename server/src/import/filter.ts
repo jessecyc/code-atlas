@@ -17,11 +17,10 @@
 import {
   BUILD_DIRS,
   CONDITIONAL_BUILD_DIRS,
-  LARGE_DATA_BYTES,
   buildDirContext,
-  classifyParts,
   fileNameExclusion,
   isBuildOutputDir,
+  isLargeData,
   isManifest,
   pathParts,
 } from '../analysis/inventory/classify.js';
@@ -107,7 +106,7 @@ export class ImportFilter {
     if (byName) return byName;
     // ignore files are always read (they define the rules and are tiny)
     if (!isIgnoreFilePath(path) && this.ignore.match(path)) return 'ignore-rule';
-    if (size > LARGE_DATA_BYTES && classifyParts(p).fileClass === 'data') return 'large-data';
+    if (isLargeData(p, size)) return 'large-data';
     return null;
   }
 }

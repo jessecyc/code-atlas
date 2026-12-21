@@ -5,14 +5,13 @@
  *  - A2 component edges aggregated from the above ('calls' when call evidence exists,
  *    otherwise 'imports'; test suites get 'tests'), weight = underlying count
  *  - A1 unit edges aggregated the same way
- *  - client -> service `http` edges where a client URL matches a backend route
- * plus cross-cutting flags / alsoIn membership and final label/description composition.
+ * plus the folders many others use, and the final labels and descriptions. Connections without an import
+ * (requests, started programs) are in connections.ts.
  */
 import type { ArchEdge, ArchNode, EvidenceStatus, SourceRef } from '@codeatlas/shared';
 import type { BuildContext } from './context.js';
 import { CONFIG_NOTE } from './deployment.js';
-import { safeMatchRoute } from './routes.js';
-import { listText, plural, pushUnique, truncate } from './util.js';
+import { listText, plural, pushUnique } from './util.js';
 
 interface PairAcc {
   calls: number;
@@ -143,7 +142,7 @@ export function buildCodeEdges(ctx: BuildContext): void {
         refs: [ref],
         status: heuristic ? 'inferred' : 'source-confirmed',
         method: heuristic ? 'heuristic' : 'deterministic',
-        rationale: heuristic ? 'Callee resolved by name through the file\'s imports (not type-checked).' : undefined,
+        rationale: heuristic ? 'Found by its name through the imports of the file.' : undefined,
       });
     }
     record(fromPath, to.path, 'calls', ref, heuristic, { callee: to.qualifiedName || to.name, calleeKind: calleeKind(to) });
@@ -203,12 +202,12 @@ function emitAggregated(ctx: BuildContext, pairs: Map<string, PairAcc>, componen
       method: status === 'inferred' ? 'heuristic' : 'deterministic',
       rationale:
         status === 'inferred'
-          ? 'Aggregated from calls resolved by name matching (not type-checked).'
+          ? 'Calls found by their names between the files inside.'
           : kind === 'calls'
-            ? `Aggregated from ${plural(acc.calls, 'call site')}${also}.`
+            ? `${plural(acc.calls, 'call')} between the files inside${also}.`
             : kind === 'imports'
-              ? `Aggregated from ${plural(acc.imports, 'import statement')}.`
-              : `Aggregated from ${plural(acc.underlying, 'lower-level relation')}.`,
+              ? `${plural(acc.imports, 'import')} between the files inside.`
+              : `${plural(acc.underlying, 'connection')} between the files inside.`,
       description: crossing?.description,
     });
     if (edge) edge.aggregatedFrom = kind === 'tests' ? acc.underlying : weight;
@@ -227,13 +226,13 @@ function describeCrossing(src: string, tgt: string, kind: 'calls' | 'imports', a
     return {
       label: 'imports',
       data: names.length ? names.slice(0, 8).join(', ') + (names.length > 8 ? ` and ${names.length - 8} more` : '') : undefined,
-      description: `${src} imports ${names.length ? `${listText(names, 4)} from ${tgt}` : `modules of ${tgt}`} (${plural(acc.imports, 'import statement')}); no call into ${tgt} was resolved, so only the module dependency is shown.`,
+      description: `${src} imports ${names.length ? `${listText(names, 4)} from ${tgt}` : `modules of ${tgt}`} (${plural(acc.imports, 'import')}). No call of it was found.`,
     };
   }
   const callees = [...acc.callees.entries()].sort((x, y) => y[1].count - x[1].count || x[0].localeCompare(y[0]));
   const names = callees.map(([n]) => n);
   const data = names.length ? names.slice(0, 8).join(', ') + (names.length > 8 ? ` and ${names.length - 8} more` : '') : undefined;
-  const sites = plural(acc.calls, 'call site');
+  const sites = plural(acc.calls, 'place');
   const errors = callees.filter(([, c]) => c.kind === 'error-class').map(([n]) => n);
   const classes = callees.filter(([, c]) => c.kind === 'class').map(([n]) => n);
   const fns = callees.filter(([, c]) => c.kind === 'function').map(([n]) => n);
@@ -241,135 +240,51 @@ function describeCrossing(src: string, tgt: string, kind: 'calls' | 'imports', a
     return {
       label: 'uses error types',
       data,
-      description: `${src} creates the error type${errors.length > 1 ? 's' : ''} ${listText(errors, 4)} defined in ${tgt} (${sites}, typically to throw them); no other function of ${tgt} is called from ${src}.`,
+      description: `${src} creates the error type${errors.length > 1 ? 's' : ''} ${listText(errors, 4)} defined in ${tgt} (${sites}). It calls nothing else there.`,
     };
   }
   if (names.length && fns.length === 0) {
     return {
       label: 'instantiates',
       data,
-      description: `${src} creates instances of ${listText([...classes, ...errors], 4)} defined in ${tgt} (${sites}); no other function of ${tgt} is called from ${src}.`,
+      description: `${src} creates ${listText([...classes, ...errors], 4)} from ${tgt} (${sites}). It calls nothing else there.`,
     };
   }
   const extra = [...classes, ...errors].length ? `; it also creates ${listText([...classes, ...errors], 3)}` : '';
   return {
     label: 'calls',
     data,
-    description: `${src} calls ${fns.length ? listText(fns, 4) : 'functions'} in ${tgt} (${sites})${extra}; control passes as an in-process function call.`,
+    description: `${src} calls ${fns.length ? listText(fns, 4) : 'functions'} in ${tgt} (${sites})${extra}.`,
   };
 }
 
-/** client -> service HTTP edges: client URLs matched against backend routes. */
-export function buildHttpEdges(ctx: BuildContext): void {
-  const routes: { route: import('@codeatlas/shared').ParsedRoute; path: string }[] = [];
-  for (const p of ctx.parsedFiles()) {
-    if (!ctx.files.get(p.path)?.inv.mappedNodeId || isTestPath(ctx, p.path)) continue;
-    for (const r of p.routes) if (r.method.toUpperCase() !== 'USE') routes.push({ route: r, path: p.path });
-  }
-  if (routes.length === 0) return;
-  let unmatched = 0;
-  let inferred = 0;
-  let ambiguous = 0;
-  for (const p of ctx.parsedFiles()) {
-    if (!ctx.files.get(p.path)?.inv.mappedNodeId || isTestPath(ctx, p.path)) continue;
-    for (const h of p.httpCalls) {
-      if (!h.url) continue;
-      if (/^['"`]?https?:\/\//i.test(h.url) && !/^['"`]?https?:\/\/(localhost|127\.0\.0\.1)/i.test(h.url)) continue; // external host
-      let best: { score: number; r: (typeof routes)[number] } | null = null;
-      let ties = 0;
-      for (const r of routes) {
-        if (r.path === p.path) continue;
-        const score = safeMatchRoute(ctx, h.url, h.method, r.route.path, r.route.method);
-        if (!best || score > best.score) {
-          best = { score, r };
-          ties = 0;
-        } else if (score === best.score && score > 0) ties++;
-      }
-      if (!best || best.score < 0.5) {
-        unmatched++;
-        continue;
-      }
-      if (ties > 0) ambiguous++;
-      const { route, path: routeFile } = best.r;
-      const confirmed = best.score >= 0.95 && h.method !== null && ties === 0;
-      if (!confirmed) inferred++;
-      const label = `${route.method.toUpperCase()} ${route.path}`;
-      const body = documentedBody(ctx, routeFile, route.line);
-      const refs = [ctx.ref(p.path, h.line), ctx.ref(routeFile, route.line)];
-      const rationale = confirmed
-        ? `Client call ${truncate(h.url, 60)} matches route ${label}.`
-        : `Client URL ${truncate(h.url, 60)} matched route ${label} by pattern (score ${best.score.toFixed(2)}${ties ? `, ${ties + 1} equally good candidates` : ''}).`;
-      const spec = {
-        kind: 'http' as const,
-        label,
-        // payload as documented next to the route (e.g. "/** POST /api/tasks - create a task from { title, notes? } */")
-        ...(body ? { data: `${label} body ${body} (documented)` } : {}),
-        protocol: 'HTTP',
-        refs,
-        status: (confirmed ? 'source-confirmed' : 'inferred') as EvidenceStatus,
-        method: (confirmed ? 'deterministic' : 'heuristic') as 'deterministic' | 'heuristic',
-        rationale,
-      };
-      const pairs: [string | null | undefined, string | null | undefined][] = [
-        [h.fromSymbolId, route.handlerSymbolId],
-        [`file:${p.path}`, `file:${routeFile}`],
-        [ctx.componentOfFile.get(p.path), ctx.componentOfFile.get(routeFile)],
-        [ctx.unitOfFile.get(p.path), ctx.unitOfFile.get(routeFile)],
-      ];
-      const ca = ctx.componentOfFile.get(p.path);
-      const cb = ctx.componentOfFile.get(routeFile);
-      const ta = ca ? ctx.topComponentOf(ca) : null;
-      const tb = cb ? ctx.topComponentOf(cb) : null;
-      if (ta && tb && (ta !== ca || tb !== cb)) pairs.push([ta, tb]);
-      for (const [s, t] of pairs) {
-        if (!s || !t || s === t || !ctx.nodes.has(s) || !ctx.nodes.has(t)) continue;
-        ctx.addEdge({ ...spec, source: s, target: t });
-      }
-    }
-  }
-  if (unmatched > 0) ctx.uncertain(`${plural(unmatched, 'client HTTP call')} did not match any detected backend route (the target may be external, computed or missing).`);
-  if (inferred > 0) ctx.uncertain(`${plural(inferred, 'client-to-route HTTP link')} ${inferred === 1 ? 'was' : 'were'} matched by URL pattern and ${inferred === 1 ? 'is' : 'are'} labelled inferred.`);
-  if (ambiguous > 0) ctx.uncertain(`${plural(ambiguous, 'client HTTP call')} matched several routes equally well; the first match is shown.`);
-}
+/** used by this many other folders, and by at least half of them */
+const USED_BY_MANY = 3;
 
 /**
- * Request body documented in the comment directly above a route registration, e.g.
- * "POST /api/tasks - create a task from { title, notes?, priority? }" -> "{title; notes?; priority?}"
- * (separators use ';' so the fragment survives list joining). Null when nothing is documented.
+ * Folders that many others of the same part use while they use none of those themselves (shared helpers) are marked
+ * as cross-cutting, so the detailed diagram can fade their many edges. Counted from the imports and calls, not
+ * taken from names such as "utils".
  */
-function documentedBody(ctx: BuildContext, path: string, line: number): string | null {
-  const text = ctx.files.get(path)?.content;
-  if (!text || line < 2) return null;
-  const lines = text.split(/\r?\n/);
-  const block: string[] = [];
-  for (let i = line - 2; i >= 0 && i >= line - 8; i--) {
-    const t = lines[i].trim();
-    if (!/^(\/\*\*?|\*|\/\/|#)/.test(t) && !t.endsWith('*/')) break;
-    block.unshift(t.replace(/^(\/\*\*?|\*\/|\*|\/\/+|#+)\s?/, '').replace(/\*\/$/, ''));
-    if (/^\/\*/.test(t)) break;
-  }
-  const doc = block.join(' ');
-  const m = /\{\s*([\w?]+(?:\s*[,;]\s*[\w?]+){0,11})\s*\}/.exec(doc);
-  return m ? `{${m[1].split(/\s*[,;]\s*/).join('; ')}}` : null;
-}
-
-/** Cross-cutting flags on code edges and alsoIn membership of cross-cutting components. */
 export function applyCrossCutting(ctx: BuildContext): void {
-  const isCross = (id: string): boolean => {
-    const n = ctx.nodes.get(id);
-    if (!n) return false;
-    if (n.kind === 'crosscutting') return true;
-    const comp = n.level === 'A3' || n.level === 'A4' ? ctx.liftTo(id, 'A2') : null;
-    return comp ? ctx.nodes.get(comp)?.kind === 'crosscutting' : false;
-  };
+  const folders = [...ctx.nodes.values()].filter((n) => n.level === 'A2' && n.kind === 'component');
+  const users = new Map<string, Set<string>>();
   for (const e of ctx.edges.values()) {
-    if ((e.kind === 'imports' || e.kind === 'calls' || e.kind === 'tests') && (isCross(e.source) || isCross(e.target))) e.crossCutting = true;
-    const tn = ctx.nodes.get(e.target);
-    if (tn && tn.level === 'A2' && tn.kind === 'crosscutting') {
-      const su = ctx.unitOf(e.source);
-      const tu = ctx.unitOf(tn.id);
-      if (su && su !== tu) pushUnique(tn.alsoIn, su);
+    if (e.kind !== 'imports' && e.kind !== 'calls') continue;
+    if (ctx.nodes.get(e.source)?.level === 'A2' && ctx.nodes.get(e.target)?.level === 'A2' && ctx.unitOf(e.source) === ctx.unitOf(e.target)) users.set(e.target, (users.get(e.target) ?? new Set()).add(e.source));
+  }
+  for (const n of folders) {
+    const by = users.get(n.id) ?? new Set();
+    const siblings = folders.filter((o) => o !== n && ctx.unitOf(o.id) === ctx.unitOf(n.id)).length;
+    const usesThem = [...by].some((u) => users.get(u)?.has(n.id));
+    if (by.size >= USED_BY_MANY && by.size * 2 >= siblings && !usesThem) {
+      n.kind = 'crosscutting';
+      n.tags.push('cross-cutting');
     }
+  }
+  const isCross = (id: string): boolean => ctx.nodes.get(ctx.liftTo(id, 'A2') ?? id)?.kind === 'crosscutting';
+  for (const e of ctx.edges.values()) {
+    if (['imports', 'calls', 'tests'].includes(e.kind) && (isCross(e.source) || isCross(e.target))) e.crossCutting = true;
   }
 }
 
@@ -398,7 +313,7 @@ function composeLabel(e: ArchEdge, src: ArchNode | undefined, labels: string[], 
     case 'writes':
       return dataText ? `writes ${dataText}` : 'writes';
     case 'uses':
-      return labels.length === 1 ? labels[0] : dataText ? `accesses ${dataText}` : 'uses';
+      return labels.includes('starts') ? 'starts' : labels.length === 1 ? labels[0] : dataText ? `accesses ${dataText}` : 'uses';
     case 'publishes':
       return dataText ? `publishes to ${dataText}` : 'publishes';
     case 'consumes':
@@ -415,48 +330,49 @@ function composeLabel(e: ArchEdge, src: ArchNode | undefined, labels: string[], 
   }
 }
 
+/** what stands behind "uses" edges: a package, a started program, a known address, or data access without a direction */
+function describeUse(e: ArchEdge, s: string, t: string, labels: string[], dataText: string): string {
+  if (labels.includes('starts')) return `${s} starts ${t}${dataText ? ` (${dataText})` : ''} as a program of its own.`;
+  if (labels.includes('has the address of')) return `The address of ${t} is in the settings of the project, and ${s} reads that setting.`;
+  const packages = labels.filter((l) => l.endsWith(' package'));
+  if (packages.length) return `${s} ${listText(packages, 3)}.`;
+  return `${s} works with ${t}${dataText ? ` (${dataText})` : ''}${e.protocol ? ` through ${e.protocol}` : ''}.`;
+}
+
 function describe(e: ArchEdge, src: ArchNode | undefined, tgt: ArchNode | undefined, labels: string[], data: string[]): string {
   const s = src?.name ?? e.source;
   const t = tgt?.name ?? e.target;
   const dataText = listText(data, 4);
-  const proto = e.protocol ? ` (${e.protocol})` : '';
   const many = src && (src.level === 'A1' || src.level === 'A2');
   switch (e.kind) {
     case 'imports':
-      return `${s} imports ${t}${dataText ? ` (${dataText})` : ''}${many ? `; ${plural(e.weight, 'import statement')}` : ''}.`;
+      return `${s} imports ${t}${dataText ? ` (${dataText})` : ''}${many ? `, ${plural(e.weight, 'import line')}` : ''}.`;
     case 'calls':
-      return `${s} calls ${many ? `functions in ${t}` : t}${many ? ` (${plural(e.weight, 'call site')})` : ''}; control passes as an in-process function call.`;
+      return `${s} calls ${many ? `functions in ${t}` : t}${many ? ` (${plural(e.weight, 'place')})` : ''}.`;
     case 'tests':
-      return `Test code in ${s} exercises ${t} (${plural(e.weight, 'import/call')}).`;
+      return `${s} check ${t} (${plural(e.weight, 'import or call', 'imports and calls')}).`;
     case 'http':
-      return `${s} sends HTTP requests to ${t}: ${listText(labels, 4)}. Request/response cross the client/server boundary${data.length ? `; ${listText(data, 3)}` : '; request/response payloads are not documented at the routes'}.`;
+      return tgt?.external ? `${s} sends requests to ${t} (${listText(labels, 4)}).` : `${s} asks ${t} for data: ${listText(labels, 4)}.${data.length ? ` ${listText(data, 3)}.` : ''}`;
     case 'reads':
-      return `${s} reads ${dataText || 'data'} from ${t}${proto}.`;
+      return `${s} reads ${dataText || 'data'} from ${t}.`;
     case 'writes':
-      return `${s} writes ${dataText || 'data'} to ${t}${proto}.`;
+      return `${s} saves ${dataText || 'data'} in ${t}.`;
     case 'uses':
-      return tgt?.external
-        ? `${s} uses ${t} through its SDK; individual calls were not resolved.`
-        : `${s} accesses ${t}${dataText ? ` (${dataText})` : ''}${proto}; read/write direction was not determined.`;
+      return describeUse(e, s, t, labels, dataText);
     case 'publishes':
-      return `${s} publishes messages${dataText ? ` to '${dataText}'` : ''} on ${t}${proto}; delivery is asynchronous.`;
+      return `${s} sends messages${dataText ? ` (${dataText})` : ''} through ${t}.`;
     case 'consumes':
-      return `${s} consumes messages${dataText ? ` from '${dataText}'` : ''} on ${t}${proto}; processing is asynchronous.`;
+      return `${s} receives messages${dataText ? ` (${dataText})` : ''} from ${t}.`;
     case 'invokes-ai': {
       const ops = labels.filter((l) => l && l !== 'model call');
-      const sent = dataText ? ` The request is built from ${dataText}.` : ' What the request contains (prompt, messages, tools) was not determined statically.';
-      return `${s} calls the model API of ${t}${ops.length ? ` via ${listText(ops, 3)}` : ''}${proto}.${sent} The model itself is a black box outside the snapshot.`;
+      return `${s} asks ${t}${ops.length ? ` (${listText(ops, 3)})` : ''}.${dataText ? ` The request is built from ${dataText}.` : ''}`;
     }
     case 'deploys':
-      return `${s} packages or runs ${t} (${listText(labels, 3)}). ${CONFIG_NOTE}`;
+      return `${s} pack or run ${t} (${listText(labels, 3)}). ${CONFIG_NOTE}`;
     case 'configures':
-      return labels.some((l) => l.startsWith('defines'))
-        ? `${s} defines the schema of ${t}${dataText ? ` (${dataText})` : ''}.`
-        : `${s} configures ${t} (manifests, scripts or CI settings).`;
+      return labels.some((l) => l.startsWith('defines')) ? `${s} defines the tables of ${t}${dataText ? ` (${dataText})` : ''}.` : `${s} hold settings of ${t}.`;
     case 'interacts':
-      return `${s} → ${t}: ${labels[0] ?? 'interacts'}${proto}.`;
-    case 'schedules':
-      return `${s} triggers ${t}${dataText ? ` on schedule ${dataText}` : ''} (configured, not observed).`;
+      return `A person ${labels[0] ?? 'uses'} ${t}${dataText ? ` ${dataText}` : ''}.`;
     default:
       return `${s} ${e.kind} ${t}.`;
   }

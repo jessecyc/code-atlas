@@ -2,7 +2,7 @@ import type { AnalysisBundle, LearnerProfile, MasteryRecord } from '@codeatlas/s
 import type { AiClient } from '../ai/index.js';
 import type { BundleIndex } from '../analysis/query.js';
 
-/** Everything explanation / Q&A / inspector / learning code needs, provided by the API layer. */
+/** One version of a project as the learning and export code sees it, provided by the API layer. */
 export interface KnowledgeContext {
   projectId: string;
   projectName: string;
@@ -13,13 +13,6 @@ export interface KnowledgeContext {
   getFileContent: (path: string) => string | null;
   profile: LearnerProfile;
   mastery: MasteryRecord[];
-  /** null when AI is disabled/unconfigured/not consented (offline mode) */
+  /** null when AI may not be used for this project right now, or is not wanted by the caller */
   ai: AiClient | null;
-  /** why AI is not used, for the honest mode note */
-  aiBlockReason: string | null;
-  /** explanation cache (project/revision/subject/depth/variant/language scoped) */
-  cache: {
-    get: (key: string) => unknown | undefined;
-    set: (key: string, value: unknown) => void;
-  };
 }

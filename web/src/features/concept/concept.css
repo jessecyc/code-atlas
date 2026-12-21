@@ -1,286 +1,203 @@
-/* Concept drawer */
+/* The panel of one idea (ConceptDrawer.tsx). Width and place of the panel: .drawer in styles/base.css. */
 
-.concept-drawer {
-  z-index: 60;
-  width: min(600px, 100vw);
-}
-.concept-drawer-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs);
-  font-weight: 650;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
-.concept-body {
-  padding: var(--s-4) var(--s-5) var(--s-8);
-}
-.concept-trail {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 4px;
-  margin-bottom: var(--s-2);
+.idea-kicker {
+  font-size: var(--text-sm);
+  font-weight: 600;
   color: var(--text-2);
 }
-.concept-notice {
-  margin: 0 0 var(--s-2);
-  padding: 6px 10px;
-  border-radius: var(--radius);
-  background: var(--info-soft);
-  color: var(--info);
+.btn.idea-back {
+  min-width: 0;
+  flex: 0 1 auto;
+  margin-left: calc(-1 * var(--s-2));
 }
-.concept-title {
-  font-size: var(--text-xl);
-  margin: 0 0 var(--s-2);
+.idea {
+  padding: var(--s-5) var(--s-5) var(--s-8);
 }
-.concept-title:focus {
+.idea > h2 {
+  margin: 0 0 var(--s-2);
   outline: none;
+  overflow-wrap: anywhere;
 }
-.concept-title:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-.concept-summary {
-  font-size: var(--text-base);
+.idea-lede {
+  margin: 0 0 var(--s-4);
   color: var(--text-2);
+  text-wrap: pretty;
 }
-.concept-mastery {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: var(--s-2) var(--s-3);
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  margin-bottom: var(--s-3);
-}
-.concept-depth {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: var(--s-3) 0 var(--s-4);
-}
-.concept-section {
+
+/* the text of the chosen level */
+.idea-text {
   margin-top: var(--s-5);
 }
-.concept-section.general,
-.concept-section.project {
-  padding: var(--s-3) var(--s-4);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border);
+.idea-text > section + section {
+  margin-top: var(--s-3);
 }
-.concept-section.general {
-  background: var(--surface-2);
+.idea-text h3,
+.idea-part h3 {
+  margin: 0 0 var(--s-2);
+  font-size: var(--text-md);
+  font-weight: 650;
 }
-.concept-section.project {
-  border-left: 3px solid var(--ev-confirmed);
-  background: var(--surface);
+.idea-text > section + section > h3 {
+  margin-top: var(--s-6);
 }
-.concept-drawer .explain-panel {
+.idea-text details {
+  margin-top: var(--s-3);
+}
+.idea-text .markdown {
+  overflow-wrap: anywhere;
+}
+.idea-text summary {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+/* everything after the text: a heading and its content, separated by space */
+.idea-part {
+  margin-top: var(--s-8);
+}
+.idea-part > summary > h3 {
+  display: inline;
+}
+.idea-part[open] > summary {
+  margin-bottom: var(--s-2);
+}
+.idea-part > ul:not([class]) {
+  margin: 0;
+  padding-left: 1.2em;
+}
+.idea-part li + li {
+  margin-top: var(--s-2);
+}
+.idea-part .ui-list > li + li,
+.idea-part .ui-tags > li + li {
+  margin-top: 0;
+}
+.idea-note {
+  margin: 0 0 var(--s-3);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.idea-note:last-child {
+  margin-bottom: 0;
+}
+.idea-error {
+  margin: var(--s-2) 0 0;
+  font-size: var(--text-sm);
+  color: var(--danger);
+}
+.idea-places,
+.idea-files,
+.idea-references,
+.idea-beliefs {
+  list-style: none;
+  margin: 0 0 var(--s-3);
+  padding: 0;
+}
+.idea-part > p {
+  overflow-wrap: anywhere;
+}
+.idea-part .idea-places > li + li {
   margin-top: var(--s-4);
 }
-.concept-links .concept-link {
+.idea-part .idea-beliefs > li + li {
+  margin-top: var(--s-3);
+  padding-top: var(--s-3);
+  border-top: 1px solid var(--border);
+}
+.idea-beliefs p {
+  margin: 2px 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.idea-references a {
+  display: inline-block;
+  padding-block: 2px;
+}
+.idea-files > li + li {
+  margin-top: var(--s-1);
+}
+
+/* questions */
+.idea-question {
+  margin: 0 0 var(--s-3);
+}
+.idea-options {
+  list-style: none;
+  margin: 0 0 var(--s-3);
+  padding: 0;
+}
+.idea-option {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: var(--s-3);
   width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background var(--motion),
-    border-color var(--motion);
-}
-.concept-links .concept-link:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-}
-.concept-link-name {
-  display: block;
-  font-weight: 600;
-  font-size: var(--text-md);
-}
-.concept-link-summary {
-  display: block;
-  font-size: var(--text-sm);
-  color: var(--text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-/* ---------- Knowledge atlas ---------- */
-.knowledge {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.knowledge-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-3);
-  padding: var(--s-4) var(--s-5) var(--s-3);
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-.knowledge-head h1 {
-  font-size: var(--text-xl);
-  margin: 0;
-}
-.knowledge-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--s-3);
-  padding: var(--s-3) var(--s-5);
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-2);
-}
-.knowledge-filters label.field {
-  min-width: 150px;
-}
-.knowledge-filters .check-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-sm);
-  color: var(--text-2);
-  height: 34px;
-}
-.knowledge-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  position: relative;
-}
-.knowledge-canvas {
-  flex: 1;
-  min-height: 420px;
-  position: relative;
-  background: var(--canvas-bg);
-}
-.knowledge-legend {
-  position: absolute;
-  left: 12px;
-  bottom: 12px;
-  z-index: 5;
-  max-width: min(520px, calc(100% - 24px));
+  min-height: 44px;
   padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--border-control);
   border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 94%, transparent);
-  box-shadow: var(--shadow-sm);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.knowledge-legend .edge-key {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs);
-  color: var(--text-2);
-}
-.knowledge-legend svg.edge-sample {
-  width: 28px;
-  height: 8px;
-}
-.knowledge-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: var(--s-4) var(--s-5) var(--s-8);
-}
-.knowledge-scroll .table td {
-  font-size: var(--text-md);
-}
-
-/* concept map node */
-.cmap-node {
-  width: 220px;
-  height: 72px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  padding: 6px 10px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border-strong);
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
-  text-align: left;
-  color: var(--text);
-  cursor: pointer;
-  font: inherit;
-}
-.cmap-node:hover {
-  border-color: var(--accent);
-}
-.cmap-node.prereq-only {
-  border-style: dashed;
-  background: var(--surface-2);
-}
-.cmap-node.selected {
-  border: 2px solid var(--accent);
-  background: var(--accent-soft);
-}
-.cmap-node .cmap-name {
-  font-weight: 650;
   font-size: var(--text-md);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
-.cmap-node .cmap-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs);
-  color: var(--text-3);
-  overflow: hidden;
+.idea-option > span:first-child {
+  min-width: 0;
 }
-.cmap-node .badge {
-  height: 18px;
-  font-size: 0.6875rem;
+.idea-option:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+.idea-option:disabled {
+  border-color: var(--border);
+  background: var(--bg-sunken);
+  color: var(--text-2);
+  cursor: default;
+}
+.idea-option.right {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--text);
+}
+.idea-option.right > svg {
+  flex: none;
+  color: var(--ok);
+}
+.idea-not {
+  flex: none;
+  font-size: var(--text-sm);
+}
+.idea-why {
+  margin: 0 0 var(--s-3);
 }
 
-.tech-status {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
+/* in your own words */
+.idea-own {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-3);
 }
-.tech-notes {
-  margin: 4px 0 0;
-  padding-left: 1.1em;
+.idea-own > .field,
+.idea-own > div {
+  width: 100%;
+}
+.idea-feedback {
+  margin-top: var(--s-2);
+}
+.idea-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-4);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--border);
   font-size: var(--text-sm);
   color: var(--text-2);
 }
-
-@media (max-width: 760px) {
-  .knowledge {
-    flex: none;
-    min-height: auto;
-  }
-  .knowledge-head,
-  .knowledge-filters,
-  .knowledge-scroll {
-    padding-left: var(--s-3);
-    padding-right: var(--s-3);
-  }
-  .knowledge-legend {
-    position: static;
-    margin: var(--s-2);
-  }
+.idea-progress strong {
+  color: var(--text);
 }

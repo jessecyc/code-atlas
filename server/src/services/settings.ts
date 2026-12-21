@@ -5,9 +5,11 @@
  *
  * Anthropic API key: stored in the local secrets table (key "anthropic_api_key", not encrypted) via
  * PUT /api/settings { ai: { apiKey } } (null or "" clears it). A stored key wins over ANTHROPIC_API_KEY
- * (environment or .env). When Anthropic rejects a key (HTTP 401) during any call, that key is remembered
- * as rejected in memory (a SHA-256 fingerprint, never the key) so later requests go straight to offline
- * mode with an exact note, until the key changes, a connection test succeeds or the server restarts.
+ * (environment or .env). "Save key and turn on AI" is one request: { ai: { apiKey, disclosureAccepted: true, enabled: true } }.
+ *
+ * When Anthropic refuses a request for a reason that stays (key rejected, billing, model not allowed or unknown),
+ * the reason is remembered with a SHA-256 fingerprint of the key (never the key itself) and survives a restart, so
+ * every page can say what is wrong. It is forgotten when a request succeeds, or when the key or the model changes.
  *
  * GitHub token (private repositories): stored in the local secrets table (key "github.token", not encrypted)
  * via PUT /api/settings { github: { token } } (null or "" clears it). A stored token wins over the
@@ -15,23 +17,25 @@
  * logged or put in errors: only whether one is configured, where it comes from and the verified login.
  */
 import { createHash } from 'node:crypto';
-import type { AiSettings, AiTestResponse, AppSettings, GitHubAccessSettings, Project, SettingsPatch, UsageSummary } from '@codeatlas/shared';
+import type { AiAccessInfo, AiSettings, AiTestResponse, AppSettings, GitHubAccessSettings, Project, SettingsPatch, UsageSummary } from '@codeatlas/shared';
 import { APP_VERSION } from '@codeatlas/shared';
-import { aiBlockReason, createAiClientWithTransport, type AiClient, type AiRuntimeSettings, type AiUnavailableError, type AiUsageRecord } from '../ai/index.js';
-import { createSdkTransport, type MessagesTransport } from '../ai/anthropic.js';
+import { aiBlockReason, createAiClientWithTransport, type AiClient, type AiRuntimeSettings, type AiUsageRecord } from '../ai/index.js';
+import { describeAccess, lastingProblem, type ProviderProblem } from '../ai/access.js';
+import { createSdkTransport, mapProviderError, type MessagesTransport } from '../ai/anthropic.js';
 import { testAiConnection } from '../ai/connection.js';
 import type { Repos } from '../db/index.js';
 import { nowIso } from '../db/index.js';
 import type { ServerOptions } from './types.js';
 
 const SETTINGS_KEY = 'app';
+const PROBLEM_KEY = 'ai.problem';
 const API_KEY_SECRET = 'anthropic_api_key';
 export const GITHUB_TOKEN_SECRET = 'github.token';
 
 /** Defaults for a fresh install (existing installs keep the values they saved). */
 export const DEFAULT_MONTHLY_SPEND_CAP_USD = 20;
 export const DEFAULT_MAX_CALLS_PER_ANALYSIS = 50;
-/** upper bound for AI enrichment calls during one analysis (each call summarises up to 5 components) */
+/** upper bound for the AI requests CodeAtlas may make by itself for one version of a project */
 export const MAX_CALLS_PER_ANALYSIS_LIMIT = 500;
 
 export interface StoredSettings {
@@ -49,34 +53,17 @@ export interface StoredSettings {
   github: { login: string | null };
 }
 
-export type AiBlockCode = AiUnavailableError['reason'];
-
-/**
- * Why AI was not used, shown at the start of offline mode notes. The FIRST sentence of each text names
- * the exact missing gate and where to fix it (the explanation note keeps only that sentence).
- */
-export const AI_BLOCK_TEXT: Record<AiBlockCode | 'module-unavailable', string> = {
-  disabled: 'AI assistance is turned off (Settings > AI provider). Content is composed offline from analysis facts and the curated concept library.',
-  'no-credential': 'AI is enabled but no Anthropic API key is configured (Settings > AI provider, or ANTHROPIC_API_KEY in the environment or .env file).',
-  'key-rejected':
-    'The configured API key was rejected by Anthropic (HTTP 401); replace it in Settings > AI provider and use Test connection. Offline mode is used until then.',
-  'no-disclosure': 'The AI data-handling disclosure has not been accepted yet (Settings > AI provider).',
-  'no-consent': "This project has not been allowed to send source excerpts to the AI provider (project Workspace > Project settings > Allow AI explanations).",
-  'spend-cap': 'The monthly AI spend cap has been reached (Settings > AI provider). Offline mode is used until next month or until the cap is raised or removed.',
-  'rate-limited': 'The AI provider rate-limited the request; offline mode was used instead. Wait a minute and try again.',
-  overloaded: 'The AI provider is temporarily overloaded; offline mode was used instead. Try again in a few minutes.',
-  'provider-error': 'The AI provider returned an error; offline mode was used instead.',
-  timeout: 'The AI provider did not respond in time; offline mode was used instead.',
-  'invalid-output': 'The AI provider returned output that failed validation; offline mode was used instead.',
-  refusal: 'The AI provider declined the request; offline mode was used instead.',
-  'module-unavailable': 'The AI provider integration is not available in this build; offline mode is used.',
-};
-
 export interface AiAccess {
+  /** null when AI may not be used; `info` says why and what helps */
   client: AiClient | null;
-  /** human-readable reason when client is null */
-  reason: string | null;
-  code: AiBlockCode | 'module-unavailable' | null;
+  /** the same answer the pages show */
+  info: AiAccessInfo;
+}
+
+/** A refusal by Anthropic that stays until the key, the account or the model changes. */
+interface RememberedProblem {
+  kind: ProviderProblem;
+  keyFingerprint: string;
   model: string;
 }
 
@@ -107,8 +94,8 @@ function normalizeMaxCalls(v: unknown, fallback: number): number {
 export class SettingsService {
   /** login verified for the environment GitHub token (memory only: the environment can change between runs) */
   private envGitHubLogin: string | null = null;
-  /** SHA-256 fingerprint of an API key Anthropic rejected with HTTP 401 (memory only; never the key) */
-  private rejectedKey: string | null = null;
+  /** called after the AI settings were saved, so that what they no longer allow stops; set by the AI runner */
+  onAiChanged: (() => void) | null = null;
   /** provider transport factory; tests replace it with a fake (no network) */
   aiTransportFactory: AiTransportFactory = (rt) => createSdkTransport(rt);
 
@@ -189,10 +176,31 @@ export class SettingsService {
     return { key: null, source: 'none' };
   }
 
-  /** true when Anthropic rejected the key currently in effect (HTTP 401) and nothing has changed since */
-  keyRejected(): boolean {
+  /** what Anthropic last objected to, if it still applies to the key and the model in use */
+  private problem(): ProviderProblem | null {
+    const seen = this.repos.system.getSetting<RememberedProblem | null>(PROBLEM_KEY, null);
     const key = this.credential().key;
-    return Boolean(key && this.rejectedKey && this.rejectedKey === keyFingerprint(key));
+    if (!seen || !key || seen.keyFingerprint !== keyFingerprint(key)) return null;
+    const aboutModel = seen.kind === 'no-permission' || seen.kind === 'unknown-model';
+    return aboutModel && seen.model !== this.stored().ai.model ? null : seen.kind;
+  }
+
+  /**
+   * Can AI be used, and if not, what is the next step? Without a project: for the app as a whole.
+   * `neededUsd` is what is about to be spent, so the monthly limit is not passed by a request that just fits in.
+   */
+  access(project: Pick<Project, 'aiConsent'> | null = null, neededUsd = 0): AiAccessInfo {
+    const rt = this.runtime();
+    return describeAccess({
+      hasKey: rt.apiKey !== null,
+      enabled: rt.enabled && rt.disclosureAccepted,
+      allowed: project ? project.aiConsent : true,
+      problem: this.problem(),
+      model: rt.model,
+      monthSpendUsd: rt.monthSpendUsd,
+      capUsd: rt.monthlySpendCapUsd,
+      neededUsd,
+    });
   }
 
   get(): AppSettings {
@@ -209,6 +217,7 @@ export class SettingsService {
         monthlySpendCapUsd: s.ai.monthlySpendCapUsd,
         maxCallsPerAnalysis: s.ai.maxCallsPerAnalysis,
         disclosureAccepted: s.ai.disclosureAccepted,
+        access: this.access(),
       },
       github: this.githubSettings(),
       limits: {
@@ -233,12 +242,15 @@ export class SettingsService {
       for (const [k, v] of Object.entries(rest)) {
         if (v !== undefined) (s.ai as Record<string, unknown>)[k] = v;
       }
+      if (rest.enabled && rest.provider === undefined) s.ai.provider = 'anthropic';
       s.ai.monthlySpendCapUsd = normalizeCap(s.ai.monthlySpendCapUsd, this.defaults().ai.monthlySpendCapUsd);
       s.ai.maxCallsPerAnalysis = normalizeMaxCalls(s.ai.maxCallsPerAnalysis, this.defaults().ai.maxCallsPerAnalysis);
       s.ai.model = typeof s.ai.model === 'string' && s.ai.model.trim() ? s.ai.model.trim() : this.defaults().ai.model;
       if (apiKey !== undefined) {
         const key = typeof apiKey === 'string' ? apiKey.trim() : '';
         this.repos.system.setSecret(API_KEY_SECRET, key ? key : null);
+        // saving the key again is also a way to say "try it again"
+        this.repos.system.setSetting(PROBLEM_KEY, null);
       }
     }
     if (patch.github && patch.github.token !== undefined) {
@@ -250,6 +262,7 @@ export class SettingsService {
     if (patch.theme !== undefined) s.theme = patch.theme;
     if (patch.reducedMotion !== undefined) s.reducedMotion = patch.reducedMotion;
     this.repos.system.setSetting(SETTINGS_KEY, s);
+    if (patch.ai) this.onAiChanged?.();
     return this.get();
   }
 
@@ -266,40 +279,21 @@ export class SettingsService {
     };
   }
 
-  /** true when AI could be used for a consenting project (global gates only) */
-  aiGloballyAvailable(): boolean {
+  /** The AI client for a project, if AI may be used for it now. `onUsage` also hears about every billed answer. */
+  aiForProject(project: Pick<Project, 'aiConsent'>, onUsage?: (u: AiUsageRecord) => void): AiAccess {
     const rt = this.runtime();
-    return localBlockReason(rt, true) === null && !this.keyRejected();
-  }
-
-  /** Resolve the AI client for a project, or null with an honest reason (offline mode). */
-  aiForProject(project: Pick<Project, 'aiConsent'>): AiAccess {
-    const rt = this.runtime();
-    if (!rt.enabled) return { client: null, code: 'disabled', reason: AI_BLOCK_TEXT.disabled, model: rt.model };
-    let code: AiBlockCode | null;
-    try {
-      code = aiBlockReason(rt, project.aiConsent);
-    } catch {
-      code = localBlockReason(rt, project.aiConsent);
-    }
-    if (!code && this.keyRejected()) code = 'key-rejected';
-    if (code) return { client: null, code, reason: AI_BLOCK_TEXT[code] ?? code, model: rt.model };
-    try {
-      const client = createAiClientWithTransport(rt, (u) => this.recordUsage(u), this.watchedTransport(rt));
-      if (!client) {
-        const c = localBlockReason(rt, project.aiConsent) ?? 'module-unavailable';
-        return { client: null, code: c, reason: AI_BLOCK_TEXT[c], model: rt.model };
-      }
-      return { client, code: null, reason: null, model: client.model || rt.model };
-    } catch {
-      return { client: null, code: 'module-unavailable', reason: AI_BLOCK_TEXT['module-unavailable'], model: rt.model };
-    }
+    const info = this.access(project);
+    if (info.state === 'key-rejected' || aiBlockReason(rt, project.aiConsent) !== null) return { client: null, info };
+    const record = (u: AiUsageRecord) => {
+      this.recordUsage(u);
+      onUsage?.(u);
+    };
+    return { client: createAiClientWithTransport(rt, record, this.watchedTransport(rt)), info };
   }
 
   /**
    * POST /api/settings/ai/test: one tiny billed request with the key in effect and the configured model.
-   * Needs only a key and an unreached spend cap (no repository content is sent). A success clears a
-   * remembered key rejection; a 401 records one. The key is never part of the result.
+   * Needs only a key and an unreached spend cap (no repository content is sent). The key is never part of the result.
    */
   async testAi(signal?: AbortSignal): Promise<AiTestResponse> {
     const rt = this.runtime();
@@ -311,25 +305,36 @@ export class SettingsService {
         transport = null;
       }
     }
-    const res = await testAiConnection(rt, transport, (u) => this.recordUsage(u), { signal });
-    if (res.ok && rt.apiKey && this.rejectedKey === keyFingerprint(rt.apiKey)) this.rejectedKey = null;
-    return res;
+    return testAiConnection(rt, transport, (u) => this.recordUsage(u), { signal });
   }
 
-  /** The provider transport for `rt`, noting an HTTP 401 against the key it was created with. */
+  /** The provider transport for `rt`, remembering what Anthropic objects to and forgetting it after a success. */
   private watchedTransport(rt: AiRuntimeSettings): MessagesTransport {
     const inner = this.aiTransportFactory(rt);
-    const fingerprint = rt.apiKey ? keyFingerprint(rt.apiKey) : null;
     return {
       create: async (params, options) => {
         try {
-          return await inner.create(params, options);
+          const message = await inner.create(params, options);
+          this.forgetProblem();
+          return message;
         } catch (e) {
-          if (fingerprint && isAuthFailure(e)) this.rejectedKey = fingerprint;
+          this.rememberProblem(rt, e);
           throw e;
         }
       },
     };
+  }
+
+  private rememberProblem(rt: AiRuntimeSettings, error: unknown): void {
+    const kind = isAuthFailure(error) ? 'key-rejected' : lastingProblem(mapProviderError(error, { model: rt.model }).detail?.code);
+    if (!kind || !rt.apiKey) return;
+    const problem: RememberedProblem = { kind, keyFingerprint: keyFingerprint(rt.apiKey), model: rt.model };
+    this.repos.system.setSetting(PROBLEM_KEY, problem);
+  }
+
+  private forgetProblem(): void {
+    if (!this.problem()) return;
+    this.repos.system.setSetting(PROBLEM_KEY, null);
   }
 
   recordUsage(u: AiUsageRecord): void {
@@ -376,14 +381,4 @@ export class SettingsService {
 
 function round4(n: number): number {
   return Math.round(n * 10_000) / 10_000;
-}
-
-/** Same gate order as the AI module documents; used when that module is unavailable. */
-export function localBlockReason(rt: AiRuntimeSettings, projectConsent: boolean): AiBlockCode | null {
-  if (!rt.enabled) return 'disabled';
-  if (!rt.apiKey) return 'no-credential';
-  if (!rt.disclosureAccepted) return 'no-disclosure';
-  if (!projectConsent) return 'no-consent';
-  if (rt.monthlySpendCapUsd !== null && rt.monthSpendUsd >= rt.monthlySpendCapUsd) return 'spend-cap';
-  return null;
 }

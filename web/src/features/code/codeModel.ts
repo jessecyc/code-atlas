@@ -1,127 +1,155 @@
-/**
- * Pure helpers for the code explorer (BRD FR-15): file tree building/filtering,
- * annotation lookup by line range, language mapping. No React, unit-tested.
- */
-import type { CodeAnnotation, InventoryFile, SymbolInfo } from '@codeatlas/shared';
+/** The list of files as folders or by kind, and small helpers of the code view. No React, tested in codeModel.test.ts. */
+import type { FileKind } from '@codeatlas/shared';
+import type { ProjectFile } from './data';
 
 export interface TreeFolder {
   type: 'folder';
   name: string;
   path: string;
   children: TreeEntry[];
-  /** number of files below this folder */
+  /** files in it and below it */
   fileCount: number;
 }
 export interface TreeFile {
   type: 'file';
   name: string;
-  path: string;
-  file: InventoryFile;
+  file: ProjectFile;
 }
 export type TreeEntry = TreeFolder | TreeFile;
 
-/** Build a sorted folder tree (folders first, then files, case-insensitive). */
-export function buildTree(files: InventoryFile[]): TreeFolder {
+/** Folders first, then files, by name. */
+export function buildTree(files: ProjectFile[]): TreeFolder {
   const root: TreeFolder = { type: 'folder', name: '', path: '', children: [], fileCount: 0 };
-  for (const f of files) {
-    const parts = f.path.split('/').filter(Boolean);
-    let cur = root;
-    cur.fileCount++;
-    for (let i = 0; i < parts.length - 1; i++) {
-      const p = parts.slice(0, i + 1).join('/');
-      let next = cur.children.find((c): c is TreeFolder => c.type === 'folder' && c.path === p);
-      if (!next) {
-        next = { type: 'folder', name: parts[i], path: p, children: [], fileCount: 0 };
-        cur.children.push(next);
-      }
-      next.fileCount++;
-      cur = next;
-    }
-    cur.children.push({ type: 'file', name: parts[parts.length - 1] ?? f.path, path: f.path, file: f });
+  const folders = new Map([['', root]]);
+  const folderAt = (path: string): TreeFolder => {
+    const known = folders.get(path);
+    if (known) return known;
+    const { folder, name } = splitPath(path);
+    const made: TreeFolder = { type: 'folder', name, path, children: [], fileCount: 0 };
+    folders.set(path, made);
+    folderAt(folder).children.push(made);
+    return made;
+  };
+  for (const file of files) {
+    const { folder, name } = splitPath(file.path);
+    folderAt(folder).children.push({ type: 'file', name, file });
+    root.fileCount++;
+    for (const above of foldersAbove(file.path)) folderAt(above).fileCount++;
   }
-  sortTree(root);
+  for (const folder of folders.values()) folder.children.sort((a, b) => (a.type === b.type ? byName(a.name, b.name) : a.type === 'folder' ? -1 : 1));
   return root;
 }
 
-function sortTree(folder: TreeFolder) {
-  folder.children.sort((a, b) => {
-    if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
-    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-  });
-  for (const c of folder.children) if (c.type === 'folder') sortTree(c);
+/** A row of the folder tree as the arrow keys see it: how deep it is, and whether it is a folder that is open. */
+export interface TreeKeyRow {
+  level: number;
+  /** null for a file */
+  expanded: boolean | null;
+}
+export type TreeMove = { focus: number } | { toggle: number } | null;
+export const TREE_KEYS = new Set(['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End']);
+
+/**
+ * What a key does in the folder tree (the usual tree keys): ↑ ↓ go from row to row, → opens a folder or goes into it,
+ * ← closes it or goes to the folder above, Home and End go to the first and last row.
+ */
+export function treeKey(rows: readonly TreeKeyRow[], at: number, key: string): TreeMove {
+  const row = rows[at];
+  if (!row) return null;
+  switch (key) {
+    case 'ArrowDown':
+      return at + 1 < rows.length ? { focus: at + 1 } : null;
+    case 'ArrowUp':
+      return at > 0 ? { focus: at - 1 } : null;
+    case 'Home':
+      return { focus: 0 };
+    case 'End':
+      return { focus: rows.length - 1 };
+    case 'ArrowRight':
+      if (row.expanded === false) return { toggle: at };
+      return row.expanded && rows[at + 1]?.level === row.level + 1 ? { focus: at + 1 } : null;
+    case 'ArrowLeft':
+      if (row.expanded) return { toggle: at };
+      for (let i = at - 1; i >= 0; i--) if (rows[i].level === row.level - 1) return { focus: i };
+      return null;
+    default:
+      return null;
+  }
 }
 
-/** Case-insensitive substring filter on the path (all words must match). */
-export function filterFiles(files: InventoryFile[], query: string): InventoryFile[] {
+const byName = (a: string, b: string): number => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+
+/** "a/b/c.ts" -> { folder: "a/b", name: "c.ts" } */
+export function splitPath(path: string): { folder: string; name: string } {
+  const at = path.lastIndexOf('/');
+  return { folder: path.slice(0, Math.max(at, 0)), name: path.slice(at + 1) };
+}
+
+/** "a/b/c.ts" -> ["a", "a/b"] */
+export function foldersAbove(path: string): string[] {
+  const parts = path.split('/').slice(0, -1);
+  return parts.map((_, i) => parts.slice(0, i + 1).join('/'));
+}
+
+/** Files whose path has every word that was typed. */
+export function filterFiles(files: ProjectFile[], query: string): ProjectFile[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return files;
-  return files.filter((f) => {
-    const p = f.path.toLowerCase();
-    return words.every((w) => p.includes(w));
-  });
+  return words.length ? files.filter((f) => words.every((w) => f.path.toLowerCase().includes(w))) : files;
 }
 
-/** Ancestor folder paths of a file path ("a/b/c.ts" -> ["a", "a/b"]). */
-export function ancestorFolders(path: string): string[] {
-  const parts = path.split('/').filter(Boolean);
-  const out: string[] = [];
-  for (let i = 1; i < parts.length; i++) out.push(parts.slice(0, i).join('/'));
-  return out;
+export interface FileGroup {
+  id: FileKind | 'closed';
+  title: string;
+  what: string;
+  files: ProjectFile[];
 }
 
-/** Annotations whose line range overlaps [start, end] (inclusive). */
-export function annotationsInRange(annotations: CodeAnnotation[], start: number, end: number): CodeAnnotation[] {
-  const lo = Math.min(start, end);
-  const hi = Math.max(start, end);
-  return annotations.filter((a) => a.startLine <= hi && a.endLine >= lo);
+/** The groups of "What was read", and at the end the files that were left closed. */
+export function groupByKind(files: ProjectFile[], groups: { kind: FileKind; title: string; what: string }[]): FileGroup[] {
+  const open = files.filter((f) => f.readState !== 'closed');
+  const closed = files.filter((f) => f.readState === 'closed');
+  return [
+    ...groups.map((g): FileGroup => ({ id: g.kind, title: g.title, what: g.what, files: open.filter((f) => f.kind === g.kind) })),
+    { id: 'closed' as const, title: 'Left closed on purpose', what: 'Only their names and sizes are known.', files: closed },
+  ].filter((g) => g.files.length);
 }
 
-/** Annotations that START on each line (for gutter markers). */
-export function annotationsByStartLine(annotations: CodeAnnotation[]): Map<number, CodeAnnotation[]> {
-  const m = new Map<number, CodeAnnotation[]>();
-  for (const a of annotations) {
-    const list = m.get(a.startLine) ?? [];
-    list.push(a);
-    m.set(a.startLine, list);
-  }
-  return m;
-}
-
-/** Innermost symbol containing the line (smallest range wins). */
-export function symbolAtLine(symbols: SymbolInfo[], line: number): SymbolInfo | null {
-  let best: SymbolInfo | null = null;
-  for (const s of symbols) {
-    if (s.startLine <= line && s.endLine >= line) {
-      if (!best || s.endLine - s.startLine < best.endLine - best.startLine) best = s;
-    }
-  }
-  return best;
+/** The line about a file in two parts: what its author says in it, and what was counted. */
+export function splitFactLine(line: string | null | undefined): { author: string | null; facts: string } {
+  const m = /^"(.+)"(?:[,.]?\s+|$)(.*)$/.exec(line ?? '');
+  return m ? { author: m[1], facts: m[2] } : { author: null, facts: line ?? '' };
 }
 
 export type LanguageKey = 'ts' | 'tsx' | 'js' | 'jsx' | 'python' | 'json' | 'sql' | 'yaml' | 'markdown' | null;
 
-/** Map the inventory language id (and extension) to a CodeMirror language. */
+const BY_EXTENSION: Record<string, LanguageKey> = {
+  ts: 'ts', mts: 'ts', cts: 'ts', tsx: 'tsx', js: 'js', mjs: 'js', cjs: 'js', jsx: 'jsx', py: 'python', pyi: 'python',
+  json: 'json', sql: 'sql', yml: 'yaml', yaml: 'yaml', md: 'markdown', mdx: 'markdown',
+};
+const BY_LANGUAGE: Record<string, LanguageKey> = { typescript: 'ts', javascript: 'js', python: 'python', json: 'json', sql: 'sql', yaml: 'yaml', markdown: 'markdown' };
+
+/** How to colour a file: by its ending, else by the language that was recognised. */
 export function languageKey(language: string | null, path: string): LanguageKey {
-  const ext = path.toLowerCase().split('.').pop() ?? '';
-  const lang = (language ?? '').toLowerCase();
-  if (lang === 'typescript' || ext === 'ts' || ext === 'mts' || ext === 'cts') return ext === 'tsx' ? 'tsx' : 'ts';
-  if (ext === 'tsx') return 'tsx';
-  if (lang === 'javascript' || ['js', 'mjs', 'cjs', 'jsx'].includes(ext)) return ext === 'jsx' ? 'jsx' : 'js';
-  if (lang === 'python' || ext === 'py' || ext === 'pyi') return 'python';
-  if (lang === 'json' || ext === 'json' || ext === 'ipynb') return 'json';
-  if (lang === 'sql' || ext === 'sql') return 'sql';
-  if (lang === 'yaml' || ext === 'yml' || ext === 'yaml') return 'yaml';
-  if (lang === 'markdown' || ext === 'md' || ext === 'mdx') return 'markdown';
-  return null;
+  return BY_EXTENSION[path.slice(path.lastIndexOf('.') + 1).toLowerCase()] ?? BY_LANGUAGE[language?.toLowerCase() ?? ''] ?? null;
 }
 
-export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+/** "340 bytes", "12 KB", "3.4 MB" */
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** "L10" or "L10–24" */
-export function rangeLabel(start: number, end: number): string {
-  return start === end ? `L${start}` : `L${start}–${end}`;
+/** "24" or "24-30", as typed by the reader; null when it is neither. Lines after the end become the last line. */
+export function parseLines(typed: string, last: number): { start: number; end: number } | null {
+  const m = /^\s*(\d+)(?:\s*(?:-|to|–)\s*(\d+))?\s*$/.exec(typed);
+  if (!m) return null;
+  const inFile = (n: string) => Math.min(Math.max(Number(n), 1), Math.max(last, 1));
+  const [a, b] = [inFile(m[1]), inFile(m[2] ?? m[1])];
+  return { start: Math.min(a, b), end: Math.max(a, b) };
+}
+
+/** "line 10", "lines 10 to 24" */
+export function linesText(start: number, end: number = start): string {
+  return end > start ? `lines ${start} to ${end}` : `line ${start}`;
 }

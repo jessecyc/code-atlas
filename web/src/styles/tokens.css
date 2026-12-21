@@ -1,7 +1,7 @@
 /*
  * CodeAtlas design tokens.
  * Direction: a cartographer's desk - calm paper neutrals (light) / deep ink (dark),
- * one teal accent for interaction, amber for "attention/inferred", restrained status hues.
+ * one teal accent for interaction, amber only for things the reader can act on, restrained status hues.
  * Meaning is NEVER carried by color alone: every status also has an icon and/or text.
  */
 
@@ -11,14 +11,16 @@
   /* typography */
   --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
   --font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --font-mono: 'Cascadia Code', 'Cascadia Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  --text-xs: 0.75rem;
-  --text-sm: 0.8125rem;
-  --text-md: 0.875rem;
-  --text-base: 0.9375rem;
-  --text-lg: 1.0625rem;
-  --text-xl: 1.3125rem;
-  --text-2xl: 1.75rem;
+  /* Cascadia Mono first: the same letters as Cascadia Code without joined signs, so code is shown as typed */
+  --font-mono: 'Cascadia Mono', 'Cascadia Code', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --text-2xs: 0.75rem; /* 12: pills, kbd, map labels. Never sentences. Nothing is smaller (styles.test.ts). */
+  --text-xs: 0.8125rem; /* 13: file places, small meta */
+  --text-sm: 0.875rem; /* 14: secondary text, controls */
+  --text-md: 0.9375rem; /* 15: rows, tables */
+  --text-base: 1rem; /* 16: running text */
+  --text-lg: 1.125rem; /* 18: section titles */
+  --text-xl: 1.375rem; /* 22: titles in panels */
+  --text-2xl: 1.75rem; /* 28: the one page title */
   --leading: 1.55;
 
   /* spacing (4px grid) */
@@ -30,6 +32,15 @@
   --s-6: 24px;
   --s-8: 32px;
   --s-10: 40px;
+  --s-12: 48px;
+
+  /* page frame and controls */
+  --gutter: clamp(16px, 2.5vw, 32px);
+  --page-w: 1120px;
+  --read-w: 68ch;
+  --panel-w: 400px; /* the one right-hand panel: Ask, details, ideas */
+  --ctl: 34px;
+  --ctl-sm: 28px;
 
   --radius-sm: 5px;
   --radius: 8px;
@@ -43,10 +54,12 @@
   --surface-hover: #f2efe8;
   --border: #e2ddd2;
   --border-strong: #cfc8ba;
+  /* outline of fields, checkboxes and switches: 3:1 or better on every surface (WCAG 1.4.11) */
+  --border-control: #8c8577;
   --text: #1d2a33;
   --text-2: #4a5761;
   /* every text token meets WCAG AA (4.5:1) on every surface, sunken and soft status background
-     (checked by web/src/features/project/tokens.test.ts) */
+     (checked by tokens.test.ts) */
   --text-3: #606970;
   --text-inverse: #f7f6f2;
 
@@ -66,12 +79,6 @@
   --danger-soft: #fbe5e2;
   --info: #1d5fa8;
   --info-soft: #e3edf9;
-
-  /* evidence (paired with icons + text) */
-  --ev-confirmed: #2d7746;
-  --ev-runtime: #1d5fa8;
-  --ev-inferred: #975c07;
-  --ev-unknown: #606970;
 
   /* architecture layers (node accents; always paired with kind icon + label). Some double as code
      syntax colours and small labels, so they also meet 4.5:1 as text */
@@ -97,8 +104,24 @@
   --code-highlight: #fff3c4;
   --code-highlight-border: #e0b84d;
 
-  --topbar-h: 52px;
+  /* the bar (56 + 1 px line). Panels start below it: --chrome-h grows when the bar has two rows. */
+  --topbar-h: 56px;
+  --chrome-h: 57px;
   --motion: 160ms;
+
+  /* layers */
+  --z-sticky: 10;
+  --z-dock: 30;
+  --z-drawer: 50;
+  --z-topbar: 60;
+  --z-popover: 70;
+  --z-toast: 90;
+}
+
+@media (max-width: 1099px) {
+  :root {
+    --chrome-h: 97px;
+  }
 }
 
 [data-theme='dark'] {
@@ -110,6 +133,7 @@
   --surface-hover: #1e303c;
   --border: #253743;
   --border-strong: #345061;
+  --border-control: #617f91;
   --text: #e6ecef;
   --text-2: #b4c1c9;
   --text-3: #96a4ad;
@@ -130,10 +154,6 @@
   --info: #79aef0;
   --info-soft: #182c45;
 
-  --ev-confirmed: #5cc27e;
-  --ev-runtime: #79aef0;
-  --ev-inferred: #e3b04b;
-  --ev-unknown: #96a4ad;
 
   --layer-actor: #a98be6;
   --layer-interface: #6aaee3;

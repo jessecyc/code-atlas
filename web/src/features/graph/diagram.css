@@ -1,0 +1,389 @@
+/* The detailed diagram (pages/ExplorerPage.tsx and features/graph): one row of controls, then the drawing fills the page. */
+.dg-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- the row of controls ---------- */
+.dg-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+  padding: var(--s-2) var(--gutter);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.dg-where {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  color: var(--text-3);
+  font-size: var(--text-sm);
+}
+.dg-where h1 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 650;
+  color: var(--text);
+}
+.dg-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.dg-choice .select {
+  width: auto;
+}
+.dg-choice input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.dg-notes {
+  margin: 0;
+  padding: var(--s-2) var(--gutter);
+  list-style: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+
+/* ---------- finding a part ---------- */
+.dg-find {
+  position: relative;
+  flex: 0 1 240px;
+  min-width: 150px;
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+.dg-find > svg {
+  position: absolute;
+  left: 10px;
+  color: var(--text-3);
+  pointer-events: none;
+}
+.dg-find .input {
+  width: 100%;
+  padding-left: 32px;
+}
+.dg-find-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: var(--z-drawer);
+  width: min(340px, calc(100vw - 2 * var(--gutter)));
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+.dg-find-panel ul {
+  margin: 0;
+  padding: var(--s-1);
+  list-style: none;
+}
+.dg-find-panel li {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.dg-find-panel li[aria-selected='true'] {
+  background: var(--surface-hover);
+}
+.dg-find-panel li span {
+  font-size: var(--text-xs);
+  color: var(--text-2);
+}
+.dg-find-panel p {
+  margin: 0;
+  padding: var(--s-3);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+
+/* ---------- the drawing ---------- */
+.dg-body {
+  position: relative;
+  flex: 1;
+  min-height: 320px;
+}
+.dg-waiting {
+  padding: var(--s-6) var(--gutter);
+}
+.dg-body > :not(.dg-canvas):not(.dg-waiting) {
+  margin: var(--s-8) var(--gutter);
+}
+.dg-canvas {
+  position: absolute;
+  inset: 0;
+}
+.dg-canvas .react-flow {
+  --xy-background-color: var(--canvas-bg);
+  --xy-attribution-background-color: transparent;
+  background: var(--canvas-bg);
+}
+/* words on lines stand above every box */
+.dg-canvas .react-flow__edgelabel-renderer {
+  z-index: 40;
+}
+/* the credit of the drawing library stays, readable like every other text (React Flow sets 10 px) */
+.dg-canvas .react-flow__attribution {
+  padding: 2px 6px;
+  font-size: var(--text-2xs);
+}
+.dg-canvas .react-flow__attribution a {
+  color: var(--text-2);
+}
+/* lines are drawn along the corners of the layout; the points React Flow attaches them to are never seen */
+.dg-canvas .react-flow__handle {
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.dg-canvas .react-flow__node:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: 12px;
+}
+/* an open box lets the pointer through to what is behind it, except on its heading */
+.dg-canvas .react-flow__node-frame {
+  pointer-events: none;
+}
+.dg-frame-head,
+.dg-frame-note {
+  pointer-events: all;
+}
+
+/* a closed box */
+.dg-box {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 6px 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color var(--motion), box-shadow var(--motion);
+}
+.dg-box:hover {
+  border-color: var(--border-control);
+  box-shadow: var(--shadow);
+}
+.dg-box.file {
+  border-radius: var(--radius);
+}
+.dg-box-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dg-box-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 19px;
+}
+.dg-box.file .dg-box-name {
+  -webkit-line-clamp: 1;
+  font-weight: 500;
+}
+.dg-box-note {
+  font-size: var(--text-2xs);
+  line-height: 16px;
+  color: var(--text-2);
+}
+/* chosen, connected to what is chosen, and the rest: quieter and still readable */
+.dg-box.open,
+.dg-box.open:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.dg-box.picked {
+  border-color: var(--accent);
+}
+.dg-box.apart {
+  border-color: var(--border);
+  background: var(--surface-2);
+}
+.dg-box.apart .dg-box-name {
+  color: var(--text-3);
+}
+.dg-toggle {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.dg-toggle:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.dg-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* an open box, with what is inside it */
+.dg-frame {
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+.dg-frame.open {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.dg-frame.apart {
+  border-color: var(--border);
+}
+.dg-frame-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 44px;
+  padding: 0 6px 0 14px;
+  cursor: pointer;
+}
+.dg-frame-head .dg-box-name {
+  flex: 0 1 auto;
+  -webkit-line-clamp: 1;
+}
+.dg-frame-head .dg-box-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dg-frame.apart .dg-frame-head .dg-box-name {
+  color: var(--text-3);
+}
+.dg-frame-note {
+  margin: 0 14px;
+  font-size: var(--text-xs);
+  color: var(--text-2);
+}
+
+/* lines, under the closed boxes */
+.dg-line {
+  --dg-line: var(--border-control);
+}
+.dg-line.on {
+  --dg-line: var(--accent);
+}
+.dg-line.off {
+  --dg-line: var(--border-strong);
+}
+.dg-line-path {
+  fill: none;
+  stroke: var(--dg-line);
+  stroke-width: 1.5;
+}
+.dg-line.on .dg-line-path {
+  stroke-width: 2;
+}
+.dg-line-head {
+  fill: var(--dg-line);
+}
+.dg-word {
+  position: absolute;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: var(--text-2xs);
+  line-height: 18px;
+  white-space: nowrap;
+  color: var(--accent-text);
+  pointer-events: none;
+}
+.dg-word.on {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+/* larger, smaller, everything: bottom right, where nothing important is drawn first */
+.dg-zoom {
+  position: absolute;
+  right: var(--s-4);
+  bottom: var(--s-4);
+  z-index: 5;
+  display: flex;
+  gap: var(--s-1);
+  padding: var(--s-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+/* ---------- details: a name of one's own ---------- */
+.dg-own {
+  margin: var(--s-8) 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+form.dg-own {
+  display: grid;
+  gap: var(--s-2);
+}
+.dg-own label {
+  font-weight: 600;
+  color: var(--text);
+}
+.dg-own p {
+  margin: 0;
+}
+.dg-own-problem {
+  color: var(--danger);
+}
+
+@media (max-width: 760px) {
+  .dg-find {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+}
+
+/* ---------- the details on the right ---------- */
+/* "Explain this part / connection" stands apart from the actions and the sentences above it */
+.map-panel .explain {
+  margin-top: var(--s-4);
+}

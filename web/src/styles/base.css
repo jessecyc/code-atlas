@@ -38,17 +38,15 @@ h1 {
 }
 h2 {
   font-size: var(--text-xl);
-  font-weight: 620;
+  font-weight: 650;
 }
 h3 {
   font-size: var(--text-lg);
-  font-weight: 600;
+  font-weight: 650;
 }
 h4 {
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   color: var(--text-2);
 }
 
@@ -71,6 +69,8 @@ kbd,
 pre {
   font-family: var(--font-mono);
   font-size: 0.92em;
+  /* code is shown as typed: ">=" stays two signs */
+  font-variant-ligatures: none;
 }
 code {
   background: var(--bg-sunken);
@@ -95,7 +95,7 @@ kbd {
   border-bottom-width: 2px;
   border-radius: 4px;
   padding: 0 5px;
-  font-size: var(--text-xs);
+  font-size: var(--text-2xs);
   background: var(--surface);
 }
 
@@ -110,6 +110,11 @@ select,
 textarea {
   font: inherit;
   color: inherit;
+}
+
+summary {
+  padding-block: 2px;
+  cursor: pointer;
 }
 
 ::selection {
@@ -132,7 +137,7 @@ textarea {
   position: absolute;
   left: var(--s-2);
   top: -40px;
-  z-index: 1000;
+  z-index: var(--z-toast);
   background: var(--surface);
   padding: var(--s-2) var(--s-3);
   border-radius: var(--radius);
@@ -175,6 +180,7 @@ textarea {
 }
 .mono {
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
 }
 .truncate {
   overflow: hidden;
@@ -185,9 +191,9 @@ textarea {
   overflow: auto;
 }
 .page {
-  max-width: 1200px;
+  max-width: calc(var(--page-w) + 2 * var(--gutter));
   margin: 0 auto;
-  padding: var(--s-6) var(--s-6) var(--s-10);
+  padding: var(--s-8) var(--gutter) var(--s-12);
 }
 .stack > * + * {
   margin-top: var(--s-3);
@@ -199,14 +205,16 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
+  /* a button never gives up its width to the text beside it; what may shrink says so itself */
+  flex: none;
+  height: var(--ctl);
   padding: 0 12px;
   border-radius: var(--radius);
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--text);
-  font-size: var(--text-md);
-  font-weight: 550;
+  font-size: var(--text-sm);
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -216,9 +224,8 @@ textarea {
 .btn:hover:not(:disabled) {
   background: var(--surface-hover);
 }
-.btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
 }
 .btn.primary {
   background: var(--accent);
@@ -242,17 +249,26 @@ textarea {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
 }
+/* .sm before .icon: the other way round the padding squeezes the icon to a dot */
 .btn.sm {
-  height: 26px;
-  padding: 0 8px;
-  font-size: var(--text-sm);
+  height: var(--ctl-sm);
+  padding: 0 10px;
+  font-size: var(--text-xs);
 }
 .btn.icon {
-  width: 32px;
+  width: var(--ctl);
   padding: 0;
 }
 .btn.sm.icon {
-  width: 26px;
+  width: var(--ctl-sm);
+}
+/* colours, not opacity: the label of a disabled button stays readable */
+.btn:disabled,
+.btn.primary:disabled {
+  color: var(--text-3);
+  background: var(--bg-sunken);
+  border-color: transparent;
+  cursor: not-allowed;
 }
 .btn[aria-pressed='true'] {
   background: var(--accent-soft);
@@ -263,11 +279,14 @@ textarea {
 .input,
 .select,
 .textarea {
-  height: 34px;
+  height: var(--ctl);
   padding: 0 10px;
   border-radius: var(--radius);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-control);
   background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 400;
   min-width: 0;
 }
 .textarea {
@@ -282,13 +301,18 @@ textarea {
   outline: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
   outline-offset: 0;
 }
+/* the label text is heavier than what is typed and than the hint under it */
 label.field {
   display: flex;
   flex-direction: column;
   gap: 4px;
   font-size: var(--text-sm);
-  font-weight: 550;
-  color: var(--text-2);
+  font-weight: 600;
+  color: var(--text);
+}
+label.field .small,
+label.field .xs {
+  font-weight: 400;
 }
 
 .card {
@@ -301,46 +325,6 @@ label.field {
   padding: var(--s-4);
 }
 
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: var(--text-xs);
-  font-weight: 600;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text-2);
-  white-space: nowrap;
-}
-.badge.ok {
-  color: var(--ok);
-  background: var(--ok-soft);
-  border-color: transparent;
-}
-.badge.warn {
-  color: var(--warn);
-  background: var(--warn-soft);
-  border-color: transparent;
-}
-.badge.danger {
-  color: var(--danger);
-  background: var(--danger-soft);
-  border-color: transparent;
-}
-.badge.info {
-  color: var(--info);
-  background: var(--info-soft);
-  border-color: transparent;
-}
-.badge.accent {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-  border-color: transparent;
-}
-
 .tabs {
   display: flex;
   gap: 2px;
@@ -350,7 +334,8 @@ label.field {
   border: 0;
   background: none;
   padding: 8px 12px;
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
+  font-weight: 600;
   color: var(--text-2);
   cursor: pointer;
   border-bottom: 2px solid transparent;
@@ -359,37 +344,33 @@ label.field {
 .tab[aria-selected='true'] {
   color: var(--text);
   border-bottom-color: var(--accent);
-  font-weight: 600;
 }
 
+/* the message box of pages that do not use <Notice> yet */
 .callout {
-  border-left: 3px solid var(--border-strong);
-  background: var(--surface-2);
+  background: var(--bg-sunken);
   padding: var(--s-3) var(--s-4);
-  border-radius: 0 var(--radius) var(--radius) 0;
-  font-size: var(--text-md);
+  border-radius: var(--radius-lg);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 .callout.warn {
-  border-left-color: var(--warn);
   background: var(--warn-soft);
 }
 .callout.info {
-  border-left-color: var(--info);
   background: var(--info-soft);
 }
 .callout.danger {
-  border-left-color: var(--danger);
   background: var(--danger-soft);
 }
 .callout.ok {
-  border-left-color: var(--ok);
   background: var(--ok-soft);
 }
 
 table.table {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
 }
 table.table th,
 table.table td {
@@ -399,11 +380,8 @@ table.table td {
   vertical-align: top;
 }
 table.table th {
-  font-size: var(--text-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-3);
-  font-weight: 650;
+  color: var(--text-2);
+  font-weight: 600;
   background: var(--surface-2);
   position: sticky;
   top: 0;
@@ -423,20 +401,29 @@ table.table th {
     transform: rotate(360deg);
   }
 }
-[data-reduced-motion='true'] .spinner {
+.spin-icon {
+  animation: spin 0.8s linear infinite;
+}
+[data-reduced-motion='true'] :is(.spinner, .spin-icon) {
   animation-duration: 3s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .spin-icon {
+    animation-duration: 3s;
+  }
 }
 
 .drawer {
   position: fixed;
-  top: var(--topbar-h);
+  top: var(--chrome-h);
   right: 0;
   bottom: 0;
-  width: min(560px, 100vw);
+  width: min(var(--panel-w), 100vw);
   background: var(--surface);
   border-left: 1px solid var(--border);
   box-shadow: var(--shadow-lg);
-  z-index: 50;
+  z-index: var(--z-drawer);
   display: flex;
   flex-direction: column;
 }
@@ -475,4 +462,28 @@ table.table th {
 .markdown td {
   border: 1px solid var(--border);
   padding: 4px 8px;
+}
+/* a picture is not loaded: its description stands in its place (components/Markdown.tsx) */
+.md-picture {
+  font-style: italic;
+  color: var(--text-2);
+}
+
+@media (max-width: 720px) {
+  .page {
+    padding: var(--s-5) var(--gutter) var(--s-8);
+  }
+}
+
+/* fingers need more room than a mouse pointer */
+@media (pointer: coarse) {
+  .btn,
+  .input,
+  .select {
+    min-height: 44px;
+  }
+  .btn.icon,
+  .btn.sm.icon {
+    min-width: 44px;
+  }
 }

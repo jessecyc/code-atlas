@@ -52,9 +52,9 @@ export interface ParseOptions {
  * symbols = declarations only, inventory = file is listed but not parsed.
  */
 export const PARSER_CAPABILITIES: Record<string, { tier: 'full' | 'symbols' | 'inventory'; extracts: string[]; limits: string }> = {
-  [PARSER.ts]: { tier: 'full', extracts: ['imports', 'exports', 'symbols', 'calls (resolved across files)', 'routes', 'http calls', 'data access', 'messaging', 'AI calls', 'jobs', 'CLI', 'UI handlers (DOM controls vs component props, visible labels, owning component, trivial local-state handlers)', 'env vars', 'branches', 'conditionals (if/else-if/else, switch, ternary, short-circuit) with arm line ranges', 'try/catch/finally regions', 'error handling', 'dynamic constructs', 'receivers known to be builtins or external clients'], limits: 'Syntax only: no type checker, so calls through untyped values, callbacks and dynamic dispatch can stay unresolved. Conditional containment is by line range, so arms written on one line (one-line ternaries) cannot be told apart.' },
+  [PARSER.ts]: { tier: 'full', extracts: ['imports', 'exports', 'symbols', 'calls (resolved across files)', 'routes', 'http calls', 'data access', 'messaging', 'AI calls', 'jobs', 'CLI', 'controls on the page with their exact text (JSX, element helpers, DOM listeners, components followed to the element they draw)', 'answers (status and literal message)', 'programs started', 'env vars', 'branches', 'conditionals (if/else-if/else, switch, ternary, short-circuit) with arm line ranges', 'try/catch/finally regions', 'error handling', 'dynamic constructs', 'receivers known to be builtins or external clients'], limits: 'Syntax only: no type checker, so calls through untyped values, callbacks and dynamic dispatch can stay unresolved. Conditional containment is by line range, so arms written on one line (one-line ternaries) cannot be told apart.' },
   [PARSER.html]: { tier: 'full', extracts: ['inline <script> code (as JS)', '<script src> imports', 'inline/Vue/Svelte event handlers', '<form> submissions'], limits: 'Templates are scanned with patterns; template expressions are not evaluated.' },
-  [PARSER.python]: { tier: 'full', extracts: ['imports', 'symbols', 'calls (resolved across files)', 'routes (Flask, FastAPI, Django, aiohttp)', 'CLI (argparse, click, typer)', 'jobs (Airflow, Celery, APScheduler, schedule)', 'messaging (Kafka, RabbitMQ, Redis, Celery)', 'data access', 'HTTP calls', 'AI calls', 'LangGraph graphs', 'env vars', 'branches', 'conditionals (if/elif/else, match/case, conditional expressions, and/or) with arm line ranges', 'try/except/finally regions with exception types', 'error handling', 'dynamic constructs'], limits: 'Parse-only (ast): no type inference; dynamic attribute access and monkey patching are not followed.' },
+  [PARSER.python]: { tier: 'full', extracts: ['imports', 'symbols', 'calls (resolved across files)', 'routes (Flask, FastAPI, Django, aiohttp)', 'CLI (argparse, click, typer) with the author\'s help text', 'answers (status and literal message)', 'programs started', 'buttons (Streamlit, Gradio, Tkinter, Qt)', 'jobs (Airflow, Celery, APScheduler, schedule)', 'messaging (Kafka, RabbitMQ, Redis, Celery)', 'data access', 'HTTP calls', 'AI calls', 'LangGraph graphs', 'env vars', 'branches', 'conditionals (if/elif/else, match/case, conditional expressions, and/or) with arm line ranges', 'try/except/finally regions with exception types', 'error handling', 'dynamic constructs'], limits: 'Parse-only (ast): no type inference; dynamic attribute access and monkey patching are not followed.' },
   [PARSER.pythonHeuristic]: { tier: 'symbols', extracts: ['imports', 'functions/classes', 'route decorators', '__main__ guard'], limits: 'Regex fallback used when Python 3.8+ is unavailable or a file does not parse: no call graph.' },
   [PARSER.notebook]: { tier: 'full', extracts: ['code cells via the Python extractor, lines mapped to the .ipynb file', 'cell counts'], limits: 'IPython magics and shell escapes are skipped.' },
   [PARSER.notebookHeuristic]: { tier: 'symbols', extracts: ['functions/classes/imports of code cells'], limits: 'Regex fallback (no Python available).' },
@@ -339,7 +339,7 @@ export async function parseAll(files: ParseInput[], opts: ParseOptions): Promise
       const u = extractJs(f.path, f.content, ctx, { language: lang });
       units.push(u);
       if (u.parsed.parseError) issues.push(makeIssue('js-syntax-error', `Syntax problems were found (${u.parsed.parseError}); facts were extracted best-effort and may be incomplete.`, { path: f.path, severity: 'warning' }));
-      if (u.truncated) issues.push(makeIssue('calls-truncated', 'Very large file: only the first 20,000 call sites were recorded.', { path: f.path, severity: 'info' }));
+      if (u.truncated) issues.push(makeIssue('calls-truncated', 'This file is very large. Only its first 20,000 calls were recorded.', { path: f.path, severity: 'info' }));
     } catch (e) {
       units.push(crashed(f, lang, PARSER.ts, e, issues));
     }
@@ -441,7 +441,9 @@ export async function parseAll(files: ParseInput[], opts: ParseOptions): Promise
 
   // ---- cross-file post-pass
   try {
-    new Linker(units).run();
+    const linker = new Linker(units, ctx);
+    linker.run();
+    for (const m of manifests) linker.resolveScripts(m);
   } catch (e) {
     issues.push(makeIssue('link-failed', `Cross-file resolution failed (${(e as Error).message}); per-file facts are still available but calls and route prefixes may be unresolved.`, { severity: 'warning' }));
   }

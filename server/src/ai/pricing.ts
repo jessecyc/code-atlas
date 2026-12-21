@@ -65,3 +65,12 @@ export function estimateCostUsd(model: string, usage: TokenUsage): number {
     1_000_000;
   return Math.round(cost * 1_000_000) / 1_000_000;
 }
+
+/** Letters of other scripts take about one token each; English text and code take one for every three to four. */
+const CHARS_PER_TOKEN = 3.5;
+
+/** Rough size of a text before it is sent, on the high side. */
+export function estimateTokens(text: string): number {
+  const wide = text.match(/[^\x00-\x7f]/g)?.length ?? 0;
+  return Math.ceil(wide + (text.length - wide) / CHARS_PER_TOKEN);
+}

@@ -1,19 +1,21 @@
 /**
  * AI provider abstraction. External calls happen ONLY when: settings.ai.enabled,
  * a credential is configured, the disclosure was accepted, the project consented,
- * and the monthly spend cap is not exceeded. Otherwise callers use offline mode.
+ * and the monthly spend cap is not exceeded. The answer every page shows is made in ./access.ts;
+ * texts about a project are written by ./runner.ts.
  * (The explicit "Test connection" action in Settings needs only a key and an unreached cap: it sends a
  * fixed one-line prompt, never repository content - see ./connection.ts.)
  * Model output is untrusted: validated against schemas; citations validated against the snapshot.
  *
  * Provider: Anthropic Claude via @anthropic-ai/sdk (see ./anthropic.ts). Default model 'claude-opus-5-5'.
  */
+import type { AiSlotKind } from '@codeatlas/shared';
 import type { z } from 'zod';
 import { AiUnavailableError } from './errors.js';
 import { AnthropicAiClient, createSdkTransport, type MessagesTransport } from './anthropic.js';
 
-export { AiUnavailableError, describeAiReason, type AiUnavailableReason, type AiErrorDetail } from './errors.js';
-export { wrapUntrusted, scrubSecrets, defangLinks, numberLines, SAFETY_PREAMBLE, UNTRUSTED_TAG } from './prompts.js';
+export { AiUnavailableError, type AiUnavailableReason, type AiErrorDetail } from './errors.js';
+export { wrapUntrusted, scrubSecrets, SAFETY_PREAMBLE, UNTRUSTED_TAG } from './prompts.js';
 export { estimateCostUsd, priceFor, MODEL_PRICES, DEFAULT_MODEL_ID } from './pricing.js';
 export {
   mapProviderError,
@@ -28,7 +30,7 @@ export { testAiConnection, TEST_PROMPT } from './connection.js';
 
 export interface AiUsageRecord {
   projectId: string | null;
-  /** explain | ask | enrich | grade | lesson | test */
+  /** explain | ask | project | part | door | grade | lesson | test */
   purpose: string;
   model: string;
   inputTokens: number;
@@ -50,7 +52,7 @@ export interface AiRuntimeSettings {
 }
 
 export interface AiRequest<T> {
-  purpose: 'explain' | 'ask' | 'enrich' | 'grade' | 'lesson';
+  purpose: 'explain' | 'ask' | 'grade' | AiSlotKind;
   projectId: string | null;
   /** stable instructions (cacheable) */
   system: string;

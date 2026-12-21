@@ -1,138 +1,38 @@
 /**
- * Data-model facts (schema lens): SQL tables (from ParsedFile.extra.tables when a parser
- * provides them, otherwise CREATE TABLE statements found in schema/source text), Prisma
- * models, Python ORM / pydantic model classes, Mongoose / Sequelize / TypeORM models.
- * All extraction is parse-only and labelled by its source location.
+ * What the project's data looks like: SQL tables, Prisma models, Python ORM / pydantic classes, and Mongoose,
+ * Sequelize and TypeORM models, each with the place it is defined.
+ *
+ * CREATE TABLE inside a string counts only when the program really has that table: the statement is run, or other
+ * statements read or write it. Otherwise it is example text.
  */
 import type { DataModelFacts, SymbolInfo } from '@codeatlas/shared';
+import { parseSqlTables, type SqlTable } from '../parsers/sql.js';
 import { slug } from '../resources.js';
-import type { BuildContext } from './context.js';
+import type { BuildContext, FileEntry } from './context.js';
 import { lineOfOffset } from './util.js';
 
 type Entity = DataModelFacts['entities'][number];
 type Field = Entity['fields'][number];
 type Relation = DataModelFacts['relations'][number];
 
-/** split at top-level commas (ignores commas inside parentheses) */
-function splitTopLevel(s: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let cur = '';
-  for (const ch of s) {
-    if (ch === '(') depth++;
-    else if (ch === ')') depth--;
-    if (ch === ',' && depth === 0) {
-      out.push(cur.trim());
-      cur = '';
-    } else cur += ch;
-  }
-  if (cur.trim()) out.push(cur.trim());
-  return out;
+function tableFields(t: SqlTable): { fields: Field[]; relations: { to: string; label: string }[] } {
+  const relations: { to: string; label: string }[] = [];
+  const fields = t.columns.map((c): Field => {
+    const references = c.fk ? `${c.fk.table}${c.fk.column ? `.${c.fk.column}` : ''}` : undefined;
+    if (c.fk) relations.push({ to: c.fk.table, label: `${c.name} → ${references}` });
+    return { name: c.name, ...(c.type ? { type: c.type } : {}), ...(c.pk ? { key: 'primary' as const } : c.fk ? { key: 'foreign' as const } : {}), ...(references ? { references } : {}) };
+  });
+  return { fields, relations };
 }
 
-const SQL_CONSTRAINT = /^(PRIMARY|FOREIGN|UNIQUE|CONSTRAINT|CHECK|INDEX|KEY)\b/i;
-
-/** Parse CREATE TABLE statements from SQL text (also SQL embedded in source strings). */
-export function sqlTables(text: string): { name: string; fields: Field[]; relations: { from: string; to: string; label: string }[]; startLine: number; endLine: number }[] {
-  const out: ReturnType<typeof sqlTables> = [];
-  const re = /CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"[]?([A-Za-z_][\w.]*)[`"\]]?\s*\(/gi;
-  for (let m = re.exec(text); m; m = re.exec(text)) {
-    const name = m[1];
-    // find the matching closing parenthesis
-    let depth = 1;
-    let i = re.lastIndex;
-    for (; i < text.length && depth > 0; i++) {
-      if (text[i] === '(') depth++;
-      else if (text[i] === ')') depth--;
-    }
-    const body = text.slice(re.lastIndex, i - 1);
-    const fields: Field[] = [];
-    const relations: { from: string; to: string; label: string }[] = [];
-    for (const part of splitTopLevel(body)) {
-      const p = part.replace(/\s+/g, ' ').trim();
-      if (!p) continue;
-      if (SQL_CONSTRAINT.test(p)) {
-        const pk = /PRIMARY KEY\s*\(([^)]+)\)/i.exec(p);
-        if (pk) for (const col of pk[1].split(',')) {
-          const f = fields.find((x) => x.name === col.trim().replace(/[`"]/g, ''));
-          if (f) f.key = 'primary';
-        }
-        const fk = /FOREIGN KEY\s*\(([^)]+)\)\s*REFERENCES\s+[`"]?(\w+)[`"]?\s*(?:\(([^)]+)\))?/i.exec(p);
-        if (fk) {
-          const col = fk[1].trim().replace(/[`"]/g, '');
-          const f = fields.find((x) => x.name === col);
-          const ref = `${fk[2]}${fk[3] ? `.${fk[3].trim()}` : ''}`;
-          if (f) {
-            f.key = f.key ?? 'foreign';
-            f.references = ref;
-          }
-          relations.push({ from: name, to: fk[2], label: `${col} → ${ref}` });
-        }
-        continue;
-      }
-      const col = /^[`"[]?(\w+)[`"\]]?\s+([A-Za-z][\w ]*(?:\([^)]*\))?)?/.exec(p);
-      if (!col) continue;
-      const field: Field = { name: col[1] };
-      const type = col[2]?.trim().split(/\s+(?=NOT|NULL|PRIMARY|REFERENCES|DEFAULT|UNIQUE|CHECK|AUTOINCREMENT|GENERATED)/i)[0];
-      if (type) field.type = type;
-      if (/PRIMARY KEY/i.test(p)) field.key = 'primary';
-      const ref = /REFERENCES\s+[`"]?(\w+)[`"]?\s*(?:\(([^)]+)\))?/i.exec(p);
-      if (ref) {
-        field.key = field.key ?? 'foreign';
-        field.references = `${ref[1]}${ref[2] ? `.${ref[2].trim()}` : ''}`;
-        relations.push({ from: name, to: ref[1], label: `${field.name} → ${field.references}` });
-      }
-      fields.push(field);
-    }
-    out.push({ name, fields, relations, startLine: lineOfOffset(text, m.index), endLine: lineOfOffset(text, i) });
-  }
-  return out;
-}
-
-/**
- * Tables a parser recorded in ParsedFile.extra.tables. Accepts plain names and structured
- * objects ({ name, line, columns: [{ name, type, pk, fk: { table, column } }] } as produced by
- * the SQL extractor, or { fields / primaryKey / references } variants).
- */
-function extraTables(extra: Record<string, unknown> | undefined): { name: string; fields: Field[]; line?: number; relations: { to: string; label: string }[] }[] {
-  const raw = extra?.tables;
-  if (!Array.isArray(raw)) return [];
-  const out: { name: string; fields: Field[]; line?: number; relations: { to: string; label: string }[] }[] = [];
-  for (const t of raw) {
-    if (typeof t === 'string') {
-      out.push({ name: t, fields: [], relations: [] });
-      continue;
-    }
-    if (!t || typeof t !== 'object' || typeof (t as { name?: unknown }).name !== 'string') continue;
-    const obj = t as { name: string; columns?: unknown; fields?: unknown; line?: unknown };
-    const cols = Array.isArray(obj.columns) ? obj.columns : Array.isArray(obj.fields) ? obj.fields : [];
-    const fields: Field[] = [];
-    const relations: { to: string; label: string }[] = [];
-    for (const c of cols) {
-      if (typeof c === 'string') {
-        fields.push({ name: c });
-        continue;
-      }
-      if (!c || typeof c !== 'object' || typeof (c as { name?: unknown }).name !== 'string') continue;
-      const cc = c as { name: string; type?: unknown; pk?: unknown; primaryKey?: unknown; key?: unknown; references?: unknown; fk?: unknown };
-      const f: Field = { name: cc.name };
-      if (typeof cc.type === 'string' && cc.type) f.type = cc.type;
-      if (cc.pk === true || cc.primaryKey === true || cc.key === 'primary') f.key = 'primary';
-      let ref: string | null = typeof cc.references === 'string' ? cc.references : null;
-      if (!ref && cc.fk && typeof cc.fk === 'object' && typeof (cc.fk as { table?: unknown }).table === 'string') {
-        const fk = cc.fk as { table: string; column?: unknown };
-        ref = `${fk.table}${typeof fk.column === 'string' && fk.column ? `.${fk.column}` : ''}`;
-      }
-      if (ref) {
-        f.key = f.key ?? 'foreign';
-        f.references = ref;
-        relations.push({ to: ref.split('.')[0], label: `${cc.name} → ${ref}` });
-      }
-      fields.push(f);
-    }
-    out.push({ name: obj.name, fields, line: typeof obj.line === 'number' ? obj.line : undefined, relations });
-  }
-  return out;
+/** tables of one file: those of a schema file or of a statement that is run, else those in its text */
+function tablesOf(f: FileEntry, isUsed: (table: string) => boolean): SqlTable[] {
+  const recorded = (f.parsed?.extra?.tables ?? []) as SqlTable[];
+  const text = f.content ?? '';
+  const written = ['source', 'schema', 'config'].includes(f.inv.fileClass) && /CREATE\s+(TEMP\w*\s+)?TABLE/i.test(text) ? parseSqlTables(text) : [];
+  // the parser notes where the statement is run; the definition is where it is written
+  if (recorded.length) return recorded.map((t) => ({ ...t, line: written.find((w) => w.name === t.name)?.line ?? t.line }));
+  return /\.sql$/i.test(f.inv.path) || written.filter((t) => isUsed(t.name)).length * 2 > written.length ? written : [];
 }
 
 const PY_ORM_BASES = /\b(Base|db\.Model|models\.Model|DeclarativeBase|SQLModel|Document|DynamicDocument|Model)\b/;
@@ -176,24 +76,17 @@ export function buildDataModel(ctx: BuildContext): DataModelFacts {
     entities.push(e);
   };
 
+  const usedTables = new Set([...ctx.parsedByPath.values()].flatMap((p) => p.dataAccess.map((d) => d.target?.toLowerCase())));
   for (const f of ctx.eligibleFiles()) {
     const path = f.inv.path;
     const text = f.content;
-    const parsedTables = extraTables(f.parsed?.extra);
-    if (parsedTables.length > 0) {
-      for (const t of parsedTables) {
-        const ref = ctx.ref(path, t.line);
-        addEntity({ id: `entity:${slug(t.name)}`, name: t.name, kind: 'table', fields: t.fields, ref });
-        for (const r of t.relations) relations.push({ from: t.name, to: r.to, label: r.label, ref });
-      }
+    for (const t of tablesOf(f, (name) => usedTables.has(name.toLowerCase()))) {
+      const ref = ctx.ref(path, t.line);
+      const { fields, relations: refs } = tableFields(t);
+      addEntity({ id: `entity:${slug(t.name)}`, name: t.name, kind: 'table', fields, ref });
+      for (const r of refs) relations.push({ from: t.name, to: r.to, label: r.label, ref });
     }
     if (!text || !['source', 'schema', 'config'].includes(f.inv.fileClass)) continue;
-    if (parsedTables.length === 0 && /CREATE\s+(TEMP\w*\s+)?TABLE/i.test(text)) {
-      for (const t of sqlTables(text)) {
-        addEntity({ id: `entity:${slug(t.name)}`, name: t.name, kind: 'table', fields: t.fields, ref: ctx.ref(path, t.startLine, t.endLine) });
-        for (const r of t.relations) relations.push({ ...r, ref: ctx.ref(path, t.startLine, t.endLine) });
-      }
-    }
     // Prisma models
     if (/\.prisma$/i.test(path)) {
       const re = /^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm;

@@ -1,18 +1,23 @@
 /**
- * Ask drawer conversation state, kept per project for the browser session so closing and
- * reopening the drawer (or moving between pages) keeps the thread. Server-side history is
- * loaded on demand from /conversations.
+ * The conversation on screen, kept per project while the page is open: closing the panel, opening another page or
+ * following a source never loses it. Earlier conversations are kept by the server (EarlierQuestions).
  */
 import { create } from 'zustand';
 import type { AskResponse, AskScope, Depth, ExplainVariant } from '@codeatlas/shared';
 
+/** What a question is about: what is sent, and its name on the screen. */
+export interface About {
+  scope: AskScope;
+  label: string;
+}
+export const WHOLE_PROJECT: About = { scope: { type: 'project' }, label: 'the whole project' };
+
 export interface AskTurn {
   id: string;
   question: string;
-  variant: ExplainVariant;
-  scope: AskScope;
-  scopeLabel: string;
+  about: About;
   depth: Depth;
+  variant: ExplainVariant;
   status: 'pending' | 'done' | 'error';
   answer?: AskResponse;
   error?: { message: string; recovery?: string };
@@ -21,39 +26,28 @@ export interface AskTurn {
 export interface AskConversation {
   conversationId: string | null;
   turns: AskTurn[];
+  /** typed but not sent */
+  draft: string;
 }
+export const EMPTY_CONVERSATION: AskConversation = { conversationId: null, turns: [], draft: '' };
 
 interface AskStore {
   byProject: Record<string, AskConversation>;
-  addTurn: (projectId: string, turn: AskTurn) => void;
-  updateTurn: (projectId: string, id: string, patch: Partial<AskTurn>) => void;
-  setConversationId: (projectId: string, id: string | null) => void;
-  replace: (projectId: string, conv: AskConversation) => void;
+  update: (projectId: string, change: (c: AskConversation) => Partial<AskConversation>) => void;
 }
-
-export const EMPTY_CONVERSATION: AskConversation = { conversationId: null, turns: [] };
 
 export const useAskStore = create<AskStore>((set) => ({
   byProject: {},
-  addTurn: (pid, turn) =>
+  update: (projectId, change) =>
     set((s) => {
-      const c = s.byProject[pid] ?? EMPTY_CONVERSATION;
-      return { byProject: { ...s.byProject, [pid]: { ...c, turns: [...c.turns, turn] } } };
+      const now = s.byProject[projectId] ?? EMPTY_CONVERSATION;
+      return { byProject: { ...s.byProject, [projectId]: { ...now, ...change(now) } } };
     }),
-  updateTurn: (pid, id, patch) =>
-    set((s) => {
-      const c = s.byProject[pid] ?? EMPTY_CONVERSATION;
-      return { byProject: { ...s.byProject, [pid]: { ...c, turns: c.turns.map((t) => (t.id === id ? { ...t, ...patch } : t)) } } };
-    }),
-  setConversationId: (pid, id) =>
-    set((s) => {
-      const c = s.byProject[pid] ?? EMPTY_CONVERSATION;
-      return { byProject: { ...s.byProject, [pid]: { ...c, conversationId: id } } };
-    }),
-  replace: (pid, conv) => set((s) => ({ byProject: { ...s.byProject, [pid]: conv } })),
 }));
 
-export function newTurnId(): string {
-  const c = globalThis.crypto as Crypto | undefined;
-  return c && typeof c.randomUUID === 'function' ? c.randomUUID() : `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+export function useConversationOnScreen(projectId: string): AskConversation {
+  return useAskStore((s) => s.byProject[projectId]) ?? EMPTY_CONVERSATION;
 }
+
+let turns = 0;
+export const newTurnId = (): string => `turn-${Date.now().toString(36)}-${++turns}`;

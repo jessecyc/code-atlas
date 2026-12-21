@@ -1,0 +1,90 @@
+/* The brief for an AI tool: the card on the Facts page and the panel in the download dialog. */
+.brief-card {
+  flex: 0 1 500px;
+  padding: var(--s-4) var(--s-5);
+}
+.brief-card h2 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+.brief-card p {
+  margin: 2px 0 var(--s-3);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+.brief-card .brief-size {
+  font-size: var(--text-xs);
+  color: var(--text-2);
+}
+
+.brief-panel {
+  margin-top: var(--s-4);
+}
+.brief-panel h3 {
+  margin: var(--s-5) 0 var(--s-2);
+  font-size: var(--text-md);
+}
+.brief-panel p {
+  margin: 0 0 var(--s-2);
+  font-size: var(--text-md);
+}
+.brief-compare {
+  margin-top: var(--s-4);
+}
+.brief-compare dl {
+  display: grid;
+  grid-template-columns: max-content minmax(80px, 1fr) max-content;
+  gap: var(--s-2) var(--s-3);
+  align-items: center;
+  margin: 0 0 var(--s-2);
+  font-size: var(--text-sm);
+}
+.brief-compare dl > div {
+  display: contents;
+}
+.brief-compare dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.brief-bar > span {
+  display: block;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--border-control);
+}
+.brief-compare div:first-child > .brief-bar > span {
+  background: var(--accent);
+}
+.brief-compare p {
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.brief-text {
+  height: min(38vh, 340px);
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .brief-card {
+    flex: 1 1 100%;
+  }
+}
+/* a phone shows the facts sooner; "Look at it first" explains the rest */
+@media (max-width: 640px) {
+  .brief-card {
+    padding: var(--s-3) var(--s-4) var(--s-4);
+  }
+  .brief-card h2 {
+    margin-bottom: var(--s-2);
+  }
+  .brief-card p:not(.brief-next),
+  .brief-card .brief-size {
+    display: none;
+  }
+}

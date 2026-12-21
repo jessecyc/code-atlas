@@ -3,11 +3,14 @@
  * plus FileLink side information (bindings, instances, mounts, pending refs) for
  * the cross-file post-pass. Import resolution against the snapshot happens here.
  */
-import type { ParsedCall, ParsedFile, ParsedImport, ParsedMessaging, SymbolInfo } from '@codeatlas/shared';
+import type { ParsedCall, ParsedCliCommand, ParsedFile, ParsedImport, ParsedMessaging, ParsedRoute, ParsedUiHandler, SymbolInfo } from '@codeatlas/shared';
+import { aiOperation, isAiFunction } from './aiProviders.js';
 import { PARSER, collapse, emptyParsed, fileId, joinRoutePath, newSymbol, uniqueQName } from './common.js';
 import { newFileLink, type FileLink, type ParseUnit } from './linkTypes.js';
+import { withBase } from './requests.js';
 import { pythonPackageName, resolvePythonModule, type ResolverContext } from './resolve.js';
 import { classifySql, parseSqlTables, type SqlTable } from './sql.js';
+import { NONE, type Val } from './values.js';
 
 /** Raw extractor output for one file (see python_extract.py). */
 export interface PyRaw {
@@ -25,15 +28,24 @@ export interface PyRaw {
   classBases?: Record<string, string[]>;
   classFields?: Record<string, Record<string, string>>;
   instances?: [string, string, string][];
-  calls?: [string | null, string, number, string, boolean, boolean, (string | null)[], string | null, boolean?][];
-  routes?: { method: string; rawPath: string; ownPrefix: string; overridable: boolean; handler: string; handlerIsSymbol: boolean; line: number; framework: string; routerVar: string; routerScope: string; middleware: string[]; handlerText: string }[];
+  /** scope, callee, line, arguments as text, awaited, called on a parameter, recognised as a fact, what is needed to follow it */
+  calls?: [string | null, string, number, string, boolean, boolean, boolean, PyFollowed | null][];
+  routes?: { method: string; rawPath: string; ownPrefix: string; overridable: boolean; handler: string; handlerIsSymbol: boolean; line: number; framework: string; routerVar: string; routerScope: string; middleware: string[]; handlerText: string; sends?: Val | null; bodyStart?: number; bodyEnd?: number }[];
+  appMiddleware?: [string, string, number][];
   mounts?: { parentVar: string; parentScope: string; prefix: string; targetExpr: string | null; targetModule: string | null; override: boolean; line: number; framework: string }[];
-  http?: { method: string | null; url: string | null; via: string; line: number; scope: string | null; urlIdent: string | null }[];
+  http?: { method: string | null; methodVal: Val | null; url: string | null; address: Val; base: string | null; via: string; line: number; scope: string | null; client: string | null }[];
+  answers?: { status: Val; body: Val; line: number; scope: string | null }[];
+  starts?: { via: string; line: number; scope: string | null; program: Val; args: Val; shell: boolean }[];
+  ui?: { event: string; element: string; control: string; label: string | null; labelFrom: ParsedUiHandler['labelFrom']; line: number; scope: string | null; handler: string | null; handlerText: string; bodyStart: number | null; bodyEnd: number | null }[];
+  values?: Record<string, Val>;
+  results?: Record<string, Val>;
+  returned?: Record<string, string[]>;
   data?: { kind: string; target: string | null; statement: string | null; via: string; line: number; scope: string | null; sql: string | null; redisOp: string | null }[];
-  cli?: { name: string; framework: string; handler: string | null; line: number; handlerIsRef?: boolean }[];
+  cli?: { name: string; framework: string; handler: string | null; line: number; handlerIsRef?: boolean; help?: string; helpLine?: number; parent?: string | null; app?: string; bodyStart?: number; bodyEnd?: number }[];
+  /** [app or group as written, name of the command group] */
+  cliGroups?: [string, string | null][];
   jobs?: { name: string; schedule: string | null; framework: string; handler: string | null; line: number; handlerIsRef?: boolean }[];
   messaging?: { kind: 'publish' | 'consume'; channel: string | null; via: string; line: number; scope: string | null; channelIdent: string | null; handler: string | null }[];
-  ai?: { provider: string; operation: string | null; line: number; scope: string | null }[];
   env?: [string, number][];
   branches?: { scope: string | null; condition: string; line: number; outcome: 'return' | 'throw' | 'continue' | 'other'; outcomeText?: string; statusCode?: number }[];
   errors?: { scope: string | null; kind: 'except' | 'finally' | 'raise'; line: number; text: string }[];
@@ -42,6 +54,13 @@ export interface PyRaw {
   dynamic?: [number, string][];
   airflow?: { dagId: string; schedule: string | null; line: number; handler: string | null; tasks: { taskId: string; callable: string | null; line: number; operator: string }[]; deps: [string, string][]; var?: string }[];
   langgraph?: { var: string; line: number; nodes: { name: string; fn: string; line: number }[]; edges: [string, string][]; conditional: { from: string; router: string; targets: string[]; line: number }[] }[];
+}
+
+interface PyFollowed {
+  args?: Val[];
+  named?: Record<string, Val>;
+  refs?: [number | null, string | null, string][];
+  param?: [number, string];
 }
 
 const SQL_DRIVER_MODULES: [string, string][] = [
@@ -110,46 +129,66 @@ export function convertPython(raw: PyRaw, path: string, ctx: ResolverContext, op
   const mods = new Set((raw.imports ?? []).filter((i) => i.level === 0).map((i) => i.module.split('.')[0]).concat((raw.imports ?? []).flatMap((i) => (i.kind === 'import' ? i.names.map((n) => n[0].split('.')[0]) : []))));
   link.sqlDriver = SQL_DRIVER_MODULES.find(([m]) => mods.has(m))?.[1] ?? null;
 
+  for (const [name, v] of Object.entries(raw.values ?? {})) link.values.set(name, v);
+  for (const [q, v] of Object.entries(raw.results ?? {})) if (scopeSym(q)) link.results.set(scopeSym(q) as SymbolInfo, v);
+  for (const [q, names] of Object.entries(raw.returned ?? {})) if (scopeSym(q)) link.returned.set(scopeSym(q) as SymbolInfo, names);
+
   // ---- calls
-  for (const [scope, callee, line, args, isAwait, paramRoot, argTexts, mlit, external] of raw.calls ?? []) {
+  for (const [scope, callee, line, args, isAwait, paramRoot, external, followed] of raw.calls ?? []) {
     const call: ParsedCall = { fromSymbolId: scopeId(scope), callee, line: L(line), resolvedSymbolId: null, ...(args ? { argsPreview: args } : {}), ...(isAwait ? { isAwait: true } : {}) };
+    if (followed?.param) call.calleeParam = { index: followed.param[0], name: followed.param[1] };
     pf.calls.push(call);
-    link.calls.push({ call, scope: scopeSym(scope), paramRoot, ...(external ? { external: true } : {}), ...(argTexts?.some((t) => t !== null) || mlit ? { argTexts, methodLiteral: mlit } : {}) });
+    link.calls.push({
+      call,
+      scope: scopeSym(scope),
+      paramRoot,
+      ...(external ? { external: true } : {}),
+      ...(followed?.args ? { args: followed.args } : {}),
+      ...(followed?.named ? { named: followed.named } : {}),
+      ...(followed?.refs ? { references: followed.refs.map(([index, name, expr]) => ({ index, name, expr })) } : {}),
+    });
+    addAiSite(link, call, scopeSym(scope), followed);
   }
 
   // ---- routes / mounts
   for (const r of raw.routes ?? []) {
     const fullPath = r.ownPrefix ? joinRoutePath(r.ownPrefix, r.rawPath) : r.framework === 'django' ? joinRoutePath(r.rawPath) : r.rawPath;
-    const route = {
+    const everywhere = (raw.appMiddleware ?? []).filter(([app]) => app === r.routerVar).map(([, name]) => name);
+    const route: ParsedRoute = {
       method: r.method,
       path: fullPath,
       handlerSymbolId: r.handlerIsSymbol ? scopeId(r.handler) : null,
       handlerText: r.handlerText || r.handler,
       line: L(r.line),
       framework: r.framework,
-      middleware: r.middleware,
+      middleware: [...everywhere, ...r.middleware],
+      ...(everywhere.length ? { sharedMiddleware: everywhere.length } : {}),
+      ...(r.bodyStart && r.bodyEnd ? { bodyRange: { startLine: L(r.bodyStart), endLine: L(r.bodyEnd) } } : {}),
     };
     pf.routes.push(route);
     if (!route.handlerSymbolId) link.pendingRefs.push({ target: route as unknown as Record<string, unknown>, field: 'handlerSymbolId', expr: r.handler, scope: null });
     const routerKey = r.routerScope ? `${path}::${r.routerScope}::${r.routerVar}` : `${path}::${r.routerVar}`;
-    link.routes.push({ route, routerKey, rawPath: r.rawPath, ownPrefix: r.ownPrefix, ownPrefixOverridable: r.overridable, scope: null });
+    link.routes.push({ route, routerKey, rawPath: r.rawPath, ownPrefix: r.ownPrefix, ownPrefixOverridable: r.overridable, scope: null, ...(r.sends ? { sends: r.sends } : {}) });
   }
   for (const m of raw.mounts ?? []) {
     const parentKey = m.parentScope ? `${path}::${m.parentScope}::${m.parentVar}` : `${path}::${m.parentVar}`;
+    const middleware = (raw.appMiddleware ?? []).filter(([app]) => app === m.parentVar).map(([, name]) => name);
     if (m.targetModule) {
       const res = resolvePythonModule(ctx, path, m.targetModule, 0);
-      link.mounts.push({ parentKey, prefix: m.prefix, line: L(m.line), target: { kind: 'module', resolvedPath: res.resolvedPath }, middleware: [], overridesOwnPrefix: m.override, framework: m.framework });
+      link.mounts.push({ parentKey, prefix: m.prefix, line: L(m.line), target: { kind: 'module', resolvedPath: res.resolvedPath }, middleware, overridesOwnPrefix: m.override, framework: m.framework });
     } else if (m.targetExpr) {
-      link.mounts.push({ parentKey, prefix: m.prefix, line: L(m.line), target: { kind: 'ref', expr: m.targetExpr, scope: null }, middleware: [], overridesOwnPrefix: m.override, framework: m.framework });
+      link.mounts.push({ parentKey, prefix: m.prefix, line: L(m.line), target: { kind: 'ref', expr: m.targetExpr, scope: null }, middleware, overridesOwnPrefix: m.override, framework: m.framework });
     }
   }
 
   // ---- HTTP, data, messaging, AI
   for (const h of raw.http ?? []) {
-    const fact = { method: h.method, url: h.url, line: L(h.line), via: h.via, fromSymbolId: scopeId(h.scope) };
-    pf.httpCalls.push(fact);
-    if (fact.url === null && h.urlIdent) link.pendingConsts.push({ target: fact as unknown as Record<string, unknown>, field: 'url', ident: h.urlIdent });
+    const fact = { method: h.method, url: withBase(h.base ?? '', h.url), line: L(h.line), via: h.via, fromSymbolId: scopeId(h.scope) };
+    if (!h.client) pf.httpCalls.push(fact);
+    link.requests.push({ fact, address: h.address, base: h.base ?? '', method: h.methodVal, options: null, scope: scopeSym(h.scope), ...(h.client ? { client: h.client } : {}) });
   }
+  for (const a of raw.answers ?? []) link.answers.push({ line: L(a.line), status: a.status, body: a.body, scope: scopeSym(a.scope) });
+  for (const p of raw.starts ?? []) link.starts.push({ line: L(p.line), via: p.via, program: p.program, args: p.args, shell: p.shell, scope: scopeSym(p.scope) });
   const tables: SqlTable[] = [];
   for (const d of raw.data ?? []) {
     let kind = d.kind as 'read' | 'write' | 'unknown' | 'sql';
@@ -177,7 +216,6 @@ export function convertPython(raw: PyRaw, path: string, ctx: ResolverContext, op
       else link.pendingRefs.push({ target: fact as unknown as Record<string, unknown>, field: 'fromSymbolId', expr: m.handler, scope: scopeSym(m.scope) });
     }
   }
-  for (const a of raw.ai ?? []) pf.aiCalls.push({ provider: a.provider, operation: a.operation, line: L(a.line), fromSymbolId: scopeId(a.scope) });
 
   // ---- CLI and jobs (handler: local qualified name, or an expression resolved in the post-pass)
   const handlerFor = (target: Record<string, unknown>, handler: string | null | undefined) => {
@@ -187,9 +225,37 @@ export function convertPython(raw: PyRaw, path: string, ctx: ResolverContext, op
     else link.pendingRefs.push({ target, field: 'handlerSymbolId', expr: handler, scope: null });
   };
   for (const c of raw.cli ?? []) {
-    const cmd = { name: c.name, framework: c.framework, handlerSymbolId: null as string | null, line: L(c.line) };
+    const cmd: ParsedCliCommand = {
+      name: c.name,
+      framework: c.framework,
+      handlerSymbolId: null,
+      line: L(c.line),
+      ...(c.help ? { help: c.help, helpLine: L(c.helpLine ?? c.line) } : {}),
+      ...(c.parent ? { parent: c.parent } : {}),
+      ...(c.bodyStart && c.bodyEnd ? { bodyRange: { startLine: L(c.bodyStart), endLine: L(c.bodyEnd) } } : {}),
+    };
     pf.cliCommands.push(cmd);
+    if (c.app) link.commandApps.push({ command: cmd, app: c.app });
     handlerFor(cmd as unknown as Record<string, unknown>, c.handler);
+  }
+  for (const [expr, name] of raw.cliGroups ?? []) if (name) link.commandGroups.push({ expr, name });
+  for (const u of raw.ui ?? []) {
+    const ui: ParsedUiHandler = {
+      event: u.event,
+      element: `<${u.element}>`,
+      control: u.control,
+      handlerSymbolId: null,
+      handlerText: u.handlerText,
+      line: L(u.line),
+      label: u.label,
+      ...(u.label ? { labelFrom: u.labelFrom, labelLine: L(u.line) } : {}),
+      intrinsic: true,
+      componentName: null,
+      significant: true,
+      ...(u.bodyStart && u.bodyEnd ? { bodyRange: { startLine: L(u.bodyStart), endLine: L(u.bodyEnd) } } : {}),
+    };
+    pf.uiHandlers.push(ui);
+    if (u.handler) link.pendingRefs.push({ target: ui as unknown as Record<string, unknown>, field: 'handlerSymbolId', expr: u.handler, scope: scopeSym(u.scope) });
   }
   for (const j of raw.jobs ?? []) {
     const job = { name: j.name, schedule: j.schedule, framework: j.framework, handlerSymbolId: null as string | null, line: L(j.line) };
@@ -279,6 +345,24 @@ export function convertPython(raw: PyRaw, path: string, ctx: ResolverContext, op
   if (tables.length) extra.tables = tables;
   if (Object.keys(extra).length) pf.extra = extra;
   return { parsed: pf, link };
+}
+
+/** A call written like a request to an AI model; the post-pass checks where the object it is called on comes from. */
+function addAiSite(link: FileLink, call: ParsedCall, scope: SymbolInfo | null, followed: PyFollowed | null): void {
+  const imported = call.callee.includes('.') ? undefined : link.bindings.get(call.callee);
+  const single = imported && !imported.resolvedPath && isAiFunction(imported.specifier, imported.imported) ? imported.imported : null;
+  const operation = aiOperation(call.callee) ?? single;
+  if (!operation) return;
+  const named = followed?.named ?? {};
+  const loads = /(^|\.)(from_pretrained|SentenceTransformer|CrossEncoder)$/.test(operation) ? followed?.args?.[0] : undefined;
+  link.aiSites.push({
+    line: call.line,
+    operation,
+    receiver: single ? call.callee : call.callee.slice(0, -operation.length - 1),
+    callee: call.callee,
+    model: named.model ?? named.model_name ?? loads ?? named['**'] ?? NONE,
+    scope,
+  });
 }
 
 function addImports(pf: ParsedFile, link: FileLink, ctx: ResolverContext, path: string, imp: NonNullable<PyRaw['imports']>[number], L: (n: number) => number): void {

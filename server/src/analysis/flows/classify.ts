@@ -20,6 +20,8 @@ export type CallClass =
   | { kind: 'render' }
   | { kind: 'listen' }
   | { kind: 'library'; pkg: string }
+  /** what runs is handed in by the caller: not missing, only not decided here */
+  | { kind: 'handed-in'; what: string }
   | { kind: 'unresolved'; reason: string }
   | { kind: 'other-member' };
 
@@ -33,7 +35,11 @@ const BUILTIN_ROOTS = new Set([
   'TypeError', 'RangeError', 'document', 'window', 'navigator', 'globalThis', 'Intl', 'RegExp', 'BigInt', 'atob',
   'btoa', 'FormData', 'Headers', 'Response', 'Request', 'AbortController', 'TextEncoder', 'TextDecoder', 'crypto',
   'performance', 'process', 'module', 'exports', 'super', 'alert', 'confirm', 'prompt', 'history', 'location',
-  'requestAnimationFrame', 'Event', 'CustomEvent', 'import',
+  'requestAnimationFrame', 'cancelAnimationFrame', 'clearImmediate', 'Event', 'CustomEvent', 'import', 'fetch', 'eval', 'Function',
+  'SyntaxError', 'Blob', 'File', 'FileReader', 'Image', 'Audio', 'Option', 'WebSocket', 'EventSource', 'Worker', 'Proxy', 'ArrayBuffer',
+  'DataView', 'Uint8Array', 'Uint8ClampedArray', 'Int32Array', 'Float32Array', 'Float64Array', 'XMLHttpRequest', 'MutationObserver',
+  'IntersectionObserver', 'ResizeObserver', 'matchMedia', 'getComputedStyle', 'getSelection', 'scrollTo', 'scrollBy', 'print',
+  'speechSynthesis', 'SpeechSynthesisUtterance', 'reportError',
   // Python built-ins
   'print', 'len', 'str', 'int', 'float', 'bool', 'dict', 'list', 'set', 'tuple', 'frozenset', 'range', 'enumerate',
   'zip', 'sorted', 'reversed', 'isinstance', 'issubclass', 'hasattr', 'setattr', 'delattr', 'min', 'max', 'sum', 'any',
@@ -41,7 +47,9 @@ const BUILTIN_ROOTS = new Set([
   'callable', 'hash', 'divmod', 'pow', 'chr', 'ord', 'bytes', 'bytearray', 'object', 'property', 'staticmethod',
   'classmethod', 'Exception', 'ValueError', 'KeyError', 'RuntimeError', 'logging', 'json', 'os', 'sys', 're', 'time',
   'datetime', 'math', 'random', 'pathlib', 'Path', 'itertools', 'functools', 'collections', 'copy', 'uuid', 'typing',
-  'asyncio', 'dataclasses', 'field', 'logger', 'log', 'warnings', 'traceback', 'shutil', 'glob', 'csv', 'hashlib',
+  'asyncio', 'dataclasses', 'field', 'logger', 'log', 'warnings', 'traceback', 'shutil', 'glob', 'csv', 'hashlib', 'getattr', 'super',
+  'slice', 'complex', 'memoryview', 'hex', 'oct', 'bin', 'ascii', 'globals', 'locals', 'dir', 'exec', 'compile', 'breakpoint', 'aiter',
+  'anext', '__import__', 'SystemExit', 'KeyboardInterrupt', 'StopIteration', 'StopAsyncIteration', 'GeneratorExit', 'quit', 'exit',
 ]);
 
 /** Member names that are standard library / built-in container or DOM operations. */
@@ -87,6 +95,8 @@ const PY_RESPONSE = /^(jsonify|make_response|JSONResponse|HTMLResponse|PlainText
 
 /** Strip argument lists from a callee chain: "res.status(201).json" -> "res.status.json". */
 export function stripCallChain(callee: string): string {
+  // most callees are plain names, and every one of them is asked for many times
+  if (!/[([\s?]/.test(callee)) return callee;
   let out = '';
   let depth = 0;
   for (const ch of callee) {
@@ -118,15 +128,18 @@ export interface ClassifyContext {
   path: string;
   params: string[];
   isExternalRoot: (identifier: string) => boolean;
+  /** the name is a variable of this file */
+  isLocalName: (name: string) => boolean;
+  /** the class around the call inherits from a class of a library, which may define the method */
+  inheritsFromLibrary: boolean;
 }
 
 /** Classify a call that is not resolved to a project symbol. */
 export function classifyUnresolvedCall(callee: string, args: string | undefined, cx: ClassifyContext): CallClass {
   const segs = calleeSegments(callee);
   if (!segs.length) return { kind: 'noise' };
-  // member call on an expression result, e.g. "(...).strip" or "foo().items": the receiver is a
-  // value, not a project symbol - a well-known container/string method is a library call
-  if (stripCallChain(callee).startsWith('.') && NOISE_MEMBERS.has(segs[segs.length - 1])) return { kind: 'noise' };
+  // "(...).strip", "`...`.trim" and "(async () => {...})": called on a value that is written right here
+  if (/^([.'"`{]|(async)?(function|=>|\w*=>))/.test(stripCallChain(callee))) return { kind: 'noise' };
   const root = segs[0];
   const name = segs[segs.length - 1];
   const chain = segs.join('.');
@@ -198,20 +211,18 @@ export function classifyUnresolvedCall(callee: string, args: string | undefined,
   // --- external package calls -------------------------------------------------------------------
   if (cx.isExternalRoot(root)) return { kind: 'library', pkg: root };
 
-  // --- dynamic dispatch / unresolved project calls -------------------------------------------------
+  // --- calls nobody in the project defines ------------------------------------------------------------
   if (segs.length === 1) {
-    if (/^[A-Z]/.test(name) && /Error$|Exception$/.test(name)) return { kind: 'noise' };
-    if (lowerName === 'next' || lowerName === 'done' || lowerName === 'cb' || lowerName === 'callback' || lowerName === 'resolve' || lowerName === 'reject') {
-      return { kind: 'unresolved', reason: `callback \`${name}\` passed in at runtime` };
-    }
-    if (cx.params.includes(root)) return { kind: 'unresolved', reason: `function parameter \`${root}\` is only known at runtime` };
-    return { kind: 'unresolved', reason: `\`${name}\` is not defined in the analyzed files or could not be resolved` };
+    if (/^(next|done|cb|callback|resolve|reject)$/.test(lowerName) || cx.params.includes(root)) return { kind: 'handed-in', what: `\`${name}\`` };
+    if (cx.isLocalName(name)) return { kind: 'other-member' };
+    return { kind: 'unresolved', reason: `\`${name}\` is not defined in the files that were read` };
   }
-  if (root === 'this' || root === 'self') {
-    return { kind: 'unresolved', reason: `method \`${chain}\` could not be resolved to a definition (dynamic dispatch or inherited)` };
+  if ((root === 'this' || root === 'self') && segs.length === 2) {
+    if (cx.inheritsFromLibrary) return { kind: 'other-member' };
+    return { kind: 'unresolved', reason: `\`${chain}\` is set while the program runs` };
   }
   if (cx.params.includes(root) && !['req', 'request', 'res', 'response', 'ctx', 'event', 'e', 'evt', 'err', 'error'].includes(root)) {
-    return { kind: 'unresolved', reason: `\`${chain}\` is called on parameter \`${root}\`, whose type is only known at runtime` };
+    return { kind: 'handed-in', what: `\`${chain}\`` };
   }
   return { kind: 'other-member' };
 }

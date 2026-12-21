@@ -42,6 +42,9 @@ export interface SourceRef {
   symbol?: string;
   /** configuration key, e.g. "scripts.start" or "services.db.image" */
   configKey?: string;
+  /** notebooks: the cell and the line inside it, which is what the reader sees in Jupyter */
+  cell?: number;
+  cellLine?: number;
   kind: SourceRefKind;
   /** set by validation: does the ref resolve against the snapshot it names? */
   status?: 'valid' | 'unavailable' | 'stale';
@@ -135,6 +138,8 @@ export interface Revision {
   fileCount: number;
   /** immutable external link base, e.g. https://github.com/o/r/blob/<sha>/ */
   sourceLinkBase: string | null;
+  /** when its stored result was written; changes when the version is read again, so it belongs in every cache key */
+  analyzedAt?: string | null;
 }
 
 export type JobStage = 'queued' | 'importing' | 'inventorying' | 'mapping' | 'enriching' | 'finalizing';
@@ -221,17 +226,6 @@ export interface InventoryFile {
   unresolvedReason: string | null;
 }
 
-export interface Contradiction {
-  id: string;
-  /** what documentation claims */
-  claim: string;
-  claimRef: SourceRef;
-  /** what source shows */
-  finding: string;
-  findingRefs: SourceRef[];
-  severity: 'info' | 'warning';
-}
-
 export interface LanguageCoverage {
   language: string;
   files: number;
@@ -264,7 +258,6 @@ export interface CoverageLedger {
   byLanguage: LanguageCoverage[];
   /** human-readable statements of important uncertainty */
   uncertainties: string[];
-  contradictions: Contradiction[];
   /** e.g. { python: "ast", typescript: "typescript-compiler-api" } */
   parsers: Record<string, string>;
   limits: { maxFileBytes: number; maxTotalBytes: number; maxFiles: number; truncated: boolean };
@@ -366,8 +359,6 @@ export interface ArchNode {
   summary: string;
   /** documented purpose (from README/docstring) if any, labelled as documented */
   documented?: { text: string; ref: SourceRef };
-  /** optional AI-written summary (only when AI enrichment ran); never replaces the deterministic summary or upgrades evidence */
-  aiSummary?: { text: string; model: string; generatedAt: string; refs: SourceRef[] };
   tags: string[];
   /** technology ids used by this node */
   technologies: string[];
@@ -464,6 +455,8 @@ export interface EntryPoint {
   significant: boolean;
   flowId: string | null;
   unmappedReason: string | null;
+  /** position of the fact it was made from in its list of the file (routes, uiHandlers, cliCommands, jobs): two controls can share a line */
+  factIndex?: number;
 }
 
 export type FlowStepKind =
@@ -518,6 +511,25 @@ export interface FlowStep {
   evidence: Evidence;
 }
 
+export type FlowGapKind =
+  | 'display-limit'
+  | 'same-line-branches'
+  | 'shared-handler'
+  | 'callback-param'
+  | 'runtime-url'
+  | 'ambiguous-call'
+  | 'dynamic-dispatch'
+  | 'unresolved-call'
+  | 'no-server-match'
+  | 'missing-definition';
+export interface FlowGap {
+  kind: FlowGapKind;
+  text: string;
+  ref?: SourceRef;
+}
+/** gaps that mean a step of the code is missing; the others describe the drawing or name what the caller decides */
+export const FLOW_GAP_MISSING: ReadonlySet<FlowGapKind> = new Set<FlowGapKind>(['runtime-url', 'ambiguous-call', 'dynamic-dispatch', 'unresolved-call', 'no-server-match', 'missing-definition']);
+
 export interface Flow {
   id: string;
   /** business-facing name, e.g. "Create a task" */
@@ -537,9 +549,14 @@ export interface Flow {
   steps: FlowStep[];
   startStepId: string;
   evidence: Evidence;
+  /** 'partial' only when a step is missing (see FLOW_GAP_MISSING), never because of a note about the drawing */
   status: 'mapped' | 'partial';
   /** explicit gaps: unresolved dynamic dispatch, unavailable branches, external black boxes */
   gaps: string[];
+  /** the same gaps with their kind and place */
+  gapDetails?: FlowGap[];
+  /** the same walk as a plain list, in the words of "What it can do"; not limited in length */
+  outline?: { steps: import('./insight.js').DoorStep[]; helperSteps: number };
   hasErrorPath: boolean;
   hasAsync: boolean;
 }
@@ -577,22 +594,11 @@ export interface TechnologyInstance {
   usageSites: SourceRef[];
   nodeIds: string[];
   conceptIds: string[];
-  /** documented reason it was chosen, if any (README etc.) */
-  documentedRationale?: { text: string; ref: SourceRef };
   /** "declared but not referenced", "referenced but not declared", ... */
   notes: string[];
 }
 
 export type Depth = 0 | 1 | 2 | 3 | 4 | 5;
-
-export const DEPTH_LABELS: Record<Depth, string> = {
-  0: 'D0 Intuition',
-  1: 'D1 Role in this project',
-  2: 'D2 Practical implementation',
-  3: 'D3 Mechanism',
-  4: 'D4 Foundations',
-  5: 'D5 Expert trade-offs',
-};
 
 export type ConceptCategory =
   | 'language'
@@ -669,13 +675,9 @@ export interface ConceptInstance {
 
 export interface ProjectOverview {
   revisionId: string;
-  /** plain-language purpose */
+  /** the one-line description the author wrote in a package file; '' when there is none */
   purpose: string;
-  purposeEvidence: Evidence;
-  capabilities: { name: string; flowId: string | null; evidence: Evidence }[];
-  archetype: string[];
   stack: string[];
-  recommendedStart: { label: string; reason: string; target: NavTarget }[];
   readmePath: string | null;
 }
 
@@ -722,6 +724,17 @@ export interface AnalysisBundle {
   deployment: DeploymentFacts;
   /** data model facts (SQL tables, ORM models) */
   dataModel: DataModelFacts;
+  /** plain-facts surfaces (insight.ts); absent in results stored by CodeAtlas before analysis version 2 */
+  insight?: {
+    about: import('./insight.js').ProjectAbout;
+    map: import('./insight.js').StartMap;
+    doors: import('./insight.js').Door[];
+    twins: import('./insight.js').TwinServers[];
+    facts: import('./insight.js').ProjectFacts;
+    reading: import('./insight.js').ReadingReport;
+    /** per file: kind, how it was read, one fact line */
+    files: import('./insight.js').ReadingResponse['files'];
+  };
 }
 
 export interface DeploymentFacts {
@@ -751,7 +764,7 @@ export interface DataModelFacts {
 }
 
 // ---------------------------------------------------------------------------
-// Navigation targets (used by recommendations, Q&A jumps, lessons, bookmarks)
+// Navigation targets (used by answers, saved places, notes and reports of mistakes)
 // ---------------------------------------------------------------------------
 
 export type NavTarget =
@@ -760,7 +773,6 @@ export type NavTarget =
   | { type: 'flow'; flowId: string; stepId?: string }
   | { type: 'code'; path: string; startLine?: number; endLine?: number }
   | { type: 'concept'; conceptId: string; depth?: Depth }
-  | { type: 'lesson'; pathId: string; lessonId: string }
   | { type: 'coverage'; section?: string }
   | { type: 'home' };
 
@@ -768,16 +780,12 @@ export type NavTarget =
 // Learner profile, learning, mastery (BRD FR-12 .. FR-14)
 // ---------------------------------------------------------------------------
 
-export type Goal = 'understand-app' | 'learn-stack' | 'trace-feature' | 'maintain-debug' | 'explain-project' | 'prepare-change';
-
-export type Familiarity = 'none' | 'some' | 'comfortable' | 'expert';
-
 export type ExplanationStyle = 'analogy' | 'balanced' | 'formal';
 
 export type UiLanguage = 'en' | 'zh-Hant';
 
+/** An older CodeAtlas stored more about the reader (goals, familiarity); those values stay in the database, unread. */
 export interface LearnerProfile {
-  goals: Goal[];
   /** global starting depth */
   globalDepth: Depth;
   /** domain (ConceptCategory) -> depth override */
@@ -786,15 +794,8 @@ export interface LearnerProfile {
   conceptDepth: Record<string, Depth>;
   /** project id -> depth override */
   projectDepth: Record<string, Depth>;
-  /** self-reported familiarity by topic (concept category or concept id) */
-  familiarity: Record<string, Familiarity>;
-  comfortWithCode: Familiarity;
-  comfortWithMath: Familiarity;
   style: ExplanationStyle;
   language: UiLanguage;
-  studyMinutesPerWeek: number | null;
-  onboardingSkipped: boolean;
-  onboardingCompleted: boolean;
   updatedAt: string;
 }
 
@@ -831,7 +832,8 @@ export interface NodeAlias {
   author: 'user';
 }
 
-export type CheckKind = 'multiple-choice' | 'locate-code' | 'order-steps' | 'predict' | 'self-explain' | 'identify-component';
+/** a question of the library with one right answer, or "say it in your own words" (AI feedback) */
+export type CheckKind = 'multiple-choice' | 'self-explain';
 
 /** Client-visible check (answer never included) */
 export interface PracticeCheck {
@@ -839,29 +841,18 @@ export interface PracticeCheck {
   kind: CheckKind;
   prompt: string;
   options?: string[];
-  /** order-steps: items to arrange (shuffled) */
-  items?: { id: string; label: string }[];
-  /** self-explain rubric points the user checks themselves against */
-  rubric?: string[];
   hints: string[];
   conceptId?: string;
-  nodeId?: string;
-  flowId?: string;
   /** evaluation method disclosed to the user */
-  evaluation: 'deterministic' | 'rubric-self-assessed' | 'ai-graded';
+  evaluation: 'deterministic' | 'ai-graded';
   depth: Depth;
 }
 
 export interface CheckAnswer {
-  /** multiple-choice / predict / identify-component: option index */
+  /** multiple-choice: option index */
   optionIndex?: number;
-  /** order-steps: ordered item ids */
-  order?: string[];
-  /** locate-code: chosen location */
-  location?: { path: string; line: number };
-  /** self-explain: free text + rubric points the user claims to have covered */
+  /** self-explain: the reader's own words */
   text?: string;
-  rubricCovered?: number[];
 }
 
 export interface CheckResult {
@@ -877,51 +868,6 @@ export interface CheckResult {
   /** disclosed uncertainty for AI/rubric grading */
   uncertainty?: string;
   mastery: MasteryRecord | null;
-}
-
-export interface Lesson {
-  id: string;
-  title: string;
-  objective: string;
-  /** clearly approximate */
-  estimatedMinutes: number;
-  kind: 'tour' | 'component' | 'flow' | 'concept' | 'practice' | 'debug' | 'change';
-  prerequisites: string[];
-  /** markdown body: explanation + example (illustrative examples labelled) */
-  body: string;
-  targets: NavTarget[];
-  evidence: SourceRef[];
-  checkIds: string[];
-  conceptIds: string[];
-}
-
-export interface LearningPath {
-  id: string;
-  projectId: string;
-  revisionId: string;
-  goal: Goal;
-  title: string;
-  description: string;
-  lessons: Lesson[];
-  generatedBy: 'deterministic' | 'ai';
-  /** why lessons were included/skipped (e.g. "Skipped HTTP basics: you marked web as comfortable") */
-  rationale: string[];
-  createdAt: string;
-}
-
-export interface LessonProgress {
-  pathId: string;
-  lessonId: string;
-  status: 'not-started' | 'in-progress' | 'completed' | 'skipped';
-  updatedAt: string;
-}
-
-export interface Recommendation {
-  id: string;
-  label: string;
-  reason: string;
-  target: NavTarget;
-  dismissible: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -974,8 +920,7 @@ export type AskScope =
   | { type: 'edge'; edgeId: string }
   | { type: 'flow'; flowId: string; stepId?: string }
   | { type: 'code'; path: string; startLine?: number; endLine?: number }
-  | { type: 'concept'; conceptId: string }
-  | { type: 'lesson'; pathId: string; lessonId: string };
+  | { type: 'concept'; conceptId: string };
 
 export interface Answer {
   id: string;
@@ -1057,6 +1002,13 @@ export interface RevisionDiff {
   /** possible renames (uncertain) */
   possibleRenames: { from: string; to: string; similarity: number }[];
   summary: string[];
+  /** facts that appeared, disappeared or changed (both versions read by analysis version 2 or later) */
+  facts?: import('./insight.js').FactChange[];
+  /**
+   * the two versions were read by different versions of CodeAtlas: only their files are compared, because parts, steps
+   * and ideas may differ only in how they were read (facts, nodes, edges, flows, ideas and review flags are left empty)
+   */
+  readByOtherCodeAtlas?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1078,6 +1030,8 @@ export interface AiSettings {
   maxCallsPerAnalysis: number;
   /** user acknowledged the data-handling disclosure */
   disclosureAccepted: boolean;
+  /** can AI be used, and what is the next step (for the app as a whole; a project's own answer is in AiStateResponse) */
+  access?: import('./insight.js').AiAccessInfo;
 }
 
 export interface UsageSummary {

@@ -1,0 +1,66 @@
+/* Saved places and notes. */
+.note-form {
+  display: grid;
+  gap: var(--s-2);
+}
+.ui-section > .note-form {
+  margin-bottom: var(--s-4);
+}
+.note-form .textarea {
+  width: 100%;
+  font-size: var(--text-md);
+}
+.note-form-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+.note-about {
+  flex: 1 1 220px;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  margin-right: auto;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.note-about .select {
+  max-width: 320px;
+  text-overflow: ellipsis;
+}
+.note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-2) var(--s-4);
+  padding: var(--s-3) var(--s-4);
+}
+.note + .note {
+  border-top: 1px solid var(--border);
+}
+.note > .note-form {
+  flex: 1 1 100%;
+}
+.note-text {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.note-text > .markdown {
+  max-width: var(--read-w);
+  font-size: var(--text-md);
+}
+.note-text > p {
+  margin: var(--s-1) 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.note-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+}

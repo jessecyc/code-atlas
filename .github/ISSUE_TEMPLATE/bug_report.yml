@@ -25,8 +25,8 @@ body:
       label: Steps to reproduce
       description: Ideally with a bundled demo (TaskBoard / FilingQA) or a public repository link.
       placeholder: |
-        1. Open demo "TaskBoard"
-        2. Go to Flows -> "Submit the task form"
+        1. Open the practice project "TaskBoard"
+        2. Go to What it can do -> "Add"
         3. ...
     validations:
       required: true
@@ -35,16 +35,17 @@ body:
     attributes:
       label: Area
       options:
-        - Import (GitHub link / private repo / folder / ZIP / local path)
-        - Architecture map / explorer
-        - Flows
-        - Code view / evidence links
-        - Concepts / explanations
-        - Ask (questions and answers)
-        - AI mode (Anthropic API)
-        - Learning / checks / mastery
-        - Changes / refresh
-        - Export
+        - Adding a project (folder / GitHub link / ZIP / folder path)
+        - Overview
+        - Map / detailed diagram
+        - What it can do / steps
+        - Facts / brief for your AI
+        - Code
+        - Learn
+        - Ask
+        - Texts by AI
+        - Read again / What changed
+        - Saved places, notes, reports
         - Settings
         - Installation / build / CI
         - Other
@@ -53,10 +54,10 @@ body:
   - type: dropdown
     id: ai
     attributes:
-      label: AI mode
+      label: AI
       options:
-        - Offline (no AI)
-        - AI enabled
+        - AI is off
+        - AI is on
         - Not sure
   - type: input
     id: version

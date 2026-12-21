@@ -2,7 +2,7 @@
  * Mutable step graph used while a flow is assembled, plus the "cursor" that keeps track
  * of the dangling ends of the primary path (so the next primary step can be linked).
  */
-import type { Evidence, FlowStep, FlowStepKind, FlowTransition, SourceRef } from '@codeatlas/shared';
+import type { Evidence, FlowGap, FlowGapKind, FlowStep, FlowStepKind, FlowTransition, SourceRef } from '@codeatlas/shared';
 
 export interface StepInit {
   title: string;
@@ -51,7 +51,7 @@ export interface Tail {
 
 export class StepGraph {
   readonly steps: FlowStep[] = [];
-  readonly gaps: string[] = [];
+  gaps: FlowGap[] = [];
   private readonly byId = new Map<string, FlowStep>();
   private seq = 0;
   /** dangling ends of the primary path */
@@ -59,6 +59,8 @@ export class StepGraph {
   /** last steps of error paths (catch blocks) that end without a response of their own */
   errorEnds: string[] = [];
   startStepId: string | null = null;
+  /** the step of the project's error handler, shared by everything that ends there */
+  errorHandlerStepId: string | null = null;
 
   get(id: string): FlowStep | undefined {
     return this.byId.get(id);
@@ -155,8 +157,8 @@ export class StepGraph {
     return map;
   }
 
-  gap(text: string): void {
-    if (!this.gaps.includes(text)) this.gaps.push(text);
+  gap(kind: FlowGapKind, text: string, ref?: SourceRef): void {
+    if (!this.gaps.some((g) => g.text === text)) this.gaps.push({ kind, text, ...(ref ? { ref } : {}) });
   }
 
   /**

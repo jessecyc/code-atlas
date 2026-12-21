@@ -1,12 +1,9 @@
 /**
- * Deterministic architecture synthesis: components, system units, externals,
- * edges, entry points, flows, technologies, coverage ledger, overview, lenses,
- * validation of every reference against the snapshot.
+ * Deterministic architecture synthesis: the parts of the project, what they store and contact, the relationships
+ * between them, entry points, flows, technologies, lenses, and validation of every reference against the snapshot.
  *
- * The build is a fixed sequence of focused steps (see ./build/*). It never invents
- * components: every node, edge and claim is derived from parsed facts, manifests,
- * configuration or documentation in the snapshot, and is labelled source-confirmed,
- * inferred (with rationale) or unknown. Gaps are reported in the coverage ledger.
+ * The build is a fixed sequence of focused steps (see ./build/*). Every node and edge comes from parsed facts,
+ * package files, settings or documentation, and carries the lines that show it. What cannot be shown is left out.
  *
  * Note: buildAnalysis completes ParsedRoute.path with detected mount prefixes and fills
  * ParsedCall.resolvedSymbolId / SymbolInfo.calls for calls it can resolve through imports,
@@ -15,17 +12,18 @@
 import { ANALYSIS_VERSION } from '@codeatlas/shared';
 import type { AnalysisBundle, AnalysisIssue, InventoryFile, ManifestInfo, ParsedFile } from '@codeatlas/shared';
 import { buildComponents } from './build/components.js';
+import { buildHostedEdges, buildHttpEdges, buildStartEdges } from './build/connections.js';
 import { BuildContext } from './build/context.js';
-import { detectContradictions } from './build/contradictions.js';
 import { buildCoverage } from './build/coverage.js';
 import { buildDataModel } from './build/datamodel.js';
 import { buildDeploymentEdges, buildDeploymentFacts, scanDeployment } from './build/deployment.js';
-import { applyCrossCutting, buildCodeEdges, buildHttpEdges, finalizeEdges } from './build/edges.js';
+import { applyCrossCutting, buildCodeEdges, finalizeEdges } from './build/edges.js';
 import { buildEntryPoints } from './build/entrypoints.js';
-import { buildActors, buildResources } from './build/externals.js';
+import { buildResources } from './build/externals.js';
 import { buildFileAndSymbolNodes } from './build/filenodes.js';
 import { buildAndLinkFlows } from './build/flowlink.js';
-import { addCoverageRecommendation, buildLenses, buildOverview } from './build/overview.js';
+import { buildLenses, buildOverview } from './build/overview.js';
+import { buildPerson } from './build/person.js';
 import { attachDocumentation } from './build/readme.js';
 import { resolveCalls } from './build/resolve.js';
 import { applyMountPrefixes } from './build/routes.js';
@@ -53,28 +51,34 @@ export interface BuildInput {
 const LEVEL_ORDER = { A0: 0, A1: 1, A2: 2, A3: 3, A4: 4 } as const;
 
 export function buildAnalysis(input: BuildInput): AnalysisBundle {
+  return buildAnalysisWithContext(input).bundle;
+}
+
+/** The bundle plus the build context, which the plain-facts builders (./insight/index.ts) read afterwards. */
+export function buildAnalysisWithContext(input: BuildInput): { bundle: AnalysisBundle; ctx: BuildContext } {
   const ctx = new BuildContext(input);
 
   // 1. normalize parsed facts shared with the flow builder
-  const mounted = applyMountPrefixes(ctx);
-  if (mounted > 0) ctx.uncertain(`${mounted} route path(s) were completed with router mount prefixes found in code (e.g. app.use('/api', router)).`);
+  applyMountPrefixes(ctx);
   resolveCalls(ctx);
   ctx.checkAbort();
 
-  // 2. hierarchy: system, units, components, files, symbols
+  // 2. hierarchy: system, units, components, files, symbols, and what the author wrote about them
   detectUnits(ctx);
-  attachDocumentation(ctx);
   buildComponents(ctx);
   buildFileAndSymbolNodes(ctx);
+  attachDocumentation(ctx);
   ctx.checkAbort();
 
-  // 3. resources, actors, relationships
+  // 3. stores, services, relationships, the person
   const scan = scanDeployment(ctx);
   buildResources(ctx, scan);
   buildCodeEdges(ctx);
   buildHttpEdges(ctx);
+  buildStartEdges(ctx);
+  buildHostedEdges(ctx);
   buildDeploymentEdges(ctx, scan);
-  buildActors(ctx, scan);
+  buildPerson(ctx);
   applyCrossCutting(ctx);
   ctx.checkAbort();
 
@@ -95,17 +99,15 @@ export function buildAnalysis(input: BuildInput): AnalysisBundle {
   for (const f of ctx.files.values()) {
     if (f.inv.status === 'excluded') continue;
     if (!f.inv.mappedNodeId && !f.inv.auxiliary && !f.inv.unresolvedReason) {
-      f.inv.unresolvedReason = 'Not assigned to any component (no system unit contains it).';
+      f.inv.unresolvedReason = 'It belongs to no part of the project.';
     }
   }
 
   // 7. facts, coverage, overview, lenses
   const deployment = buildDeploymentFacts(ctx, scan);
   const dataModel = buildDataModel(ctx);
-  const contradictions = detectContradictions(ctx, technologies, scan);
-  const overview = buildOverview(ctx, technologies, flows, mappedEps, scan);
-  flagContradictedPurpose(overview, contradictions);
-  const coverage = buildCoverage(ctx, mappedEps, flows, contradictions);
+  const overview = buildOverview(ctx, technologies);
+  const coverage = buildCoverage(ctx, mappedEps, flows);
   const lenses = buildLenses(ctx, flows, mappedEps, technologies, scan, dataModel);
 
   const nodes = [...ctx.nodes.values()].sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level] || a.id.localeCompare(b.id));
@@ -129,22 +131,7 @@ export function buildAnalysis(input: BuildInput): AnalysisBundle {
     deployment,
     dataModel,
   };
-  addCoverageRecommendation(bundle);
-  return bundle;
-}
-
-/** A documented purpose that names technologies the source contradicts gets a visible caveat (never repeated silently). */
-function flagContradictedPurpose(overview: AnalysisBundle['overview'], contradictions: AnalysisBundle['coverage']['contradictions']): void {
-  const ref = overview.purposeEvidence.refs[0];
-  // only documented purposes (README paragraph) are checked; inferred one-liners carry no claims
-  if (!/^Documented purpose/.test(overview.purposeEvidence.rationale ?? '') || !ref?.startLine) return;
-  const inPurpose = contradictions.filter(
-    (c) => c.claimRef.path === ref.path && (c.claimRef.startLine ?? 0) >= ref.startLine! && (c.claimRef.startLine ?? 0) <= (ref.endLine ?? ref.startLine!),
-  );
-  if (inPurpose.length === 0) return;
-  const names = inPurpose.map((c) => /mentions ([^:(]+?)(?: \(\d+ mentions\))?:/.exec(c.claim)?.[1] ?? c.id.replace(/^contradiction:/, ''));
-  overview.purpose = `${overview.purpose} (Documentation claim: ${names.join(', ')} could not be found in the analyzed source - see Coverage.)`;
-  overview.purposeEvidence.rationale = `${overview.purposeEvidence.rationale ?? ''} Parts of this paragraph are contradicted by the source (${names.join(', ')}).`.trim();
+  return { bundle, ctx };
 }
 
 /** Validate all SourceRefs and graph endpoints; marks refs valid/unavailable and drops dangling edges. Returns problems found. */

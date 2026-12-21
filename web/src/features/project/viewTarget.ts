@@ -1,123 +1,104 @@
 /**
- * Derive the NavTarget that best describes the current in-app location (used for bookmarks,
- * feedback and notes). The URL itself always restores the exact view; the NavTarget lets the
- * server detect when the bookmarked entity no longer exists in a newer revision (stale flag).
+ * What the reader is looking at, from the address: the target stored with a saved place or a note, and its name.
+ * The address itself always restores the exact view; the target lets the server notice when the thing it points to is
+ * gone from a newer version. Addresses of earlier app versions are translated first (lib/oldAddresses.ts).
  */
 import type { Depth, NavTarget } from '@codeatlas/shared';
+import { LEVEL_DEPTH, type FactsSection } from '@codeatlas/shared';
+import { levelFromSearch } from '../../lib/nav';
+import { newAddress, OLD_PAGES, type OldPage } from '../../lib/oldAddresses';
+import { factsSectionLabel, PROJECT_MENU_PAGES, PROJECT_TABS } from '../../lib/words';
 import { conceptName, flowName, nodeLabel, stepTitle, targetText, type NameIndex } from './names';
 
-export function deriveViewTarget(pathname: string, search: string, hash = ''): NavTarget {
-  const sp = new URLSearchParams(search);
-  // a concept overlay on top of any page is the most specific thing the user is looking at
-  const overlay = sp.get('concept');
-  if (overlay) {
-    const raw = sp.get('cdepth');
-    const d = raw === null || raw === '' ? NaN : Number(raw);
-    return { type: 'concept', conceptId: overlay, depth: Number.isInteger(d) && d >= 0 && d <= 5 ? (d as Depth) : undefined };
-  }
-  const m = /^\/p\/[^/]+(?:\/([^/]+)(?:\/([^/]+))?)?\/?$/.exec(pathname);
-  const section = m?.[1] ?? '';
-  const sub = m?.[2] ? decodeURIComponent(m[2]) : '';
-  switch (section) {
-    case 'explore': {
-      const node = sp.get('node');
-      const edge = sp.get('edge');
-      if (edge) return { type: 'edge', edgeId: edge };
-      if (node) return { type: 'node', nodeId: node, lens: (sp.get('lens') as never) ?? undefined };
-      return { type: 'home' };
-    }
-    case 'flows': {
-      const flowId = sub || sp.get('flow');
-      if (flowId) return { type: 'flow', flowId, stepId: sp.get('step') ?? undefined };
-      return { type: 'home' };
-    }
-    case 'code': {
-      const path = sp.get('path');
-      if (path) {
-        const line = Number(sp.get('line'));
-        const end = Number(sp.get('end'));
-        return {
-          type: 'code',
-          path,
-          startLine: Number.isFinite(line) && line > 0 ? line : undefined,
-          endLine: Number.isFinite(end) && end > 0 ? end : undefined,
-        };
-      }
-      return { type: 'home' };
-    }
-    case 'knowledge': {
-      const c = sp.get('c');
-      if (c) return { type: 'concept', conceptId: c };
-      return { type: 'home' };
-    }
-    case 'learn': {
-      const path = sp.get('path');
-      const lesson = sp.get('lesson');
-      if (path && lesson) return { type: 'lesson', pathId: path, lessonId: lesson };
-      return { type: 'home' };
-    }
-    case 'coverage':
-      return { type: 'coverage', section: hash.replace(/^#/, '') || undefined };
-    default:
-      return { type: 'home' };
-  }
+interface View {
+  /** 'explore', 'flows', ...; '' for the overview */
+  page: string;
+  /** the part after the page, e.g. the id in /flows/:id */
+  sub: string;
+  sp: URLSearchParams;
 }
 
-const SECTION_LABELS: Record<string, string> = {
-  '': 'Project home',
-  explore: 'Architecture',
-  flows: 'Flows',
-  code: 'Code',
-  knowledge: 'Knowledge',
-  learn: 'Learn',
-  coverage: 'Coverage',
-  changes: 'Changes',
-  workspace: 'Workspace',
-};
+function parseView(pathname: string, search: string, hash: string): View {
+  const m = /^(\/p\/[^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?\/?$/.exec(pathname);
+  const page = m?.[2] ?? '';
+  if (m && (OLD_PAGES as readonly string[]).includes(page)) {
+    const now = new URL(newAddress(m[1], page as OldPage, search, hash), 'http://local');
+    return parseView(now.pathname, now.search, '');
+  }
+  return { page, sub: m?.[3] ? decodeURIComponent(m[3]) : '', sp: new URLSearchParams(search) };
+}
+
+function lineParam(sp: URLSearchParams, key: string): number | undefined {
+  const n = Number(sp.get(key));
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+function targetOf({ page, sub, sp }: View): NavTarget {
+  // an idea opened on top of a page is what the reader is looking at
+  const idea = sp.get('concept');
+  if (idea) {
+    const level = levelFromSearch(sp.toString());
+    return { type: 'concept', conceptId: idea, depth: level ? (LEVEL_DEPTH[level] as Depth) : undefined };
+  }
+  const node = sp.get('node');
+  const edge = sp.get('edge');
+  const path = sp.get('path');
+  if (page === 'explore' && edge) return { type: 'edge', edgeId: edge };
+  if (page === 'explore' && node) return { type: 'node', nodeId: node, lens: (sp.get('lens') as never) ?? undefined };
+  if (page === 'flows' && sub) return { type: 'flow', flowId: sub, stepId: sp.get('step') ?? undefined };
+  if (page === 'code' && path) return { type: 'code', path, startLine: lineParam(sp, 'line'), endLine: lineParam(sp, 'end') };
+  if (page === 'facts') return { type: 'coverage', section: sp.get('section') ?? undefined };
+  return { type: 'home' };
+}
+
+export function deriveViewTarget(pathname: string, search: string, hash = ''): NavTarget {
+  return targetOf(parseView(pathname, search, hash));
+}
+
+function pageLabel(page: string): string {
+  return [...PROJECT_TABS, ...PROJECT_MENU_PAGES].find((p) => p.path === page)?.label ?? 'Overview';
+}
 
 /**
- * A friendly default label for a bookmark of the current view. Names come from `names` (analysis data the
- * app already loaded); ids are never shown: without a name, the label says what kind of thing it is.
+ * Suggested name for saving the current view. Names come from `names` (data the app already loaded); ids are never
+ * shown: without a name, the label says what kind of thing it is.
  */
 export function defaultViewLabel(pathname: string, search: string, hash = '', names?: NameIndex | null): string {
-  const m = /^\/p\/[^/]+(?:\/([^/]+))?/.exec(pathname);
-  const section = SECTION_LABELS[m?.[1] ?? ''] ?? 'View';
-  const t = deriveViewTarget(pathname, search, hash);
+  const view = parseView(pathname, search, hash);
+  const page = pageLabel(view.page);
+  const t = targetOf(view);
   switch (t.type) {
     case 'node': {
       const l = nodeLabel(t.nodeId, names);
-      return `${section} — ${l.name}${l.detail ? ` ${l.detail}` : ''}`;
+      return `${page}: ${l.name}${l.detail ? ` ${l.detail}` : ''}`;
     }
     case 'edge':
-      return `${section} — relationship`;
+      return `${page}: a connection`;
     case 'flow': {
-      const name = flowName(t.flowId, names);
       const step = t.stepId ? stepTitle(t.flowId, t.stepId, names) : null;
-      return `Flow — ${name ?? 'walkthrough'}${step ? ` (step: ${step})` : ''}`;
+      return `${page}: ${flowName(t.flowId, names) ?? 'a path step by step'}${step ? ` (step: ${step})` : ''}`;
     }
     case 'code':
-      return `Code — ${t.path}${t.startLine ? `:${t.startLine}` : ''}`;
+      return `${page}: ${t.path}${t.startLine ? `:${t.startLine}` : ''}`;
     case 'concept':
-      return `Concept — ${conceptName(t.conceptId)}`;
-    case 'lesson': {
-      const title = names?.lessons.get(t.lessonId);
-      return title ? `Lesson — ${title}` : 'Lesson';
-    }
+      return `Idea: ${conceptName(t.conceptId)}`;
     case 'coverage':
-      return `Coverage${t.section ? ` — ${t.section}` : ''}`;
-    case 'home':
-      return section;
+      return t.section ? `${page}: ${factsSectionLabel(t.section as FactsSection)}` : page;
+    case 'home': {
+      const folder = view.page === 'explore' ? view.sp.get('folder') : null;
+      return folder ? `${page}: ${folder}` : page;
+    }
   }
 }
 
-/** Human description of what a bookmark/report points to; page-level views fall back to the page name. */
+/** What a saved place or a note points to; places without a target of their own are named after their page. */
 export function describeViewTarget(target: NavTarget, url?: string, names?: NameIndex | null): string {
-  if (target.type === 'home' && url) {
+  if ((target.type === 'home' || target.type === 'coverage') && url) {
     try {
       const u = new URL(url, 'http://local');
       return defaultViewLabel(u.pathname, u.search, u.hash, names);
     } catch {
-      return 'Project home';
+      return pageLabel('');
     }
   }
   return targetText(target, names);

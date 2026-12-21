@@ -201,7 +201,12 @@ function matchParen(text: string, open: number): number {
   return -1;
 }
 
-const CONSTRAINT_START = /^(CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|INDEX|KEY|FULLTEXT|SPATIAL|EXCLUDE)\b/i;
+/**
+ * Table constraints, as opposed to columns that happen to be called key, index or check: a constraint goes on with
+ * its own keyword or with an opening bracket (after an optional name), a column goes on with its type.
+ */
+const CONSTRAINT_START =
+  /^(?:CONSTRAINT\s+\S+\s+(?:PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE|NOT)\b|(?:PRIMARY|FOREIGN)\s+KEY\b|UNIQUE\s*(?:\(|(?:KEY|INDEX)\b|[\w`"[\]]+\s*\()|CHECK\s*\(|(?:INDEX|KEY)\s*(?:\(|[`"[]?[\w$]+[`"\]]?\s*(?:USING\s+\w+\s*)?\(\s*[`"[]?[A-Za-z_])|(?:FULLTEXT|SPATIAL)\s+(?:KEY|INDEX)?\s*[\w`"]*\s*\(|EXCLUDE\s+(?:USING\b|\())/i;
 
 /**
  * Parse CREATE TABLE statements found anywhere in `text`. `baseLine` is the

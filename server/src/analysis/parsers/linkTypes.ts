@@ -4,7 +4,9 @@
  * router variables / mounts, and references that can only be resolved once every
  * file has been parsed (route handlers, consumer callbacks, imported constants).
  */
-import type { ParsedCall, ParsedDataAccess, ParsedFile, ParsedRoute, SymbolInfo } from '@codeatlas/shared';
+import type { ParsedCall, ParsedCliCommand, ParsedDataAccess, ParsedFile, ParsedHttpCall, ParsedRoute, ParsedUiHandler, SymbolInfo } from '@codeatlas/shared';
+import type { ComponentInfo, ComponentUse, ControlLabel } from './controlTypes.js';
+import type { Val } from './values.js';
 
 export interface ImportBinding {
   /** local name; may be dotted for Python `import a.b.c` */
@@ -39,6 +41,8 @@ export interface RouteMeta {
   synthetic?: SymbolInfo;
   /** handler expression to resolve in the post-pass when not inline */
   handlerExpr?: string;
+  /** the file the route sends (`res.sendFile(path)`) */
+  sends?: Val;
 }
 
 export type MountTarget =
@@ -64,10 +68,72 @@ export interface CallMeta {
   paramRoot: boolean;
   /** call was recognised as an effect (data access, HTTP, messaging, AI, route/job/CLI registration) */
   external?: boolean;
-  /** rendered first arguments (URL-shaped text, null when not literal-ish) for HTTP-wrapper propagation */
-  argTexts?: (string | null)[];
-  /** literal `method` property found in an object-literal argument */
-  methodLiteral?: string | null;
+  /** arguments of a call that may go to a project function, so its parameters can be followed (see values.ts) */
+  args?: Val[];
+  /** Python keyword arguments */
+  named?: Record<string, Val>;
+  /** names given as arguments, which may be functions (`sse(work)`, `run({ onDone: finish })`) */
+  references?: { index: number | null; name: string | null; expr: string }[];
+}
+
+/** What `save.mutate()` runs: an inline function, a function by name, or whatever a custom hook returns. */
+export type MutationTarget = { symbol: SymbolInfo } | { expr: string } | { hook: string };
+
+/** A request; its address and method are settled in the post-pass. */
+export interface RequestSite {
+  fact: ParsedHttpCall;
+  address: Val;
+  /** address every request of the client starts with (`axios.create({ baseURL })`) */
+  base: string;
+  /** null when the method in `fact` is final */
+  method: Val | null;
+  /** options object that may name the method (`fetch(url, options)`); GET when it does not */
+  options: Val | null;
+  /** `http.get(url)` on an object made elsewhere: a request only when that object comes from an HTTP package */
+  client?: string;
+  scope: SymbolInfo | null;
+}
+
+export interface AnswerSite {
+  line: number;
+  status: Val;
+  body: Val;
+  scope: SymbolInfo | null;
+}
+
+export interface StartSite {
+  line: number;
+  via: string;
+  program: Val;
+  args: Val;
+  /** one command line (`exec("npm install")`) instead of program and arguments */
+  shell: boolean;
+  scope: SymbolInfo | null;
+}
+
+/** A call that looks like a request to an AI model; kept only when its receiver comes from a provider's package. */
+export interface AiSite {
+  line: number;
+  operation: string;
+  /** expression the operation is called on, e.g. "this.client", "getClient(...)" */
+  receiver: string;
+  /** callee of the call, to mark it as recognised */
+  callee: string;
+  model: Val;
+  scope: SymbolInfo | null;
+}
+
+/** A control found while parsing: its text, and whether a helper or component really draws it, is settled in the post-pass. */
+export interface ControlSite {
+  ui: ParsedUiHandler;
+  kind: 'native' | 'helper' | 'component';
+  /** element tag, helper function ("h") or component ("Button") as written */
+  target: string;
+  /** helper: position of the tag name in the arguments; component: name of the property that takes the handler */
+  tagIndex: number;
+  prop: string;
+  label: ControlLabel;
+  scope: SymbolInfo | null;
 }
 
 /** A field on some fact object that holds a symbol id to fill in once the expression is resolved. */
@@ -85,17 +151,6 @@ export interface PendingConst {
   ident: string;
   /** template with `\u0000` marking where the constant value goes (default: whole value) */
   template?: string;
-}
-
-export interface HttpWrapper {
-  symbol: SymbolInfo;
-  /** url template with `\u0000` where the wrapper's URL parameter goes */
-  urlTemplate: string;
-  urlParamIndex: number;
-  /** literal method used by the wrapper, or 'from-options' when it forwards an options argument */
-  method: string | null;
-  methodFromArgs: boolean;
-  via: string;
 }
 
 export interface FileLink {
@@ -131,7 +186,35 @@ export interface FileLink {
   sqlDriver: string | null;
   /** data-access facts whose `via` must be inferred from where the receiver comes from */
   pendingVia: { fact: { via: string }; receiverRoot: string }[];
-  httpWrappers: HttpWrapper[];
+  /** `x.transaction(fn)` in a file without a database driver: kept when an imported project file has one */
+  pendingTransactions: ParsedDataAccess[];
+  /** values of module-level constants and of class fields ("Class.field"), and what each function returns */
+  values: Map<string, Val>;
+  results: Map<SymbolInfo, Val>;
+  /** per function (null: module): callable name ("save.mutate", "rename") -> the request function of a mutation hook */
+  mutations: Map<SymbolInfo | null, Map<string, MutationTarget>>;
+  /** functions that return a mutation (`return useMutation({ mutationFn })`) */
+  mutationHooks: Map<SymbolInfo, MutationTarget>;
+  /** functions that return an object of things made inside them (`return { open, save }`): property -> expression there */
+  returnedMembers: Map<SymbolInfo, Map<string, string>>;
+  /** per function (null: module): name taken out of a call result (`const { save } = useActions()`) */
+  takenOut: Map<SymbolInfo | null, Map<string, { callee: string; key: string }>>;
+  /** names a function returns ("client", "new Anthropic"), to follow where an object was created */
+  returned: Map<SymbolInfo, string[]>;
+  requests: RequestSite[];
+  answers: AnswerSite[];
+  starts: StartSite[];
+  aiSites: AiSite[];
+  /** Typer / click: the app or group object each command was added to, and the names groups are mounted under */
+  commandApps: { command: ParsedCliCommand; app: string }[];
+  commandGroups: { expr: string; name: string }[];
+  controls: ControlSite[];
+  /** functions that create the element named by one of their parameters: position of that parameter */
+  elementHelpers: Map<SymbolInfo, number>;
+  components: Map<string, ComponentInfo>;
+  componentUses: ComponentUse[];
+  /** HTML pages: elements with an id, so scripts of the page can name what they listen to */
+  elementsById: Map<string, { tag: string; label: ControlLabel }>;
   /** redis list push/pop candidates (become messaging when the same key is popped somewhere) */
   redisLists: { op: 'push' | 'pop'; key: string | null; line: number; scope: SymbolInfo | null; via: string }[];
   /** names of symbols/variables that are the program entry when this module runs as main */
@@ -169,7 +252,25 @@ export function newFileLink(path: string, lang: FileLink['lang']): FileLink {
     calls: [],
     sqlDriver: null,
     pendingVia: [],
-    httpWrappers: [],
+    pendingTransactions: [],
+    values: new Map(),
+    results: new Map(),
+    mutations: new Map(),
+    mutationHooks: new Map(),
+    returnedMembers: new Map(),
+    takenOut: new Map(),
+    returned: new Map(),
+    requests: [],
+    answers: [],
+    starts: [],
+    aiSites: [],
+    commandApps: [],
+    commandGroups: [],
+    controls: [],
+    elementHelpers: new Map(),
+    components: new Map(),
+    componentUses: [],
+    elementsById: new Map(),
     redisLists: [],
     mainCalls: [],
     mongooseModels: new Set(),

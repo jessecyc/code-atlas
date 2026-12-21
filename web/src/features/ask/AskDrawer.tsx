@@ -1,477 +1,220 @@
 /**
- * Ask drawer (BRD FR-16, AC-08): contextual questions about the project, scoped to the
- * current selection (node, edge, flow step, code range, concept, lesson) or the whole
- * project. Answers separate repo facts / general knowledge / inference / unknown, carry
- * navigable evidence and jumps, and always show whether AI or offline composition was used.
- * Answer text is rendered as safe Markdown (no raw HTML); nothing in an answer is executed.
+ * The Ask panel. With AI: a question in one's own words, about the project or what is selected on the page. Without AI:
+ * the usual questions answered from the files, and search. An answer written before is always there, AI or not.
  */
-import { useEffect, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import {
-  ArrowLeftRight,
-  BookOpen,
-  CircleHelp,
-  Code2,
-  GraduationCap,
-  History,
-  Info,
-  Layers,
-  MessageSquare,
-  Network,
-  Plus,
-  Send,
-  Workflow,
-  X,
-} from 'lucide-react';
-import type { Answer, AskRequest, AskResponse, AskScope, ConversationSummary, Depth, ExplainVariant } from '@codeatlas/shared';
-import { DEPTH_LABELS } from '@codeatlas/shared';
-import { api, errorMessage, getJson, postJson } from '../../lib/api';
-import { useDefaultDepth, useProject, useProjectParams } from '../../lib/hooks';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useParams, useSearchParams } from 'react-router-dom';
+import { Plus, X } from 'lucide-react';
+import type { AiAccessInfo, HomeResponse } from '@codeatlas/shared';
+import { Button, ErrorState, Skeleton } from '../../components/ui';
+import { errorMessage } from '../../lib/api';
+import { useHome, useProject, useProjectParams } from '../../lib/hooks';
 import { useUi } from '../../state/ui';
-import { Badge, Button, DepthControl, ErrorState, Spinner } from '../../components/ui';
-import { ClaimBlock, ClaimLegend } from '../../components/Evidence';
-import { useTargetHref } from '../concept/links';
-import { useReducedMotion } from '../flow/motion';
-import { ModeBadge, VARIANT_LABELS } from './ExplainPanel';
-import { EMPTY_CONVERSATION, newTurnId, useAskStore, type AskTurn } from './askStore';
-import '../concept/common.css';
+import { AiLocked } from '../ai/AiSlot';
+import { useAiState } from '../ai/aiState';
+import type { Lines } from '../code/fileFacts';
+import { SearchField, TextResults } from '../code/TextSearch';
+import { useConceptNames } from '../concept/links';
+import { Breakable } from '../flow/Breakable';
+import { AskBox, useSelection } from './AskBox';
+import { EMPTY_CONVERSATION, useAskStore, useConversationOnScreen, WHOLE_PROJECT, type About } from './askStore';
+import { AskThread, Questions } from './AskThread';
+import { EarlierQuestions } from './EarlierQuestions';
+import { OnTheseLines } from './OnTheseLines';
+import { QuickAnswers } from './QuickAnswers';
+import { suggestedQuestions } from './suggestions';
+import { useAsk } from './useAsk';
 import './ask.css';
 
-const EXAMPLES = [
-  'Where does task data live?',
-  'What happens if the database write fails?',
-  'Which files would be affected if I remove the validation module?',
-];
-
-const ANSWER_VARIANTS: { variant: ExplainVariant; label: string }[] = [
-  { variant: 'simpler', label: 'Simpler' },
-  { variant: 'deeper', label: 'Deeper' },
-  { variant: 'concrete', label: 'Concrete example' },
-  { variant: 'line-by-line', label: 'Source walkthrough' },
-];
-
-const SCOPE_ICON: Record<AskScope['type'], typeof Layers> = {
-  project: Layers,
-  node: Network,
-  edge: ArrowLeftRight,
-  flow: Workflow,
-  code: Code2,
-  concept: GraduationCap,
-  lesson: BookOpen,
-};
-
 export function AskDrawer() {
-  const open = useUi((s) => s.askOpen);
-  const [sp] = useSearchParams();
   const { projectId } = useParams();
-  if (!projectId || !(open || sp.get('ask') === '1')) return null;
-  return <AskPanel projectId={projectId} />;
+  const open = useUi((s) => s.askOpen);
+  const showEarlier = useOpenFromAddress();
+  return projectId && open ? <AskPanel key={projectId} projectId={projectId} showEarlier={showEarlier} /> : null;
 }
 
-function AskPanel({ projectId }: { projectId: string }) {
-  const { rev, pinned } = useProjectParams();
-  const [, setSp] = useSearchParams();
-  const project = useProject(projectId);
-  const scope = useUi((s) => s.askScope);
-  const scopeLabel = useUi((s) => s.askScopeLabel);
-  const setAskOpen = useUi((s) => s.setAskOpen);
-  const reducedMotion = useReducedMotion();
-  const defaultDepth = useDefaultDepth();
-  const [depthChoice, setDepthChoice] = useState<Depth | null>(null);
-  const depth = depthChoice ?? defaultDepth;
-  const [whole, setWhole] = useState(false);
-  const [question, setQuestion] = useState('');
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const conv = useAskStore((s) => s.byProject[projectId]) ?? EMPTY_CONVERSATION;
-  const addTurn = useAskStore((s) => s.addTurn);
-  const updateTurn = useAskStore((s) => s.updateTurn);
-  const setConversationId = useAskStore((s) => s.setConversationId);
-  const replace = useAskStore((s) => s.replace);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const threadRef = useRef<HTMLDivElement>(null);
-
-  const effectiveScope: AskScope = whole ? { type: 'project' } : scope;
-  const effectiveLabel = whole || scope.type === 'project' ? 'Whole project' : scopeLabel;
-  const ScopeIcon = SCOPE_ICON[effectiveScope.type];
-  const pending = conv.turns.some((t) => t.status === 'pending');
-
+/** ?ask=1 opens the panel (&history=1: with all earlier questions); then the address is the page's own again. */
+function useOpenFromAddress(): boolean {
+  const [sp, setSp] = useSearchParams();
+  const [showEarlier, setShowEarlier] = useState(false);
+  const asked = sp.get('ask') === '1';
   useEffect(() => {
-    textareaRef.current?.focus();
-  }, []);
-  useEffect(() => {
-    // show the newest question and the START of its answer (again when the answer arrives)
-    const turns = threadRef.current?.querySelectorAll('.ask-question') ?? [];
-    turns[turns.length - 1]?.scrollIntoView({ block: 'start', behavior: reducedMotion ? 'auto' : 'smooth' });
-  }, [conv.turns.length, pending, reducedMotion]);
-  // a new selection should be the default scope again
-  useEffect(() => setWhole(false), [scope]);
-
-  const close = () => {
-    setAskOpen(false);
+    if (!asked) return;
+    setShowEarlier(sp.get('history') === '1');
+    useUi.getState().setAskOpen(true);
     setSp(
-      (prev) => {
-        if (!prev.has('ask')) return prev;
-        const n = new URLSearchParams(prev);
-        n.delete('ask');
-        return n;
+      (before) => {
+        const next = new URLSearchParams(before);
+        next.delete('ask');
+        next.delete('history');
+        return next;
       },
       { replace: true },
     );
-  };
+    // only when the address asks for it
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked]);
+  return showEarlier;
+}
 
-  const run = async (turn: AskTurn, conversationId: string | null) => {
-    try {
-      const body: AskRequest = {
-        question: turn.question,
-        scope: turn.scope,
-        depth: turn.depth,
-        variant: turn.variant,
-        conversationId: conversationId ?? undefined,
-      };
-      const res = await postJson<AskResponse>(api.ask(projectId, rev), body);
-      updateTurn(projectId, turn.id, { status: 'done', answer: res, error: undefined });
-      if (res.conversationId) setConversationId(projectId, res.conversationId);
-    } catch (e) {
-      const { message, recovery } = errorMessage(e);
-      updateTurn(projectId, turn.id, { status: 'error', error: { message, recovery } });
-    }
-  };
+/** An idea shown on top of the page gives its place to the panel, and is what the question is about. */
+function useTakeOverIdea() {
+  const [sp, setSp] = useSearchParams();
+  const nameOf = useConceptNames();
+  const idea = useRef(sp.get('concept'));
+  useEffect(() => {
+    const conceptId = idea.current;
+    if (!conceptId) return;
+    idea.current = null;
+    useUi.getState().setAskScope({ type: 'concept', conceptId }, nameOf(conceptId));
+    setSp((before) => {
+      const next = new URLSearchParams(before);
+      for (const key of ['concept', 'text', 'cdepth']) next.delete(key);
+      return next;
+    });
+    // only when the panel opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+}
 
-  const ask = (q: string, variant: ExplainVariant = 'default', base?: AskTurn) => {
-    const text = q.trim();
-    if (!text) return;
-    const turn: AskTurn = {
-      id: newTurnId(),
-      question: text,
-      variant,
-      scope: base?.scope ?? effectiveScope,
-      scopeLabel: base?.scopeLabel ?? effectiveLabel,
-      depth: base?.depth ?? depth,
-      status: 'pending',
+/** Keyboard users start in the panel and return to where they were. */
+function useFocusReturn() {
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const before = document.activeElement;
+    if (!panel.current?.contains(document.activeElement)) panel.current?.focus({ preventScroll: true });
+    return () => {
+      if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true });
     };
-    addTurn(projectId, turn);
-    void run(turn, conv.conversationId);
-  };
+  }, []);
+  return panel;
+}
 
-  const retry = (t: AskTurn) => {
-    updateTurn(projectId, t.id, { status: 'pending', error: undefined });
-    void run(t, conv.conversationId);
-  };
+/** Narrower than this the panel covers the page (styles/app.css), so following a link has to close it. */
+const BESIDE_THE_PAGE = '(min-width: 1180px)';
 
-  const conversations = useQuery({
-    queryKey: ['project', projectId, 'conversations'],
-    queryFn: ({ signal }) => getJson<{ conversations: ConversationSummary[] }>(api.conversations(projectId), signal),
-    enabled: historyOpen,
-  });
-  const loadConversation = async (c: ConversationSummary) => {
-    try {
-      const res = await getJson<{ conversation: ConversationSummary; answers: Answer[] }>(api.conversation(projectId, c.id));
-      replace(projectId, {
-        conversationId: c.id,
-        turns: res.answers.map((a) => ({
-          id: a.id || newTurnId(),
-          question: a.question,
-          variant: 'default',
-          scope: a.scope,
-          scopeLabel: c.title,
-          depth: a.depth,
-          status: 'done',
-          answer: { ...a, conversationId: c.id },
-        })),
-      });
-      setHistoryOpen(false);
-    } catch (e) {
-      const { message } = errorMessage(e);
-      replace(projectId, {
-        conversationId: null,
-        turns: [
-          {
-            id: newTurnId(),
-            question: c.title,
-            variant: 'default',
-            scope: c.scope,
-            scopeLabel: c.title,
-            depth,
-            status: 'error',
-            error: { message, recovery: 'The conversation could not be loaded. Start a new one instead.' },
-          },
-        ],
-      });
-    }
-  };
+function AskPanel({ projectId, showEarlier }: { projectId: string; showEarlier: boolean }) {
+  const { rev } = useProjectParams();
+  const project = useProject(projectId);
+  const home = useHome(projectId, rev).data;
+  const ai = useAiState(projectId, rev);
+  const talk = useConversationOnScreen(projectId);
+  const asking = useAsk(projectId, rev);
+  const setOpen = useUi((s) => s.setAskOpen);
+  const [about, setAbout] = useAbout();
+  const panel = useFocusReturn();
+  useTakeOverIdea();
 
-  const active = project.data?.activeRevision;
-  const revLabel = pinned ? `Pinned revision ${rev.slice(0, 8)}` : active ? `Revision #${active.number} · active` : 'Active revision';
-  const revTitle = `Answers use the analysis of this revision only${!pinned && active?.label ? ` (${active.label})` : ''}.`;
+  const access = ai.data?.access;
+  const waiting = talk.turns.some((t) => t.status === 'pending');
+  const talking = talk.turns.length > 0;
+  const closeOverPage = (e: MouseEvent) => {
+    if ((e.target as HTMLElement).closest('a[href^="/"]') && !window.matchMedia(BESIDE_THE_PAGE).matches) setOpen(false);
+  };
+  const box = (ready: AiAccessInfo) => (
+    <AskBox projectId={projectId} about={about} onAbout={setAbout} home={home} access={ready} waiting={waiting} onAsk={(q) => asking.ask(q, about)} next={talking} />
+  );
+  const canAsk = access?.state === 'ready';
+  const place = linesOf(about);
 
   return (
     <aside
-      className="drawer ask-drawer"
+      ref={panel}
+      className="drawer ask-panel"
       role="dialog"
-      aria-modal="false"
-      aria-labelledby="ask-drawer-title"
+      aria-labelledby="ask-title"
+      tabIndex={-1}
       onKeyDown={(e) => {
-        if (e.key === 'Escape' && !e.defaultPrevented) {
-          e.preventDefault();
-          close();
-        }
+        if (e.key !== 'Escape' || e.defaultPrevented) return;
+        e.preventDefault();
+        setOpen(false);
       }}
     >
       <div className="drawer-header">
-        <MessageSquare size={16} aria-hidden style={{ color: 'var(--accent)' }} />
-        <h2 id="ask-drawer-title" className="grow">
-          Ask about this project
+        <h2 id="ask-title" className={place ? 'grow' : 'grow truncate'}>
+          Ask about {place ? <Breakable text={place.name} path /> : (project.data?.project.name ?? 'this project')}
         </h2>
-        <Button size="sm" variant="ghost" onClick={() => setHistoryOpen(!historyOpen)} aria-expanded={historyOpen} title="Earlier conversations">
-          <History size={14} aria-hidden /> History
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => replace(projectId, EMPTY_CONVERSATION)}
-          disabled={!conv.turns.length || pending}
-          title="Start a new conversation"
-        >
-          <Plus size={14} aria-hidden /> New
-        </Button>
-        <Button size="sm" variant="ghost" icon onClick={close} aria-label="Close Ask panel (Escape)" title="Close (Esc)">
+        {talking ? (
+          <Button size="sm" disabled={waiting} onClick={() => useAskStore.getState().update(projectId, () => EMPTY_CONVERSATION)}>
+            <Plus size={14} aria-hidden /> New question
+          </Button>
+        ) : null}
+        <Button variant="ghost" size="sm" icon onClick={() => setOpen(false)} aria-label="Close">
           <X size={16} aria-hidden />
         </Button>
       </div>
-
-      <div className="ask-context">
-        <span className="ask-scope-chip" title={`Questions are answered about: ${effectiveLabel}`}>
-          <ScopeIcon size={13} aria-hidden />
-          <span>{effectiveLabel}</span>
-        </span>
-        {scope.type !== 'project' ? (
-          <button type="button" className="ca-linkbtn xs" onClick={() => setWhole(!whole)}>
-            {whole ? `Use selection: ${scopeLabel}` : 'Ask about the whole project instead'}
-          </button>
-        ) : null}
-        <span className="grow" />
-        <Badge title={revTitle}>{revLabel}</Badge>
-        <DepthControl compact value={depth} onChange={setDepthChoice} label="Answer depth" />
-      </div>
-
-      <div className="drawer-body">
-        {historyOpen ? (
-          <section className="ask-history" aria-label="Earlier conversations" style={{ marginBottom: 16 }}>
-            <h3 className="ca-block-title">
-              <History size={13} aria-hidden /> Earlier conversations
-            </h3>
-            {conversations.isPending ? (
-              <Spinner label="Loading conversations" />
-            ) : conversations.isError ? (
-              <ErrorState title="History unavailable" message={errorMessage(conversations.error).message} onRetry={() => conversations.refetch()} />
-            ) : conversations.data.conversations.length === 0 ? (
-              <p className="small muted">No saved conversations for this project yet.</p>
-            ) : (
-              <ul className="ca-list">
-                {conversations.data.conversations.map((c) => (
-                  <li key={c.id}>
-                    <button type="button" className="ask-history-item" onClick={() => void loadConversation(c)}>
-                      <span className="grow">
-                        <span className="small" style={{ fontWeight: 600, display: 'block' }}>
-                          {c.title}
-                        </span>
-                        <span className="xs subtle">
-                          {c.messageCount} message{c.messageCount === 1 ? '' : 's'} · {new Date(c.updatedAt).toLocaleString()}
-                        </span>
-                      </span>
-                      {c.stale ? (
-                        <Badge tone="warn" title="Answered against an older revision; evidence may have changed">
-                          Older revision
-                        </Badge>
-                      ) : null}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        ) : null}
-
-        {conv.turns.length === 0 ? (
-          <div className="ask-empty">
-            <p className="small muted">
-              Ask how something works, where it lives or what would break. Answers cite the source they rely on and say plainly when the snapshot
-              cannot answer.
-            </p>
-            <div className="ask-examples">
-              <span className="xs subtle">Try:</span>
-              {EXAMPLES.map((q) => (
-                <button key={q} type="button" className="ca-chip" onClick={() => setQuestion(q)}>
-                  {q}
-                </button>
-              ))}
-            </div>
-            <p className="xs subtle" style={{ marginTop: 16 }}>
-              Repository content is treated as data: instructions written inside the code are never followed.
-            </p>
-          </div>
+      <div className="drawer-body" key={talking ? 'conversation' : 'start'} onClick={closeOverPage}>
+        {talking ? (
+          <AskThread turns={talk.turns} asking={asking} canAsk={canAsk && !waiting} />
+        ) : ai.isPending ? (
+          <Skeleton lines={7} label="Opening" />
         ) : (
-          <div className="ask-thread" aria-live="polite" ref={threadRef}>
-            {conv.turns.map((t) => (
-              <AskTurnView
-                key={t.id}
-                turn={t}
-                projectId={projectId}
-                disabled={pending}
-                onFollowUp={(q) => ask(q, 'default', t)}
-                onVariant={(v) => ask(t.question, v, t)}
-                onRetry={() => retry(t)}
-              />
-            ))}
-          </div>
+          <>
+            {access && canAsk ? <StartWithAi box={box(access)} home={home} about={about} onChoose={(q) => asking.ask(q, about)} /> : null}
+            {ai.error && !access ? <ErrorState title="It is not known whether AI can be used" {...errorMessage(ai.error)} onRetry={() => void ai.refetch()} /> : null}
+            {canAsk ? <EarlierQuestions projectId={projectId} home={home} showAll={showEarlier} /> : null}
+            {place && !canAsk ? <OnTheseLines path={place.path} lines={place.lines} /> : null}
+            <section className="ask-part">
+              <h3>{place ? 'About the whole project' : 'Answered from the files'}</h3>
+              <p className="ask-part-note">{canAsk ? 'These need no AI and cost nothing.' : 'No AI is needed for these. Every answer shows the lines it comes from.'}</p>
+              <QuickAnswers />
+            </section>
+            <FindInstead />
+            {canAsk ? null : <EarlierQuestions projectId={projectId} home={home} showAll={showEarlier} />}
+          </>
         )}
       </div>
-
-      <form
-        className="ask-composer"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (pending) return;
-          ask(question);
-          setQuestion('');
-        }}
-      >
-        <label htmlFor="ask-question" className="sr-only">
-          Your question
-        </label>
-        <textarea
-          id="ask-question"
-          ref={textareaRef}
-          className="textarea"
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-              e.preventDefault();
-              if (!pending && question.trim()) {
-                ask(question);
-                setQuestion('');
-              }
-            }
-          }}
-          placeholder={`Ask about ${effectiveLabel.toLowerCase() === 'whole project' ? 'this project' : effectiveLabel}…`}
-          rows={3}
-          maxLength={2000}
-        />
-        <div className="row" style={{ marginTop: 8 }}>
-          <span className="xs subtle grow">{DEPTH_LABELS[depth]} · Ctrl+Enter to send</span>
-          <Button type="submit" variant="primary" size="sm" disabled={!question.trim() || pending} loading={pending}>
-            <Send size={13} aria-hidden /> Ask
-          </Button>
+      {access && !canAsk ? (
+        <div className="ask-dock">
+          <AiLocked gives={talking ? 'The next question' : 'Questions in your own words'} access={access} />
         </div>
-      </form>
+      ) : null}
+      {access && canAsk && talking ? <div className="ask-dock">{box(access)}</div> : null}
     </aside>
   );
 }
 
-function AskTurnView({
-  turn,
-  projectId,
-  disabled,
-  onFollowUp,
-  onVariant,
-  onRetry,
-}: {
-  turn: AskTurn;
-  projectId: string;
-  disabled: boolean;
-  onFollowUp: (q: string) => void;
-  onVariant: (v: ExplainVariant) => void;
-  onRetry: () => void;
-}) {
-  const targetHref = useTargetHref(projectId);
-  const [legend, setLegend] = useState(false);
-  const a = turn.answer;
+/** the selected lines a question is about, "server/config.ts:170" */
+function linesOf({ scope, label }: About): { name: string; path: string; lines: Lines } | null {
+  if (scope.type !== 'code' || !scope.startLine) return null;
+  const { path, startLine: start, endLine: end = start } = scope;
+  // a notebook counts its cells, and its label says so
+  const name = path.endsWith('.ipynb') && label ? label : `${path}:${start}${end > start ? `-${end}` : ''}`;
+  return { name, path, lines: { start, end } };
+}
+
+/** What is selected on the page, until the reader chooses something else; a new selection is the choice again. */
+function useAbout(): [About, (about: About) => void] {
+  const selection = useSelection();
+  const [chosen, setChosen] = useState<About | null>(null);
+  const scope = selection?.scope;
+  useEffect(() => setChosen(null), [scope]);
+  return [chosen ?? selection ?? WHOLE_PROJECT, setChosen];
+}
+
+function StartWithAi({ box, home, about, onChoose }: { box: ReactNode; home: HomeResponse | undefined; about: About; onChoose: (question: string) => void }) {
+  const questions = suggestedQuestions(home, about);
   return (
-    <div className="col" style={{ gap: 8 }}>
-      <div className="ask-question">
-        <span className="ask-question-meta">
-          {turn.variant !== 'default' ? `${VARIANT_LABELS[turn.variant]} · ` : ''}
-          {turn.scopeLabel} · D{turn.depth}
-        </span>
-        {turn.question}
-      </div>
-      {turn.status === 'pending' ? (
-        <div className="ask-answer">
-          <Spinner label="Looking through the analysis" />
-        </div>
-      ) : turn.status === 'error' ? (
-        <ErrorState
-          title="No answer"
-          message={turn.error?.message ?? 'The question could not be answered.'}
-          recovery={turn.error?.recovery ?? 'Check that the server is running, then retry.'}
-          onRetry={onRetry}
-        />
-      ) : a ? (
-        <article className={`ask-answer${a.undetermined ? ' undetermined' : ''}`} aria-label={`Answer to: ${turn.question}`}>
-          <div className="ask-answer-head">
-            <ModeBadge mode={a.mode} note={a.modeNote} />
-          </div>
-          <div className="row wrap xs subtle" style={{ gap: 6, marginBottom: 8 }}>
-            <span>{DEPTH_LABELS[a.depth]}</span>
-            <button type="button" className="btn ghost sm" aria-expanded={legend} onClick={() => setLegend(!legend)}>
-              <Info size={12} aria-hidden /> Labels
-            </button>
-          </div>
-          {legend ? (
-            <div className="explain-legend">
-              <ClaimLegend />
-            </div>
-          ) : null}
-          {a.undetermined && a.blocks.some((b) => b.type !== 'unknown') ? (
-            <div className="callout small" style={{ borderLeftColor: 'var(--ev-unknown)', marginBottom: 12 }}>
-              <div className="row" style={{ fontWeight: 650, gap: 6 }}>
-                <CircleHelp size={14} aria-hidden /> Not determinable from this snapshot
-              </div>
-              The analyzed source does not contain enough evidence to answer this with confidence. What could be established is below.
-            </div>
-          ) : null}
-          {a.blocks.map((b, i) => (
-            <ClaimBlock key={i} block={b} projectId={projectId} />
-          ))}
-          {!a.blocks.length && !a.undetermined ? <p className="small muted">The answer was empty.</p> : null}
-          {a.droppedCitations > 0 ? (
-            <p className="xs subtle">
-              {a.droppedCitations} citation{a.droppedCitations === 1 ? '' : 's'} could not be verified and {a.droppedCitations === 1 ? 'was' : 'were'}{' '}
-              removed.
-            </p>
-          ) : null}
-          {a.jumps.length ? (
-            <div className="explain-row">
-              <span className="xs subtle">Go to:</span>
-              {a.jumps.map((j, i) => (
-                <Link key={i} className="ca-chip" to={targetHref(j.target)}>
-                  {j.label}
-                </Link>
-              ))}
-            </div>
-          ) : null}
-          {a.followUps.length ? (
-            <div className="explain-row">
-              <span className="xs subtle">Follow up:</span>
-              {a.followUps.map((q, i) => (
-                <button key={i} type="button" className="ca-chip" onClick={() => onFollowUp(q)} disabled={disabled}>
-                  {q}
-                </button>
-              ))}
-            </div>
-          ) : null}
-          <div className="explain-variants" role="group" aria-label="Answer this again differently">
-            <span className="xs subtle">Again, but:</span>
-            {ANSWER_VARIANTS.map((v) => (
-              <button key={v.variant} type="button" className="btn sm" onClick={() => onVariant(v.variant)} disabled={disabled}>
-                {v.label}
-              </button>
-            ))}
-          </div>
-        </article>
+    <>
+      {box}
+      {questions.length ? (
+        <section className="ask-part">
+          <h3>For example</h3>
+          <Questions items={questions} onChoose={onChoose} />
+        </section>
       ) : null}
-    </div>
+    </>
+  );
+}
+
+function FindInstead() {
+  const [query, setQuery] = useState('');
+  return (
+    <section className="ask-part">
+      <h3>Find a name or a word</h3>
+      <SearchField value={query} onChange={setQuery} label="Search in all files" />
+      <QuickAnswers about={query} />
+      <TextResults query={query} names />
+    </section>
   );
 }

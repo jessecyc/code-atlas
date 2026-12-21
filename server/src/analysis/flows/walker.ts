@@ -9,17 +9,12 @@
  *   validation, unresolved dispatch, and calls leading to them) stay on the primary path;
  *   plain helper calls deeper than the entry handler are grouped as expandable substeps.
  *
- * Control structure (ROB-2, CONF-2, UX-1): the items of a scope are grouped by the conditionals
- * (if/else, switch, ternary, match: ParsedFile.conditionals) and try/catch/finally regions
- * (ParsedFile.tryRegions) that contain them, by line range. Arm-local steps sit behind `branch`
- * (or `error`) transitions labelled with the arm condition and only the arms that do not leave the
- * function rejoin the main path; a catch block is entered through an `error` transition from the
- * first step of its try block and its own calls hang off the catch step. When a parser does not
- * record these ranges, early-exit branches and try/catch records are used as a fallback (the arm
- * of an early exit ends at its exit statement; a catch block is located by its first statement or
- * by its parameter name), and the remaining uncertainty is stated in gaps / the flow rationale.
+ * Control structure (structure.ts): arm-local steps sit behind `branch` (or `error`) transitions labelled
+ * with the arm condition and only the arms that do not leave the function rejoin the main path; a catch
+ * block is entered through an `error` transition from the first step of its try block and its own calls
+ * hang off the catch step.
  */
-import type { Evidence, FlowStep, FlowStepKind, ParsedConditional, SourceRef } from '@codeatlas/shared';
+import type { Evidence, FlowStep, FlowStepKind, SourceRef } from '@codeatlas/shared';
 import { resourceForAiProvider, resourceForDataAccess, resourceForMessaging, resourceForUrl, type ResourceRef } from '../resources.js';
 import {
   calleeName,
@@ -33,10 +28,31 @@ import {
   type CallClass,
   type Side,
 } from './classify.js';
+import { ClassFamily } from './class-family.js';
 import type { GraphContext } from './graph-context.js';
 import { displayUrl, plainUrl } from './match-route.js';
 import type { StepGraph, StepInit, Tail } from './step-graph.js';
-import { capitalize, code, extractStatusCode, humanize, preview, runTitle, sentenceFromIdentifier, splitWords } from './text.js';
+import {
+  armLabel,
+  caughtBy,
+  clipTries,
+  consumedByBranches,
+  nest,
+  readConds,
+  readTries,
+  stripKeyword,
+  windowLines,
+  wordIn,
+  type ArmInfo,
+  type CatchRegion,
+  type CondEntry,
+  type CondInfo,
+  type Entry,
+  type LineWindow,
+  type TryEntry,
+  type TryInfo,
+} from './structure.js';
+import { capitalize, code, extractStatusCode, humanize, preview, runTitle, sentenceFromIdentifier, splitWords, statusPhrase } from './text.js';
 import {
   aiTitle,
   branchExitTitle,
@@ -58,6 +74,9 @@ import {
   type FactProvider,
   type HttpEvent,
   type MessagingEvent,
+  type OpenEvent,
+  type ProcessEvent,
+  type ResponseEvent,
   type Scope,
   type SpliceGraph,
 } from './types.js';
@@ -90,10 +109,10 @@ export interface WalkHooks {
   matchHttp?: (ev: HttpEvent, scope: Scope) => HttpMatch | null;
   /** async hand-off: consumers of a channel */
   consumersOf?: (channel: string | null, via: string) => ConsumerInfo[];
-  /** focus mode: stop once a step is performed by this node (or inside it) */
-  stopAt?: (nodeId: string) => boolean;
 }
 
+/** start of the note about steps left out of the drawing */
+const LIMIT_NOTE = 'Flow limited to the step limit';
 /** Upper bound of call-tree items collected per walk before pruning to the step budget. */
 const MAX_TREE_ITEMS = 400;
 
@@ -121,7 +140,7 @@ export interface RootWalk {
    * ParsedRoute.bodyRange). Catch/finally blocks of try statements that enclose the window are kept;
    * the dispatch condition at `dispatchLine` is not a step of the route.
    */
-  window?: { startLine: number; endLine: number; dispatchLine?: number };
+  window?: LineWindow;
 }
 
 // ---------------------------------------------------------------------------
@@ -130,88 +149,11 @@ export interface RootWalk {
 
 type FactItem = Exclude<FactEvent, CallEvent>;
 
-/**
- * One catch (or except) handler of a try statement inside a scope. Exact when the parser recorded
- * the try statement's line ranges (ParsedTryRegion); otherwise reconstructed from the try/catch
- * record: the catch block is located by matching its first statement (or its parameter name) to a
- * later event, and catchLine = Infinity when it could not be located.
- */
-interface CatchRegion {
-  key: string;
-  /** groups the handlers of one try statement */
-  tryKey: string;
-  tryLine: number;
-  /** last line of the try body */
-  tryEnd: number;
-  catchLine: number;
-  /** last line of the catch region (exact, or next try statement / end of scope) */
-  endLine: number;
-  text: string;
-  /** exception types the handler catches; null = catches everything */
-  types: string[] | null;
-  /** line ranges come from the syntax tree */
-  exact: boolean;
-  /** how a reconstructed catch block was located (shown in the catch step's evidence) */
-  locatedBy?: string;
-}
-
-/** A try statement: its body, its handlers and its finally block. */
-interface TryInfo {
-  key: string;
-  start: number;
-  bodyEnd: number;
-  end: number;
-  catches: CatchRegion[];
-  fin: { startLine: number; endLine: number } | null;
-}
-
-interface ArmInfo {
-  label: string;
-  startLine: number;
-  endLine: number;
-  exits: 'return' | 'throw' | 'continue' | 'break' | null;
-}
-
-/** A conditional construct inside a scope (exact from the parser, or reconstructed from an early exit). */
-interface CondInfo {
-  key: string;
-  line: number;
-  kind: ParsedConditional['kind'] | 'exit-branch';
-  condition: string;
-  arms: ArmInfo[];
-  /** one of the arms always runs (else / default / both sides of a ternary) */
-  exhaustive: boolean;
-  /** last line of the construct */
-  end: number;
-  /** arm ranges from the syntax tree (vs. reconstructed from an early-exit branch fact) */
-  exact: boolean;
-  /** early-exit branch fact recorded for the first arm (status code, exit expression) */
-  branch?: BranchEvent;
-}
-
-/** Exception types named by a catch/except record ("except (KeyError, ValueError) as e -> ..."). */
-function catchTypes(text: string, kind: 'try' | 'catch'): string[] | null {
-  if (kind === 'try') return null; // JavaScript catch clauses catch everything
-  const m = /^except\s*\(?\s*([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*)/.exec(text.trim());
-  if (!m) return null;
-  const types = m[1].split(',').map((t) => t.trim().split('.').pop() ?? t.trim());
-  return types.some((t) => t === 'Exception' || t === 'BaseException') ? null : types;
-}
-
 type TItem =
   | { t: 'fact'; ev: FactItem }
   | { t: 'cls'; ev: CallEvent; cls: CallClass }
   | { t: 'call'; ev: CallEvent; target: Scope; child: TNode | null; stop: null | 'depth' | 'budget' | 'loop'; inferred: boolean }
   | { t: 'ambiguous'; ev: CallEvent };
-
-/** Items of a scope grouped by the control structures that contain them. */
-type Entry =
-  | { t: 'item'; item: TItem }
-  | { t: 'cond'; cond: CondInfo; pre: Entry[]; arms: { arm: ArmInfo; body: Entry[] }[]; unknown: Entry[] }
-  | { t: 'try'; info: TryInfo; body: Entry[]; catches: { region: CatchRegion; body: Entry[] }[]; fin: Entry[] };
-
-type CondEntry = Extract<Entry, { t: 'cond' }>;
-type TryEntry = Extract<Entry, { t: 'try' }>;
 
 interface TNode {
   scope: Scope;
@@ -228,7 +170,6 @@ interface TNode {
   root: RootWalk | null;
   /** line of the call in the parent scope that entered this node */
   callLine: number | null;
-  regions: CatchRegion[];
   tries: TryInfo[];
   conds: CondInfo[];
 }
@@ -245,11 +186,9 @@ export class FlowWalker {
   private readonly omitted: string[] = [];
   private readonly maxDepth: number;
   private readonly maxSteps: number;
-  private errorHandlerStepId: string | null = null;
+  private readonly family: ClassFamily;
   /** scope id -> stack of step ids that entered it (for loop transitions) */
   private readonly frameSteps = new Map<string, string[]>();
-  /** set when a focus walk reached its end node */
-  stopped = false;
   truncated = false;
   /** any step resolved through inference */
   usedInference = false;
@@ -264,6 +203,7 @@ export class FlowWalker {
   ) {
     this.maxDepth = opts.maxDepth ?? MAX_DEPTH;
     this.maxSteps = opts.maxSteps ?? MAX_STEPS;
+    this.family = new ClassFamily(p);
   }
 
   get stepsUsed(): number {
@@ -272,7 +212,6 @@ export class FlowWalker {
 
   /** Walk one root scope and append its steps to the graph. */
   walk(root: RootWalk): void {
-    if (this.stopped) return;
     const scope = this.p.scope(root.scopeId);
     if (!scope) return;
     this.treeItems = 0;
@@ -289,269 +228,24 @@ export class FlowWalker {
   // -------------------------------------------------------------------------
 
   private newNode(scope: Scope, depth: number, inferred: boolean, parent: TNode | null, root: RootWalk | null, callLine: number | null = null): TNode {
-    return { scope, depth, inferred, parent, items: [], library: [], other: [], truncated: false, filled: false, root, callLine, regions: [], tries: [], conds: [] };
+    return { scope, depth, inferred, parent, items: [], library: [], other: [], truncated: false, filled: false, root, callLine, tries: [], conds: [] };
   }
 
-  /**
-   * Try statements of a scope: exact line ranges from the parser (ParsedTryRegion) when recorded,
-   * otherwise reconstructed from the try/catch (except) records.
-   */
-  private tryStructure(node: TNode, events: FactEvent[]): void {
-    const scope = node.scope;
-    const exact = this.p.tryRegions ? this.p.tryRegions(scope.id) : null;
-    const regions: CatchRegion[] = [];
-    const tries: TryInfo[] = [];
-    if (exact) {
-      const records = this.p.catches(scope.id);
-      const py = /\.pyi?$/.test(scope.path);
-      for (const t of [...exact].sort((a, b) => a.tryStart - b.tryStart)) {
-        const tryKey = `${scope.id}@try${t.tryStart}`;
-        const catches = t.catches.map((h, i): CatchRegion => {
-          const named = h.types.map((x) => x.split('.').pop() ?? x).filter(Boolean);
-          const rec = py ? records.find((r) => r.kind === 'catch' && r.line === h.startLine) : records.find((r) => r.kind === 'try' && r.line === t.tryStart);
-          const text =
-            rec?.text ?? (py ? `except ${named.join(', ') || 'Exception'}${h.param ? ` as ${h.param}` : ''}` : `try/catch${h.param ? ` (${h.param})` : ''} {…}`);
-          return {
-            key: `${scope.id}@${t.tryStart}:${i}`,
-            tryKey,
-            tryLine: t.tryStart,
-            tryEnd: t.tryEnd,
-            catchLine: h.startLine,
-            endLine: h.endLine,
-            text,
-            types: !named.length || named.some((x) => x === 'Exception' || x === 'BaseException') ? null : named,
-            exact: true,
-          };
-        });
-        regions.push(...catches);
-        tries.push({
-          key: tryKey,
-          start: t.tryStart,
-          bodyEnd: t.tryEnd,
-          end: Math.max(t.tryEnd, ...t.catches.map((h) => h.endLine), t.finally?.endLine ?? 0),
-          catches,
-          fin: t.finally,
-        });
-      }
-    } else {
-      regions.push(...this.reconstructCatches(scope, events));
-      const byKey = new Map<string, CatchRegion[]>();
-      for (const r of regions) {
-        if (!byKey.has(r.tryKey)) byKey.set(r.tryKey, []);
-        byKey.get(r.tryKey)!.push(r);
-      }
-      for (const [key, rs] of byKey) {
-        const located = rs.filter((r) => Number.isFinite(r.catchLine));
-        const start = Math.min(...rs.map((r) => r.tryLine));
-        const end = Math.max(...rs.map((r) => r.endLine));
-        tries.push({ key, start, bodyEnd: located.length ? Math.min(...located.map((r) => r.catchLine)) - 1 : end, end, catches: rs, fin: null });
-      }
-    }
-    node.regions = regions;
+  /** tries and conditionals of a scope; only lines of the window count in a windowed walk */
+  private readStructure(node: TNode, events: FactEvent[]): FactEvent[] {
+    const { tries, unlocated } = readTries(this.p, node.scope, events);
     node.tries = tries;
-  }
-
-  /**
-   * Catch blocks from the parser's try/catch records (no exact ranges): the catch block is located by
-   * matching its first statement to a later event, else by the first later use of the catch parameter
-   * (a catch block that starts with an assignment, UX-1). catchLine = Infinity when not located.
-   */
-  private reconstructCatches(scope: Scope, events: FactEvent[]): CatchRegion[] {
-    const catches = [...this.p.catches(scope.id)].sort((a, b) => a.line - b.line);
-    const out: CatchRegion[] = [];
-    catches.forEach((c, i) => {
-      const nextTry = catches[i + 1]?.line ?? Number.MAX_SAFE_INTEGER;
-      if (c.kind === 'catch') {
-        // Python `except` clause: the record line is the catch itself; the try line is not recorded
-        const prev = out[out.length - 1];
-        const tryLine = prev && Number.isFinite(prev.catchLine) ? prev.tryLine : scope.startLine;
-        const region: CatchRegion = {
-          key: `${scope.id}@${c.line}`,
-          tryKey: `${scope.id}@try${tryLine}`,
-          tryLine,
-          tryEnd: c.line - 1,
-          catchLine: c.line,
-          endLine: Math.min(nextTry - 1, scope.endLine),
-          text: c.text,
-          types: catchTypes(c.text, 'catch'),
-          exact: false,
-          locatedBy: 'its except clause',
-        };
-        region.endLine = this.regionEnd(region, /->\s*(.*)$/.exec(c.text)?.[1] ?? '', events);
-        out.push(region);
-        return;
-      }
-      const first = /\{\s*(.*?)\s*\}\s*$/.exec(c.text)?.[1]?.replace(/;$/, '').trim() ?? '';
-      const stmt = first.replace(/^(return|await|throw|raise)\s+/, '').replace(/^(const|let|var)\s+[\w${}\[\], ]+=\s*/, '');
-      const norm = stmt ? stripCallChain(stmt).toLowerCase() : '';
-      let catchLine = Number.POSITIVE_INFINITY;
-      let locatedBy: string | undefined;
-      if (norm) {
-        for (const e of events) {
-          if (e.line === null || e.line <= c.line || e.line >= nextTry) continue;
-          const hit =
-            (e.type === 'call' && stripCallChain(e.callee).toLowerCase() === norm) ||
-            (e.type === 'throw' && /^(throw|raise)\b/.test(first) && e.text.replace(/\s+/g, '').includes(first.replace(/^(throw|raise)\s*/, '').replace(/\s+/g, '')));
-          if (hit) {
-            catchLine = e.line;
-            locatedBy = 'its first statement';
-            break;
-          }
-        }
-      }
-      if (!Number.isFinite(catchLine)) {
-        const param = /catch\s*\(\s*([A-Za-z_$][\w$]*)/.exec(c.text)?.[1];
-        if (param) {
-          for (const e of events) {
-            if (e.line === null || e.line <= c.line || e.line >= nextTry) continue;
-            const text = e.type === 'call' ? `${e.callee} ${e.args ?? ''}` : e.type === 'throw' ? e.text : '';
-            if (text && wordIn(param, text)) {
-              catchLine = e.line;
-              locatedBy = `the first use of its parameter \`${param}\``;
-              break;
-            }
-          }
-        }
-      }
-      const scopeEnd = Math.min(nextTry - 1, scope.endLine);
-      const region: CatchRegion = {
-        key: `${scope.id}@${c.line}`,
-        tryKey: `${scope.id}@try${c.line}`,
-        tryLine: c.line,
-        tryEnd: Number.isFinite(catchLine) ? catchLine - 1 : scopeEnd,
-        catchLine,
-        endLine: scopeEnd,
-        text: c.text,
-        types: null,
-        exact: false,
-        locatedBy,
-      };
-      if (Number.isFinite(catchLine)) region.endLine = this.regionEnd(region, first, events);
-      else if (events.some((e) => e.line !== null && e.line > c.line && e.line <= scopeEnd && e.type !== 'branch')) {
-        this.sg.gap(
-          `The catch block of the try statement at ${scope.path}:${c.line} could not be located; calls after that line may belong to it and are shown as if they always ran.`,
-        );
-      }
-      out.push(region);
-    });
-    return out;
-  }
-
-  /**
-   * Conditionals of a scope: exact arm ranges from the parser (ParsedConditional) when recorded,
-   * otherwise one reconstructed arm per early-exit branch fact (from the `if` line to its exit statement).
-   */
-  private condStructure(node: TNode, events: FactEvent[], exitLines: Map<BranchEvent, number>, allowed: ((line: number) => boolean) | null): void {
-    const scope = node.scope;
-    const parsed = this.p.conditionals ? this.p.conditionals(scope.id) : null;
-    const dispatch = node.root?.window?.dispatchLine;
-    const branches = events.filter((e): e is BranchEvent => e.type === 'branch');
-    const out: CondInfo[] = [];
-    if (parsed) {
-      for (const pc of [...parsed].sort((a, b) => a.line - b.line)) {
-        if (!pc.arms.length || pc.line === dispatch || (allowed && !allowed(pc.line))) continue;
-        const arms: ArmInfo[] = pc.arms.map((a) => ({ label: a.label, startLine: a.startLine, endLine: Math.max(a.startLine, a.endLine), exits: a.exits }));
-        // a short-circuit (`a && b()`) never has to run its right side
-        const exhaustive = pc.kind === 'ternary' || (pc.kind !== 'logical' && arms.some((a) => /^(else|default|case\s+_|_)$/i.test(a.label.trim())));
-        const branch = pc.kind === 'if' ? branches.find((b) => b.line === pc.line) : undefined;
-        out.push({
-          key: `${scope.id}@cond${pc.line}:${out.length}`,
-          line: pc.line,
-          kind: pc.kind,
-          condition: pc.condition,
-          arms,
-          exhaustive,
-          end: Math.max(pc.line, ...arms.map((a) => a.endLine)),
-          exact: true,
-          branch,
-        });
-      }
-    } else {
-      for (const b of branches) {
-        if (b.outcome !== 'return' && b.outcome !== 'throw') continue;
-        const end = this.exitArmEnd(b, events, exitLines.get(b));
-        out.push({
-          key: `${scope.id}@exit${b.line}`,
-          line: b.line,
-          kind: 'exit-branch',
-          condition: b.condition,
-          arms: [{ label: b.condition, startLine: b.line, endLine: end, exits: b.outcome }],
-          exhaustive: false,
-          end,
-          exact: false,
-          branch: b,
-        });
-      }
-      if (this.p.origin === 'parsed' && events.length > 1) this.unstructured.add(scope.path);
+    for (const line of unlocated) {
+      this.sg.gap('same-line-branches', `The catch block of the try statement at ${node.scope.path}:${line} could not be located; calls after that line may belong to it and are shown as if they always ran.`, this.ref(node.scope.path, line));
     }
-    node.conds = out;
-  }
-
-  /**
-   * Last line of an early-exit branch body when the parser recorded no arm ranges: the exit statement
-   * is recognised by the calls its expression contains (`return sendJson(res, 200, { notes: listNotes() })`).
-   */
-  private exitArmEnd(b: BranchEvent, events: FactEvent[], consumedLine: number | undefined): number {
-    let end = consumedLine ?? b.line;
-    const outcome = b.outcomeText ?? '';
-    if (!outcome) return end;
-    let started = false;
-    for (const e of events) {
-      if (e === b || e.line === null || e.line < b.line) continue;
-      if (e.line > b.line + 6 || (e.type === 'branch' && e.line > b.line)) break;
-      const name = e.type === 'call' ? calleeName(e.callee) : null;
-      const inOutcome = !!name && wordIn(name, outcome) && !(e.line === b.line && wordIn(name, b.condition));
-      if (inOutcome && e.line <= end + 2) {
-        started = true;
-        end = Math.max(end, e.line);
-      } else if (started && e.line > end) break;
-    }
-    return end;
-  }
-
-  /** a reconstructed try statement never extends past the end of the branch that contains it */
-  private clipTries(node: TNode): void {
-    for (const t of node.tries) {
-      if (t.catches.some((r) => r.exact)) continue;
-      const arms = node.conds.flatMap((c) => c.arms).filter((a) => a.startLine <= t.start && a.endLine >= t.start && a.endLine < t.end);
-      if (!arms.length) continue;
-      const lim = Math.min(...arms.map((a) => a.endLine));
-      t.end = lim;
-      t.bodyEnd = Math.min(t.bodyEnd, lim);
-      for (const r of t.catches) {
-        r.endLine = Math.min(r.endLine, lim);
-        r.tryEnd = Math.min(r.tryEnd, lim);
-      }
-    }
-  }
-
-  /**
-   * Lines of the root scope that belong to a windowed walk (one route of a manually dispatched
-   * request handler): the window itself plus the catch/finally blocks of try statements around it.
-   */
-  private lineFilter(node: TNode): ((line: number) => boolean) | null {
-    const w = node.root?.window;
-    if (!w) return null;
-    const handlers: [number, number][] = [];
-    for (const t of node.tries) {
-      if (t.start > w.startLine || t.bodyEnd < w.endLine) continue;
-      for (const r of t.catches) if (Number.isFinite(r.catchLine)) handlers.push([r.catchLine, r.endLine]);
-      if (t.fin) handlers.push([t.fin.startLine, t.fin.endLine]);
-    }
-    return (line: number) => (line >= w.startLine && line <= w.endLine) || handlers.some(([s, e]) => line >= s && line <= e);
-  }
-
-  /**
-   * A catch body whose first statement leaves the function (raise/throw/return) ends there;
-   * otherwise it is assumed to run to the next try statement or the end of the scope.
-   */
-  private regionEnd(r: CatchRegion, firstStatement: string, events: FactEvent[]): number {
-    if (!/^(raise|throw|return)\b/.test(firstStatement.trim())) return r.endLine;
-    for (const e of events) {
-      if (e.line === null || e.line < r.catchLine || e.line > r.endLine) continue;
-      if (e.type === 'throw' || (e.type === 'call' && /^(res|response|reply|ctx)\.|^(jsonify|abort|JSONResponse|Response|HTTPException)/.test(e.callee))) return e.line;
-    }
-    return r.catchLine;
+    const window = node.root?.window;
+    const inWindow = window ? windowLines(window, tries) : () => true;
+    const kept = window ? events.filter((e) => e.line !== null && inWindow(e.line) && !(e.type === 'branch' && e.line === window.dispatchLine)) : events;
+    const { conds, exact } = readConds(this.p, node.scope, kept, (line) => inWindow(line) && line !== window?.dispatchLine);
+    if (!exact && kept.length > 1) this.unstructured.add(node.scope.path);
+    node.conds = conds;
+    clipTries(tries, conds);
+    return kept;
   }
 
   private onPath(node: TNode, scopeId: string): boolean {
@@ -570,11 +264,14 @@ export class FlowWalker {
   }
 
   private classifyCtx(scope: Scope) {
+    const cls = scope.symbol?.parentId ? this.p.scope(scope.symbol.parentId)?.symbol : undefined;
     return {
       side: this.opts.side,
       path: scope.path,
       params: this.p.params(scope.id),
       isExternalRoot: (id: string) => this.p.isExternalRoot(scope.path, id),
+      isLocalName: (name: string) => this.p.isLocalName?.(scope.path, name) ?? false,
+      inheritsFromLibrary: cls?.kind === 'class' && this.family.inheritsFromLibrary(cls),
     };
   }
 
@@ -586,21 +283,8 @@ export class FlowWalker {
       if (fromLine !== undefined) events = events.filter((e) => e.line === null || e.line >= fromLine);
       if (skipLines?.length) events = events.filter((e) => e.line === null || !skipLines.includes(e.line) || (e.type === 'call' && !!e.target));
     }
-    this.tryStructure(node, events);
-    const allowed = this.lineFilter(node);
-    if (allowed) {
-      const w = node.root!.window!;
-      const unplaced = events.filter((e) => e.line === null).length;
-      events = events.filter((e) => e.line !== null && allowed(e.line) && !(e.type === 'branch' && e.line === w.dispatchLine));
-      if (unplaced) {
-        this.sg.gap(
-          `${unplaced} call${unplaced === 1 ? '' : 's'} of \`${node.scope.qualifiedName}\` without a recorded line could not be placed inside lines ${w.startLine}-${w.endLine} and ${unplaced === 1 ? 'is' : 'are'} not shown.`,
-        );
-      }
-    }
-    const { consumed, exitLines } = consumedByBranches(events);
-    this.condStructure(node, events, exitLines, allowed);
-    this.clipTries(node);
+    events = this.readStructure(node, events);
+    const { consumed } = consumedByBranches(events);
     const cx = this.classifyCtx(node.scope);
     // `res.status(201).json(x)` is often recorded as two calls on one line: keep the status for the response
     const statusByLine = new Map<number, number>();
@@ -608,8 +292,10 @@ export class FlowWalker {
       if (e.type !== 'call' || e.line === null || e.target) continue;
       if (/\.(status|sendStatus|code)$/.test(stripCallChain(e.callee)) && /^\s*\d{3}\s*$/.test(e.args ?? '')) statusByLine.set(e.line, Number(e.args!.trim()));
     }
+    const hasData = events.some((e) => e.type === 'data');
+    const answered = answeredLines(events);
     for (const ev of events) {
-      if (consumed.has(ev)) continue;
+      if (consumed.has(ev) || ev.type === 'sent' || ev.type === 'server' || (ev.type === 'response' && answered(ev))) continue;
       if (this.treeItems >= MAX_TREE_ITEMS) {
         node.truncated = true;
         this.truncated = true;
@@ -640,7 +326,7 @@ export class FlowWalker {
               ev,
               cls: {
                 kind: 'unresolved',
-                reason: `it was matched to \`${target.qualifiedName}\` by name only, which would make it a recursive call; the receiver's real type is not known statically, so the call is not followed`,
+                reason: `it was matched to \`${target.qualifiedName}\` by name only, and it would call itself then; what stands before the dot is decided while the program runs, so the call is not followed`,
               },
             });
             this.treeItems++;
@@ -662,6 +348,11 @@ export class FlowWalker {
         continue;
       }
       const cls = classifyUnresolvedCall(ev.callee, ev.args, cx);
+      // `begin` and `commit` are common names: they mean a database only next to database work
+      if ((cls.kind === 'transaction' || cls.kind === 'commit') && !hasData) {
+        pushUnique(node.other, stripCallChain(ev.callee));
+        continue;
+      }
       if (cls.kind === 'response' && cls.status === undefined && ev.line !== null && statusByLine.has(ev.line)) cls.status = statusByLine.get(ev.line);
       if (cls.kind === 'noise') {
         pushUnique(node.library, stripCallChain(ev.callee));
@@ -699,7 +390,7 @@ export class FlowWalker {
       }
     };
     visit(root);
-    const keep = new Set<TItem>();
+    const { keep, add } = this.keeper(root, budget);
     // Plain calls: prefer calls that reach a file not yet represented (so the flow shows the
     // architecture it crosses), then non-constructor calls (bare data-class construction is the
     // least informative step), then shallower before deeper.
@@ -710,10 +401,7 @@ export class FlowWalker {
       const f = fileOf(x.item);
       if (f) seenFiles.add(f);
     }
-    for (const x of [...sig].sort((a, b) => a.depth - b.depth)) {
-      if (keep.size >= budget) break;
-      keep.add(x.item);
-    }
+    for (const x of [...sig].sort((a, b) => a.depth - b.depth)) add(x.item);
     const rest = [...plain];
     while (keep.size < budget && rest.length) {
       rest.sort((a, b) => {
@@ -728,35 +416,9 @@ export class FlowWalker {
         return a.depth - b.depth;
       });
       const next = rest.shift()!;
-      keep.add(next.item);
+      add(next.item);
       const f = fileOf(next.item);
       if (f) seenFiles.add(f);
-    }
-    // a kept item must keep the chain of calls that leads to it, or it would be unreachable
-    const parentItem = new Map<TNode, TItem>();
-    const index = (n: TNode) => {
-      for (const it of n.items) if (it.t === 'call' && it.child) {
-        parentItem.set(it.child, it);
-        index(it.child);
-      }
-    };
-    index(root);
-    const owner = new Map<TItem, TNode>();
-    const own = (n: TNode) => {
-      for (const it of n.items) {
-        owner.set(it, n);
-        if (it.t === 'call' && it.child) own(it.child);
-      }
-    };
-    own(root);
-    for (const it of [...keep]) {
-      let n = owner.get(it);
-      while (n && parentItem.has(n)) {
-        const p = parentItem.get(n)!;
-        if (keep.has(p)) break;
-        keep.add(p);
-        n = owner.get(p);
-      }
     }
     const apply = (n: TNode) => {
       const before = n.items.length;
@@ -775,17 +437,40 @@ export class FlowWalker {
     return keep.size;
   }
 
+  /**
+   * Collects the kept items. An item needs the calls that lead to it, so it is added only when it fits together
+   * with the calls that are still missing.
+   */
+  private keeper(root: TNode, budget: number): { keep: Set<TItem>; add: (it: TItem) => void } {
+    const ledBy = new Map<TItem, TItem>();
+    const index = (n: TNode, by: TItem | null) => {
+      for (const it of n.items) {
+        if (by) ledBy.set(it, by);
+        if (it.t === 'call' && it.child) index(it.child, it);
+      }
+    };
+    index(root, null);
+    const keep = new Set<TItem>();
+    const add = (item: TItem) => {
+      const chain: TItem[] = [];
+      for (let it: TItem | undefined = item; it && !keep.has(it); it = ledBy.get(it)) chain.push(it);
+      if (keep.size + chain.length <= budget) for (const it of chain) keep.add(it);
+    };
+    return { keep, add };
+  }
+
   /** one consolidated gap describing everything left out by the bounds */
   private noteOmissions(): void {
     if (!this.omitted.length && !this.capHit) return;
-    this.sg.gaps.splice(0, this.sg.gaps.length, ...this.sg.gaps.filter((g) => !g.startsWith('Flow limited to the step limit')));
+    this.sg.gaps = this.sg.gaps.filter((g) => !g.text.startsWith(LIMIT_NOTE));
     const names = [...new Set(this.omitted)];
     const shown = names.slice(0, 6).join(', ');
     this.sg.gap(
-      `Flow limited to the step limit (${this.maxSteps}): ${this.omitted.length} more step${this.omitted.length === 1 ? '' : 's'} not shown` +
+      'display-limit',
+      `${LIMIT_NOTE} (${this.maxSteps}): ${this.omitted.length} more step${this.omitted.length === 1 ? '' : 's'} not shown` +
         (names.length ? ` (${shown}${names.length > 6 ? ', ...' : ''})` : '') +
         (this.capHit ? '; the call tree was also cut while it was being collected' : '') +
-        '. Open the code or a focused flow to see them.',
+        '. Open the code to see them.',
     );
   }
 
@@ -809,7 +494,7 @@ export class FlowWalker {
       case 'fact':
         return i.ev.type === 'branch' ? i.ev.outcome === 'return' || i.ev.outcome === 'throw' : true;
       case 'cls':
-        return i.cls.kind !== 'library';
+        return i.cls.kind !== 'library' && i.cls.kind !== 'handed-in';
       case 'ambiguous':
         return true;
       case 'call': {
@@ -855,9 +540,7 @@ export class FlowWalker {
         .join(' ');
       return { status: 'inferred', method: 'heuristic', refs, rationale };
     }
-    const ev: Evidence = { status: 'source-confirmed', method: 'deterministic', refs };
-    if (this.p.origin === 'bundle') ev.rationale = 'Rebuilt from the stored analysis of this revision.';
-    return ev;
+    return { status: 'source-confirmed', method: 'deterministic', refs };
   }
 
   private acting(node: TNode): { nodeId: string; componentId: string | null } {
@@ -871,12 +554,9 @@ export class FlowWalker {
 
   /** place a step: primary path or substep of the current frame step */
   private put(c: Container, init: StepInit, primary: boolean): FlowStep {
-    let step: FlowStep;
-    if (c.primary && primary) step = this.sg.primary(init);
-    else if (c.frameStepId) step = this.sg.substep(c.frameStepId, init);
-    else step = this.sg.primary(init);
-    if (this.opts.hooks?.stopAt && this.opts.hooks.stopAt(step.nodeId)) this.stopped = true;
-    return step;
+    if (c.primary && primary) return this.sg.primary(init);
+    if (c.frameStepId) return this.sg.substep(c.frameStepId, init);
+    return this.sg.primary(init);
   }
 
   /** anchor for an error alternative: last primary step, else the frame step */
@@ -905,12 +585,11 @@ export class FlowWalker {
   }
 
   private emitNode(node: TNode, outer: Container): void {
-    this.emitSeq(node, buildEntries(node.items, node.conds, node.tries), outer);
+    this.emitSeq(node, nest(node.items, node.conds, node.tries), outer);
   }
 
-  private emitSeq(node: TNode, entries: Entry[], c: Container): void {
+  private emitSeq(node: TNode, entries: Entry<TItem>[], c: Container): void {
     for (let i = 0; i < entries.length; i++) {
-      if (this.stopped) return;
       const e = entries[i];
       if (e.t === 'cond') {
         this.emitCond(node, e, c);
@@ -959,9 +638,8 @@ export class FlowWalker {
    * its condition. Arms that do not leave the function rejoin the main path after the construct; when
    * no arm has to run, a `normal` transition from the decision skips them ("otherwise").
    */
-  private emitCond(node: TNode, e: CondEntry, c: Container): void {
+  private emitCond(node: TNode, e: CondEntry<TItem>, c: Container): void {
     this.emitSeq(node, e.pre, c);
-    if (this.stopped) return;
     const cond = e.cond;
     const b = cond.branch && (cond.branch.outcome === 'return' || cond.branch.outcome === 'throw') ? cond.branch : undefined;
     if (!e.arms.some((x) => x.body.length) && !e.unknown.length) {
@@ -1000,7 +678,6 @@ export class FlowWalker {
     const ends: Tail[] = [];
     const skips: string[] = [];
     e.arms.forEach((x, i) => {
-      if (this.stopped) return;
       const exitBranch = i === 0 ? b : undefined;
       const exits = !!exitBranch || x.arm.exits === 'return' || x.arm.exits === 'throw';
       if (!x.body.length && !exits) {
@@ -1030,7 +707,9 @@ export class FlowWalker {
       ends.push(...this.sg.tails);
       const lines = [...new Set(entryLines(e.unknown))].join(', ');
       this.sg.gap(
-        `${node.scope.path}:${lines}: these calls share a line with several branches of ${code(cond.condition)}; which branch runs them is not determined statically.`,
+        'same-line-branches',
+        `${node.scope.path}:${lines}: these calls share a line with several branches of ${code(cond.condition)}, so it is not known which branch runs them.`,
+        this.ref(node.scope.path, cond.line),
       );
     }
     if (!cond.exhaustive || skips.length) {
@@ -1050,19 +729,17 @@ export class FlowWalker {
    * transition from the first step of the try body (never as a normal continuation after its last
    * step), and its own steps hang off the catch step. The finally block runs on the main path.
    */
-  private emitTry(node: TNode, e: TryEntry, c: Container): void {
+  private emitTry(node: TNode, e: TryEntry<TItem>, c: Container): void {
     const tailsBefore = c.primary ? [...this.sg.tails] : [];
     const fallbackAnchor = this.anchor(c);
     const before = this.sg.steps.length;
     this.emitSeq(node, e.body, c);
-    if (this.stopped) return;
     const created = this.sg.steps.slice(before).filter((s) => (c.primary ? !s.isSubstep : true));
     const entry =
       created.find((s) => tailsBefore.some((t) => this.sg.get(t.id)?.next.some((n) => n.stepId === s.id && n.kind !== 'error'))) ??
       created.find((s) => s.kind !== 'error') ??
       null;
     for (const k of e.catches) {
-      if (this.stopped) return;
       // an empty handler (only logging/library calls) gets a step only when a throw is linked to it
       if (!k.body.length) continue;
       const r = k.region;
@@ -1092,10 +769,10 @@ export class FlowWalker {
     const step = this.sg.get(stepId);
     if (!step) return;
     const parts: string[] = [];
-    if (node.library.length) parts.push(`Library/built-in calls: ${node.library.slice(0, 6).map((x) => `\`${x}\``).join(', ')}${node.library.length > 6 ? ', …' : ''}.`);
+    if (node.library.length) parts.push(`Calls of libraries and the language itself: ${node.library.slice(0, 6).map((x) => `\`${x}\``).join(', ')}${node.library.length > 6 ? ', …' : ''}.`);
     if (node.other.length) {
       parts.push(
-        `Calls on local objects not traced (type unknown statically): ${node.other.slice(0, 6).map((x) => `\`${x}\``).join(', ')}${node.other.length > 6 ? ', …' : ''}.`,
+        `Calls that could not be followed: ${node.other.slice(0, 6).map((x) => `\`${x}\``).join(', ')}${node.other.length > 6 ? ', …' : ''}.`,
       );
     }
     if (parts.length) step.description = `${step.description} ${parts.join(' ')}`.trim();
@@ -1130,7 +807,7 @@ export class FlowWalker {
       description += ' This calls a function that is already running higher up in this flow (recursion or a call cycle); the flow does not expand it again.';
     } else if (item.stop === 'depth') {
       description += ` Not expanded: the call-depth limit (${this.maxDepth}) was reached.`;
-      this.sg.gap(`Call depth limit (${this.maxDepth}) reached at ${code(ev.callee)} in ${node.scope.path}${ev.line ? `:${ev.line}` : ''}; deeper calls are not shown.`);
+      this.sg.gap('display-limit', `Call depth limit (${this.maxDepth}) reached at ${code(ev.callee)} in ${node.scope.path}${ev.line ? `:${ev.line}` : ''}; deeper calls are not shown.`, callSite ?? undefined);
     } else if (item.child && (!item.child.filled || item.child.truncated)) {
       description += ` Some steps inside are not shown: the flow is limited to ${this.maxSteps} steps.`;
     }
@@ -1163,7 +840,7 @@ export class FlowWalker {
       const back = stack?.length ? stack[stack.length - 1] : null;
       if (back) this.sg.link(step.id, back, 'loop', `calls \`${target.name}\` again`);
     }
-    if (item.child && !this.stopped) {
+    if (item.child) {
       const childContainer: Container = { primary: c.primary && (sig || node.depth === 0) && !step.isSubstep, frameStepId: step.id };
       this.pushFrame(target.id, step.id);
       this.emitNode(item.child, childContainer);
@@ -1190,7 +867,7 @@ export class FlowWalker {
       },
       true,
     );
-    this.sg.gap(`Ambiguous call ${code(ev.callee)} at ${where}: candidates ${names.join(', ')}.`);
+    this.sg.gap('ambiguous-call', `Ambiguous call ${code(ev.callee)} at ${where}: candidates ${names.join(', ')}.`, this.ref(node.scope.path, ev.line));
   }
 
   // --- classified unresolved calls -------------------------------------------------
@@ -1319,7 +996,7 @@ export class FlowWalker {
           {
             ...base,
             title: `Call ${stripCallChain(ev.callee)} (library)`,
-            description: `Calls ${code(ev.callee)} from the external package \`${cls.pkg}\` at line ${ev.line ?? '?'}. Its implementation is not part of the analyzed snapshot.`,
+            description: `Calls ${code(ev.callee)} from the library \`${cls.pkg}\` at line ${ev.line ?? '?'}. The code of the library is not part of this project.`,
             kind: 'call',
             inputs: ev.args ? `Arguments: ${preview(ev.args, 120)}` : undefined,
             concepts: cleanConcepts(conceptsFromName(ev.callee)),
@@ -1328,6 +1005,23 @@ export class FlowWalker {
           node.depth === 0,
         );
         return;
+      case 'handed-in': {
+        const why = `${cls.what} is handed in by the code that uses \`${node.scope.qualifiedName}\`; what runs is decided there`;
+        this.put(
+          c,
+          {
+            ...base,
+            title: `Run ${cls.what}, which is handed in`,
+            description: `${code(ev.callee)} is called at line ${ev.line ?? '?'}. ${capitalize(why)}.`,
+            kind: 'call',
+            concepts: [],
+            evidence: this.evidence(node, [site]),
+          },
+          node.depth === 0,
+        );
+        this.sg.gap('callback-param', `At ${node.scope.path}${ev.line ? `:${ev.line}` : ''}, ${why}.`, site);
+        return;
+      }
       case 'unresolved': {
         this.put(
           c,
@@ -1341,7 +1035,7 @@ export class FlowWalker {
           },
           true,
         );
-        this.sg.gap(`Unresolved call ${code(ev.callee)} at ${node.scope.path}${ev.line ? `:${ev.line}` : ''} (${cls.reason}).`);
+        this.sg.gap(calleeSegments(ev.callee).length > 1 ? 'unresolved-call' : 'missing-definition', `Unresolved call ${code(ev.callee)} at ${node.scope.path}${ev.line ? `:${ev.line}` : ''} (${cls.reason}).`, site);
         return;
       }
       case 'transaction':
@@ -1472,7 +1166,7 @@ export class FlowWalker {
           c,
           {
             title: aiTitle(ev, name),
-            description: `\`${node.scope.qualifiedName}\` calls ${name}${ev.operation ? ` (\`${ev.operation}\`)` : ''} at line ${ev.line}. The model runs outside this codebase; its output is not deterministic.`,
+            description: `\`${node.scope.qualifiedName}\` calls ${name}${ev.operation ? ` (\`${ev.operation}\`)` : ''} at line ${ev.line}. ${ev.runsLocally ? 'The model runs on this computer.' : 'The model runs outside this project.'}`,
             kind: 'external-call',
             nodeId: target.id,
             componentId: target.exists ? target.id : a.componentId,
@@ -1488,6 +1182,11 @@ export class FlowWalker {
       }
       case 'messaging':
         this.emitMessaging(node, ev, c);
+        return;
+      case 'process':
+      case 'response':
+      case 'open':
+        this.put(c, this.plainFact(node, ev), true);
         return;
       case 'dynamic': {
         const a = this.acting(node);
@@ -1506,7 +1205,7 @@ export class FlowWalker {
           },
           true,
         );
-        this.sg.gap(`Dynamic dispatch at ${node.scope.path}:${ev.line}: ${ev.description}.`);
+        this.sg.gap('dynamic-dispatch', `Dynamic dispatch at ${node.scope.path}:${ev.line}: ${ev.description}.`, site);
         return;
       }
       case 'throw': {
@@ -1528,6 +1227,35 @@ export class FlowWalker {
         this.linkErrorHandler(step, node, false);
         return;
       }
+    }
+  }
+
+  /** facts that need no edge or transition of their own */
+  private plainFact(node: TNode, ev: ProcessEvent | ResponseEvent | OpenEvent): StepInit {
+    const a = this.acting(node);
+    const site = this.ref(node.scope.path, ev.line, ev.line, node.scope.qualifiedName);
+    const at = `\`${node.scope.qualifiedName}\` (line ${ev.line})`;
+    const base = { nodeId: a.nodeId, componentId: a.componentId, ref: site, evidence: this.evidence(node, [site]) };
+    switch (ev.type) {
+      case 'process':
+        return {
+          ...base,
+          title: `Start ${ev.command ? code(ev.command) : ev.program ? code(ev.program) : 'another program'}`,
+          description: `${at} starts ${ev.program ? `the program ${code(ev.program)}` : 'a program that is chosen while running'} with \`${ev.via}\`.`,
+          kind: 'external-call',
+          inputs: ev.command ?? undefined,
+        };
+      case 'response':
+        return {
+          ...base,
+          title: ev.status ? `Respond ${ev.status} ${statusPhrase(ev.status)}`.trim() : 'Send the response',
+          description: `${at} answers the request${ev.message ? ` with the text "${ev.message}"` : ''}.`,
+          kind: ev.status !== null && ev.status >= 400 ? 'error' : 'return',
+          outputs: ev.message ?? undefined,
+          concepts: cleanConcepts(['http']),
+        };
+      case 'open':
+        return { ...base, title: ev.target ? `Open the page ${code(ev.target)}` : 'Open another page', description: `${at} sends the browser to ${ev.target ? code(ev.target) : 'an address put together while running'}.`, kind: 'render' };
     }
   }
 
@@ -1652,7 +1380,7 @@ export class FlowWalker {
         c,
         {
           title: `Call ${external.name} (${method} ${shown})`,
-          description: `\`${node.scope.qualifiedName}\` sends ${method} ${shown} via \`${ev.via}\` at line ${ev.line}. ${external.name} is an external system; its behavior is not in this snapshot.`,
+          description: `\`${node.scope.qualifiedName}\` sends ${method} ${shown} via \`${ev.via}\` at line ${ev.line}. ${external.name} is an outside service, so what happens there is not part of this project.`,
           kind: 'external-call',
           nodeId: target,
           componentId: this.g.has(external.id) ? external.id : a.componentId,
@@ -1690,15 +1418,17 @@ export class FlowWalker {
     if (!match) {
       if (this.opts.side === 'client') {
         this.sg.gap(
+          ev.url ? 'no-server-match' : 'runtime-url',
           ev.url
             ? `No backend route in the analyzed source matches ${method} ${shown} (${node.scope.path}:${ev.line}); the server side of this request is not mapped.`
             : `Request URL at ${node.scope.path}:${ev.line} is computed at runtime; its target is unknown.`,
+          site,
         );
       }
       return;
     }
     if (!match.graph) {
-      this.sg.gap(`Backend route ${match.label} matched the request at ${node.scope.path}:${ev.line}, but ${match.reason ?? 'its flow is not available'}.`);
+      this.sg.gap('no-server-match', `Backend route ${match.label} matched the request at ${node.scope.path}:${ev.line}, but ${match.reason ?? 'its flow is not available'}.`, site);
       return;
     }
     // --- splice the backend route's steps into this flow --------------------------
@@ -1737,7 +1467,7 @@ export class FlowWalker {
         if (id) this.sg.link(id, back.id, 'error');
       }
     }
-    for (const gap of route.gaps) this.sg.gap(`Server (${route.routeLabel}): ${gap}`);
+    for (const g of route.gaps) this.sg.gap(g.kind, `Server (${route.routeLabel}): ${g.text}`, g.ref);
     this.sg.tails = [{ id: back.id, kind: 'normal' }];
   }
 
@@ -1817,7 +1547,6 @@ export class FlowWalker {
     const a = this.acting(node);
     const located = Number.isFinite(r.catchLine);
     const site = this.ref(node.scope.path, located ? r.catchLine : r.tryLine, located ? r.catchLine : r.tryLine, node.scope.qualifiedName);
-    // NOTE: query/focus.ts parses "try block of `X` (line N) throws, its catch block runs (from line M): `text`"
     const how = !located ? ' The exact location of the catch block could not be determined.' : r.exact ? '' : ` The catch block was located by ${r.locatedBy ?? 'its first statement'}.`;
     const init: StepInit = {
       title: 'Handle the error (catch block)',
@@ -1837,42 +1566,20 @@ export class FlowWalker {
     return step;
   }
 
-  /**
-   * Nearest enclosing try/catch for an error raised at `line` in `node`: walks up the call tree,
-   * using the call-site line in each ancestor to check it lies inside that ancestor's try block.
-   */
-  private caughtBy(node: TNode, line: number | null, thrown: string | null): { node: TNode; region: CatchRegion } | null {
-    let l = line;
-    const thrownSym = thrown ? this.p.symbolsNamed(thrown).find((s) => s.kind === 'class') : undefined;
-    const matches = (r: CatchRegion) =>
-      !r.types || !thrown || r.types.includes(thrown) || (!!thrownSym?.signature && r.types.some((t) => new RegExp(`\\b${t}\\b`).test(thrownSym.signature!)));
-    const inTry = (r: CatchRegion, at: number) => (r.exact ? at >= r.tryLine && at <= r.tryEnd : at > r.tryLine && at < r.catchLine);
-    for (let n: TNode | null = node; n; n = n.parent) {
-      // code inside a catch body is not protected by the handlers of the same try statement
-      const inHandler = l !== null && n.regions.some((x) => l! >= x.catchLine && l! <= x.endLine);
-      if (!inHandler) {
-        const r = n.regions.find((x) => (l === null || inTry(x, l)) && matches(x));
-        if (r) return { node: n, region: r };
-      }
-      l = n.callLine;
-    }
-    return null;
-  }
-
   private linkErrorHandler(step: FlowStep, node: TNode, forwarded: boolean, condition?: string): void {
     if (!forwarded) {
-      const caught = this.caughtBy(node, step.ref?.startLine ?? null, errorName(step.outputs ?? step.title.replace(/^Throw /, 'new ')));
+      const caught = caughtBy(this.p, node, step.ref?.startLine ?? null, errorName(step.outputs ?? step.title.replace(/^Throw /, 'new ')));
       if (caught) {
-        const target = this.catchStep(caught.node, caught.region, { primary: !step.isSubstep, frameStepId: null });
+        const target = this.catchStep(caught.frame, caught.region, { primary: !step.isSubstep, frameStepId: null });
         if (target.id !== step.id) this.sg.link(step.id, target.id, 'error', condition);
-        step.description += ` It is caught by the catch block in \`${caught.node.scope.qualifiedName}\` (try at line ${caught.region.tryLine}).`;
+        step.description += ` It is caught by the catch block in \`${caught.frame.scope.qualifiedName}\` (try at line ${caught.region.tryLine}).`;
         return;
       }
     }
     if (this.opts.side !== 'server') return;
     const handler = this.pickErrorHandler(node.scope.path);
     if (!handler) return;
-    if (!this.errorHandlerStepId) {
+    if (!this.sg.errorHandlerStepId) {
       const scope = this.p.scope(handler.symbolId);
       const nodeId = this.g.nodeFor(scope ? handler.symbolId : null, handler.path);
       const ref = scope ? this.scopeRef(scope) : this.ref(handler.path, handler.line, handler.line);
@@ -1887,9 +1594,9 @@ export class FlowWalker {
         concepts: cleanConcepts(['error-handling', 'middleware']),
         evidence: { status: 'source-confirmed', method: 'deterministic', refs: [ref], rationale: 'Error-handling middleware registered in the project.' },
       });
-      this.errorHandlerStepId = s.id;
+      this.sg.errorHandlerStepId = s.id;
     }
-    this.sg.link(step.id, this.errorHandlerStepId, 'error', condition);
+    this.sg.link(step.id, this.sg.errorHandlerStepId, 'error', condition);
   }
 
   private handlerStatus(symbolId: string): string | null {
@@ -1939,67 +1646,18 @@ function itemLabel(it: TItem): string {
   }
 }
 
-/** "return res.status(404).json(x)" -> "res.status(404).json(x)" */
-export function stripKeyword(text: string): string {
-  let t = text.trim();
-  for (let i = 0; i < 3; i++) t = t.replace(/^(return|await|yield|raise|throw|new)\s+/, '');
-  return t;
+/**
+ * Answers the parser recorded on a line that already has a step: a response call, a raise, the exit of a branch, or
+ * a helper of the project that sends the answer.
+ */
+function answeredLines(events: FactEvent[]): (ev: ResponseEvent) => boolean {
+  const lines = new Set<number | null>(events.filter((e) => e.type === 'throw' || e.type === 'call').map((e) => e.line));
+  const exits = events.filter((e): e is BranchEvent => e.type === 'branch' && (e.outcome === 'return' || e.outcome === 'throw'));
+  return (ev) => lines.has(ev.line) || exits.some((b) => ev.line >= b.line && ev.line <= b.line + 6 && (b.statusCode ?? extractStatusCode(b.outcomeText) ?? null) === ev.status);
 }
 
 function pushUnique(list: string[], v: string): void {
   if (v && !list.includes(v)) list.push(v);
-}
-
-/**
- * Early-exit branches carry their outcome text ("res.status(400).json(...)", "new ValidationError()");
- * the matching response call / throw inside the branch body is represented by the branch's
- * alternate step and must not also appear on the primary path. Also returns the line of each
- * matched exit statement (the end of the branch body when the parser recorded no ranges).
- */
-function consumedByBranches(events: FactEvent[]): { consumed: Set<FactEvent>; exitLines: Map<BranchEvent, number> } {
-  const consumed = new Set<FactEvent>();
-  const exitLines = new Map<BranchEvent, number>();
-  const norm = (s: string) => stripCallChain(s).toLowerCase();
-  const squash = (s: string) => s.replace(/\s+/g, '').replace(/^(throw|raise)/, '');
-  for (const b of events) {
-    if (b.type !== 'branch' || (b.outcome !== 'return' && b.outcome !== 'throw')) continue;
-    const outcome = b.outcomeText ? norm(stripKeyword(b.outcomeText)) : null;
-    const branchStatus = b.statusCode ?? extractStatusCode(b.outcomeText);
-    let matchedLine: number | null = null;
-    for (const e of events) {
-      if (e === b || e.line === null || e.line < b.line || e.line > b.line + 6 || consumed.has(e)) continue;
-      if (matchedLine !== null && e.line !== matchedLine) break;
-      if (e.type === 'call' && !e.target) {
-        const callee = norm(e.callee);
-        let matches = outcome
-          ? outcome === callee || outcome.startsWith(callee)
-          : b.outcome === 'return' && /^(res|response|reply|ctx)\./.test(callee);
-        const callStatus = extractStatusCode(`${e.callee} ${e.args ?? ''}`);
-        if (matches && branchStatus !== undefined && callStatus !== undefined && branchStatus !== callStatus) matches = false;
-        if (matches) {
-          consumed.add(e);
-          matchedLine = e.line;
-          exitLines.set(b, e.line);
-        }
-      } else if (e.type === 'throw' && b.outcome === 'throw') {
-        const t = squash(e.text);
-        const o = squash(b.outcomeText ?? '');
-        if (!o || t.includes(o) || o.includes(t)) {
-          consumed.add(e);
-          exitLines.set(b, e.line);
-          break;
-        }
-      }
-    }
-  }
-  return { consumed, exitLines };
-}
-
-/** true when `word` occurs in `text` as a whole identifier */
-function wordIn(word: string, text: string): boolean {
-  if (!word || !text) return false;
-  const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(^|[^\\w$])${esc}($|[^\\w$])`).test(text);
 }
 
 /** a data access recorded for a transaction wrapper itself (better-sqlite3 `db.transaction(fn)`, raw `BEGIN`) */
@@ -2008,15 +1666,8 @@ function isTransactionMarker(ev: DataEvent): boolean {
   return /^(transaction|begin|begin\s+(transaction|immediate|exclusive|deferred)|start\s+transaction|\$transaction|atomic|transaction\.atomic)\s*;?$/i.test(s);
 }
 
-/** label of an arm as shown on its transition */
-function armLabel(cond: CondInfo, arm: ArmInfo): string {
-  const l = arm.label.trim();
-  if (!l || l === 'then' || (cond.kind === 'exit-branch' && l === cond.condition)) return cond.condition;
-  return l;
-}
-
 /** source lines of the items of some entries */
-function entryLines(entries: Entry[]): number[] {
+function entryLines(entries: Entry<TItem>[]): number[] {
   const out: number[] = [];
   for (const e of entries) {
     if (e.t === 'item') {
@@ -2025,126 +1676,4 @@ function entryLines(entries: Entry[]): number[] {
     else out.push(e.info.start);
   }
   return out;
-}
-
-type Box = { kind: 'cond'; cond: CondInfo; s: number; e: number } | { kind: 'try'; info: TryInfo; s: number; e: number };
-
-/** Group the (line-ordered) items of a scope by the conditionals and try statements that contain them. */
-function buildEntries(items: TItem[], conds: CondInfo[], tries: TryInfo[]): Entry[] {
-  const boxes: Box[] = [
-    ...conds.map((c): Box => ({ kind: 'cond', cond: c, s: c.line, e: c.end })),
-    ...tries.map((t): Box => ({ kind: 'try', info: t, s: t.start, e: t.end })),
-  ];
-  return structure(items, boxes);
-}
-
-function structure(items: TItem[], boxes: Box[]): Entry[] {
-  if (!boxes.length || !items.length) return items.map((item) => ({ t: 'item', item }));
-  const sorted = [...boxes].sort((a, b) => a.s - b.s || b.e - b.s - (a.e - a.s));
-  const top: Box[] = [];
-  for (const b of sorted) {
-    if (top.some((t) => b.s >= t.s && b.s <= t.e)) continue; // nested in (or overlapping) a box already taken
-    top.push(b);
-  }
-  const out: (Entry | null)[] = [];
-  const buckets = new Map<Box, TItem[]>();
-  const slot = new Map<Box, number>();
-  for (const item of items) {
-    const line = item.ev.line;
-    const box = line === null ? undefined : top.find((b) => line >= b.s && line <= b.e);
-    if (!box) {
-      out.push({ t: 'item', item });
-      continue;
-    }
-    if (!buckets.has(box)) {
-      buckets.set(box, []);
-      slot.set(box, out.length);
-      out.push(null);
-    }
-    buckets.get(box)!.push(item);
-  }
-  for (const [box, its] of buckets) {
-    const inner = sorted.filter((b) => b !== box && b.s >= box.s && b.e <= box.e);
-    out[slot.get(box)!] = box.kind === 'cond' ? condEntry(box.cond, its, inner) : tryEntry(box.info, its, inner);
-  }
-  return out.filter((e): e is Entry => e !== null);
-}
-
-const within = (boxes: Box[], s: number, e: number) => boxes.filter((b) => b.s >= s && b.e <= e);
-
-function condEntry(cond: CondInfo, items: TItem[], inner: Box[]): Entry {
-  const pre: TItem[] = [];
-  const unknown: TItem[] = [];
-  const armItems = cond.arms.map(() => [] as TItem[]);
-  for (const item of items) {
-    if (item.t === 'fact' && item.ev === cond.branch) continue; // represented by the decision itself
-    const line = item.ev.line!;
-    let hits = cond.arms.map((a, i) => (line >= a.startLine && line <= a.endLine ? i : -1)).filter((i) => i >= 0);
-    // `} else if (x) {`: the line ends one arm and starts the next; it belongs to the arm it starts
-    if (hits.length > 1) {
-      const starting = hits.filter((i) => cond.arms[i].startLine === line);
-      if (starting.length === 1 && hits.every((i) => starting.includes(i) || cond.arms[i].endLine === line)) hits = starting;
-    }
-    if (!hits.length || (line === cond.line && conditionPart(item, cond, cond.arms[hits[0]]))) {
-      pre.push(item);
-      continue;
-    }
-    if (hits.length > 1) {
-      unknown.push(item);
-      continue;
-    }
-    armItems[hits[0]].push(item);
-  }
-  return {
-    t: 'cond',
-    cond,
-    pre: pre.map((item) => ({ t: 'item', item })),
-    arms: cond.arms.map((arm, i) => ({ arm, body: structure(armItems[i], within(inner, arm.startLine, arm.endLine)) })),
-    unknown: unknown.map((item) => ({ t: 'item', item })),
-  };
-}
-
-/**
- * Is an item on the condition's own line part of evaluating the condition (runs before the decision)
- * rather than part of the first arm? Decided by where its name occurs (condition vs. exit expression)
- * and by whether the arm's body continues on later lines.
- */
-function conditionPart(item: TItem, cond: CondInfo, arm: ArmInfo): boolean {
-  const multiLine = arm.endLine > cond.line || arm.startLine > cond.line;
-  const outcome = cond.branch?.outcomeText ?? '';
-  // a call whose arguments contain the whole conditional (`setError(err instanceof Error ? a : b)`) always runs
-  const squash = (s: string) => s.replace(/\s+/g, '');
-  if (item.t !== 'fact' && item.ev.args && cond.condition && squash(item.ev.args).includes(squash(cond.condition))) return true;
-  if (item.t === 'fact') {
-    if (item.ev.type === 'throw') return false;
-    if (item.ev.type === 'branch') return true;
-    if (multiLine) return true;
-    return !(/\(/.test(outcome) && !/\(/.test(cond.condition));
-  }
-  const name = calleeName(item.ev.callee);
-  const inCond = wordIn(name, cond.condition);
-  const inOut = wordIn(name, outcome);
-  if (inCond && !inOut) return true;
-  if (inOut && !inCond) return false;
-  return multiLine ? true : inCond;
-}
-
-function tryEntry(info: TryInfo, items: TItem[], inner: Box[]): Entry {
-  const body: TItem[] = [];
-  const fin: TItem[] = [];
-  const handlers = info.catches.map(() => [] as TItem[]);
-  for (const item of items) {
-    const line = item.ev.line!;
-    const k = info.catches.findIndex((r) => Number.isFinite(r.catchLine) && line >= r.catchLine && line <= r.endLine);
-    if (k >= 0) handlers[k].push(item);
-    else if (info.fin && line >= info.fin.startLine && line <= info.fin.endLine) fin.push(item);
-    else body.push(item);
-  }
-  return {
-    t: 'try',
-    info,
-    body: structure(body, within(inner, info.start, info.bodyEnd)),
-    catches: info.catches.map((region, i) => ({ region, body: structure(handlers[i], Number.isFinite(region.catchLine) ? within(inner, region.catchLine, region.endLine) : []) })),
-    fin: info.fin ? structure(fin, within(inner, info.fin.startLine, info.fin.endLine)) : [],
-  };
 }

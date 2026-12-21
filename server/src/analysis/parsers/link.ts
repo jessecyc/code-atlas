@@ -6,29 +6,43 @@
  *  3. resolves pending handler references (route / job / CLI / UI / consumer callbacks),
  *  4. resolves calls to symbol ids (same file, imports, module-qualified calls,
  *     this./self. methods incl. base classes, typed fields / instances),
- *  5. substitutes imported string constants (topics, URLs), infers SQL drivers for
- *     data access through imported db handles, marks redis lists used as queues,
- *     and propagates URLs through simple HTTP wrapper functions.
+ *  5. substitutes imported string constants (topics), infers SQL drivers for data access
+ *     through imported db handles, marks redis lists used as queues,
+ *  6. follows values across functions and files for the steps in their own modules: web
+ *     addresses (requests.ts), answers (answers.ts), started programs (programs.ts),
+ *     AI calls (aiCalls.ts), controls (controls.ts), served imports (servedImports.ts).
  *
  * Everything here is static inference over parsed syntax; nothing is executed.
  */
-import type { ParsedFile, ParsedHttpCall, ParsedMessaging, ParsedRoute, SymbolInfo } from '@codeatlas/shared';
-import { joinRoutePath, pushUnique, symId, uniqueQName } from './common.js';
-import type { FileLink, ImportBinding, MountMeta, ParseUnit, RouteMeta } from './linkTypes.js';
-import { PY_STDLIB, isNodeBuiltin } from './resolve.js';
+import type { ManifestInfo, ParsedDataAccess, ParsedFile, ParsedMessaging, ParsedRoute, SymbolInfo } from '@codeatlas/shared';
+import { settleAiCalls } from './aiCalls.js';
+import { settleAnswers } from './answers.js';
+import type { CallSite, PackageOrigin, Project } from './callers.js';
+import { joinRoutePath, pushUnique, returnTypeOf, symId, uniqueQName } from './common.js';
+import { USER_EVENTS } from './controlTypes.js';
+import { settleControls } from './controls.js';
+import type { FileLink, ImportBinding, MountMeta, MutationTarget, ParseUnit, RouteMeta } from './linkTypes.js';
+import { PackageTracer } from './packages.js';
+import { settleStarts } from './programs.js';
+import { settleRequests } from './requests.js';
+import { PY_STDLIB, isNodeBuiltin, type ResolverContext } from './resolve.js';
+import { servedImports } from './servedImports.js';
+import { ValueReader, openPlace, textVal, type NameResolver, type Place, type Val } from './values.js';
 
-interface Unit {
+export interface Unit {
   pf: ParsedFile;
   link: FileLink;
   byQName: Map<string, SymbolInfo>;
   byId: Map<string, SymbolInfo>;
 }
 
-type Ref =
+export type Ref =
   | { kind: 'symbol'; unit: Unit; sym: SymbolInfo }
   | { kind: 'module'; unit: Unit }
   | { kind: 'instance'; unit: Unit; cls: SymbolInfo }
   | { kind: 'var'; unit: Unit; name: string }
+  /** the object a project function returns: `const actions = useActions()` */
+  | { kind: 'result'; unit: Unit; of: SymbolInfo }
   | { kind: 'defaultObject'; unit: Unit };
 
 const MAX_DEPTH = 12;
@@ -73,10 +87,17 @@ function isClassLike(u: Unit, s: SymbolInfo): boolean {
   return s.kind === 'class' || (s.kind === 'component' && (u.link.classBases.has(s.qualifiedName) || u.link.classFields.has(s.qualifiedName) && [...u.byQName.keys()].some((q) => q.startsWith(`${s.qualifiedName}.`) && u.byQName.get(q)?.kind === 'method')));
 }
 
-export class Linker {
+export class Linker implements Project, NameResolver {
   private readonly units = new Map<string, Unit>();
+  private readonly packages = new PackageTracer(this);
+  private callers: Map<string, CallSite[]> | null = null;
+  readonly values = new ValueReader(this);
+  readonly quotes = this.values.withGap('…');
 
-  constructor(list: ParseUnit[]) {
+  constructor(
+    list: ParseUnit[],
+    readonly context: ResolverContext,
+  ) {
     for (const pu of list) {
       const u: Unit = { pf: pu.parsed, link: pu.link, byQName: new Map(), byId: new Map() };
       this.index(u);
@@ -98,13 +119,21 @@ export class Linker {
     this.composeRoutes();
     this.renameSynthetic();
     this.resolvePendingRefs();
+    servedImports(this);
+    settleAiCalls(this); // before the calls: a recognised call is not "unresolved"
     this.resolveCalls();
     this.classifyReceivers();
     this.resolveMainCalls();
     this.substituteConsts();
     this.fixVia();
+    this.confirmTransactions();
     this.redisQueues();
-    this.httpWrappers();
+    settleRequests(this);
+    settleAnswers(this);
+    settleStarts(this);
+    settleControls(this);
+    this.groupCommands();
+    for (const u of this.units.values()) markDeletions(u.pf.dataAccess);
   }
 
   // -------------------------------------------------------------------------
@@ -123,10 +152,11 @@ export class Linker {
         if (sym) return { kind: 'symbol', unit: u, sym };
       }
       const inst = u.link.instances.get(s)?.get(name);
-      if (inst) {
-        const r = this.classRef(u, inst, s, depth + 1);
-        if (r) return r;
-      }
+      const r = inst ? this.classRef(u, inst, s, depth + 1) ?? this.resultRef(u, inst, s, depth + 1) : null;
+      if (r) return r;
+      const taken = u.link.takenOut.get(s)?.get(name);
+      const from = taken ? this.resultRef(u, taken.callee, s, depth + 1) : null;
+      if (taken && from) return this.member(from, taken.key, depth + 1);
     }
     const top = u.byQName.get(name);
     if (top) return { kind: 'symbol', unit: u, sym: top };
@@ -145,6 +175,12 @@ export class Linker {
     }
     if (u.link.moduleVars.has(name)) return { kind: 'var', unit: u, name };
     return null;
+  }
+
+  /** What `useActions()` hands back, when that function returns an object of things made inside it. */
+  private resultRef(u: Unit, callee: string, scope: SymbolInfo | null, depth: number): Ref | null {
+    const r = this.resolveExpr(u, callee, scope, depth + 1);
+    return r?.kind === 'symbol' && r.unit.link.returnedMembers.has(r.sym) ? { kind: 'result', unit: r.unit, of: r.sym } : null;
   }
 
   /**
@@ -255,6 +291,10 @@ export class Linker {
       }
       case 'instance':
         return this.lookupMethod(r.unit, r.cls, name, depth + 1);
+      case 'result': {
+        const made = r.unit.link.returnedMembers.get(r.of)?.get(name);
+        return made ? this.resolveExpr(r.unit, made, r.of, depth + 1) : null;
+      }
       case 'var': {
         const inst = r.unit.link.instances.get(null)?.get(r.name);
         if (inst) {
@@ -301,7 +341,7 @@ export class Linker {
     return r;
   }
 
-  private enclosingClass(u: Unit, scope: SymbolInfo | null): SymbolInfo | null {
+  enclosingClass(u: Unit, scope: SymbolInfo | null): SymbolInfo | null {
     for (let s = scope; s; s = this.parentOf(u, s)) if (isClassLike(u, s)) return s;
     return null;
   }
@@ -309,6 +349,8 @@ export class Linker {
   /** Resolve a callee text (as recorded in ParsedCall.callee) to a reference. */
   private resolveCallee(u: Unit, callee: string, scope: SymbolInfo | null): Ref | null {
     const c = callee.replace(/^new /, '').replace(/^await /, '');
+    const mutation = this.mutationOf(u, c, scope);
+    if (mutation) return mutation;
     if (c === 'cls' || c === 'self.__class__' || c === 'this.constructor') {
       const cls = this.enclosingClass(u, scope);
       return cls ? { kind: 'symbol', unit: u, sym: cls } : null;
@@ -341,6 +383,32 @@ export class Linker {
     }
     if (/[()[\]]/.test(c)) return null;
     return this.resolveExpr(u, c, scope, 0);
+  }
+
+  /** `save.mutate()`: the request function given to the mutation hook, also through a hook of the project. */
+  private mutationOf(u: Unit, callee: string, scope: SymbolInfo | null): Ref | null {
+    const [, base, key, run] = /^([\w$]+)(?:\.([\w$]+))?\.(mutate|mutateAsync|trigger)$/.exec(callee) ?? [];
+    for (let s = scope; ; s = s && this.parentOf(u, s)) {
+      const target = u.link.mutations.get(s)?.get(callee);
+      if (target) return this.mutationTarget(u, target, s);
+      const made = base ? u.link.instances.get(s)?.get(base) : undefined;
+      const taken = base && !key ? u.link.takenOut.get(s)?.get(base) : undefined;
+      if (made && !key) return this.mutationTarget(u, { hook: made }, s);
+      // const { cancel } = useJobActions(): useJobActions returns { cancel } and keeps the mutation under that name
+      const member = made && key ? { callee: made, key } : taken;
+      const from = member ? this.resultRef(u, member.callee, s, 1) : null;
+      const name = member && from?.kind === 'result' ? from.unit.link.returnedMembers.get(from.of)?.get(member.key) : undefined;
+      if (name && from?.kind === 'result') return this.mutationOf(from.unit, `${name}.${run}`, from.of);
+      if (!s) return null;
+    }
+  }
+
+  private mutationTarget(u: Unit, target: MutationTarget, scope: SymbolInfo | null): Ref | null {
+    if ('symbol' in target) return { kind: 'symbol', unit: u, sym: target.symbol };
+    if ('expr' in target) return this.resolveExpr(u, target.expr, scope, 1);
+    const hook = this.resolveExpr(u, target.hook, scope, 1);
+    const inner = hook?.kind === 'symbol' ? hook.unit.link.mutationHooks.get(hook.sym) : undefined;
+    return hook?.kind === 'symbol' && inner && !('hook' in inner) ? this.mutationTarget(hook.unit, inner, hook.sym) : null;
   }
 
   private fieldType(u: Unit, cls: SymbolInfo, field: string, depth: number): Ref | null {
@@ -417,14 +485,18 @@ export class Linker {
       const pfx = prefixesOf(key, new Set());
       for (const meta of node.metas) {
         if (/^\^|^\/\^|[()]/.test(meta.rawPath)) continue; // regex paths are left as written
+        const own = meta.route;
+        const [ownMiddleware, ownShared] = [own.middleware, own.sharedMiddleware ?? 0];
         pfx.forEach((p, i) => {
+          const shared = p.middleware.length + ownShared;
+          const guarded = { middleware: [...p.middleware, ...ownMiddleware], ...(shared ? { sharedMiddleware: shared } : {}) };
           const own = p.override && meta.ownPrefixOverridable ? '' : meta.ownPrefix;
           const path = p.prefix || own ? joinRoutePath(p.prefix, own, meta.rawPath) : meta.rawPath;
           if (i === 0) {
             meta.route.path = path;
-            meta.route.middleware = [...p.middleware, ...meta.route.middleware];
+            Object.assign(meta.route, guarded);
           } else {
-            const clone: ParsedRoute = { ...meta.route, path, middleware: [...p.middleware, ...meta.route.middleware] };
+            const clone: ParsedRoute = { ...meta.route, path, ...guarded };
             node.unit.pf.routes.push(clone);
           }
         });
@@ -532,6 +604,7 @@ export class Linker {
       for (const meta of u.link.calls) {
         const id = this.callableId(this.resolveCallee(u, meta.call.callee, meta.scope));
         if (id) meta.call.resolvedSymbolId = id;
+        this.resolvePassed(u, meta);
         const owner = meta.scope ? u.byId.get(meta.scope.id) ?? meta.scope : null;
         if (!owner) continue;
         if (id) pushUnique(owner.calls, id, 200);
@@ -540,6 +613,20 @@ export class Linker {
         }
       }
     }
+  }
+
+  /**
+   * Project functions given as arguments: `sse(work)`, `pool.map(one, items)`, `run({ onDone: finish })`. A handler for
+   * a click is left out: it runs when the person clicks, not when this call is made.
+   */
+  private resolvePassed(u: Unit, meta: FileLink['calls'][number]): void {
+    if (/(^|\.)addEventListener$/.test(meta.call.callee)) return;
+    const passes = (meta.references ?? []).flatMap(({ index, name, expr }) => {
+      if (name && /^on/i.test(name) && USER_EVENTS.has(name.slice(2).toLowerCase())) return [];
+      const r = this.resolveCallee(u, expr, meta.scope);
+      return r?.kind === 'symbol' && /^(function|method|route-handler)$/.test(r.sym.kind) ? [{ index, name, symbolId: r.sym.id }] : [];
+    });
+    if (passes.length) meta.call.passes = passes;
   }
 
   /** Builtins / standard-library calls that would only add noise to unresolvedCalls. */
@@ -619,7 +706,7 @@ export class Linker {
     return this.classifyType(unit, type, receiver);
   }
 
-  private instanceTypeText(u: Unit, name: string, scope: SymbolInfo | null): string | null {
+  instanceTypeText(u: Unit, name: string, scope: SymbolInfo | null): string | null {
     for (let s = scope; s; s = this.parentOf(u, s)) {
       const t = u.link.instances.get(s)?.get(name);
       if (t) return t;
@@ -627,7 +714,7 @@ export class Linker {
     return u.link.instances.get(null)?.get(name) ?? null;
   }
 
-  private fieldTypeText(u: Unit, cls: SymbolInfo, field: string, depth: number): { unit: Unit; type: string } | null {
+  fieldTypeText(u: Unit, cls: SymbolInfo, field: string, depth: number): { unit: Unit; type: string } | null {
     if (depth > 4) return null;
     const t = u.link.classFields.get(cls.qualifiedName)?.get(field);
     if (t) return { unit: u, type: t };
@@ -641,7 +728,7 @@ export class Linker {
     return null;
   }
 
-  private isExternalSpec(u: Unit, spec: string): boolean {
+  isExternalSpec(u: Unit, spec: string): boolean {
     return u.pf.imports.some((i) => i.specifier === spec && i.isExternal && !i.resolvedPath);
   }
 
@@ -703,6 +790,18 @@ export class Linker {
     if (dm) return models.has(dm) || this.usesMongoose(t);
     for (const sp of t.link.starExports) if (sp && this.isModelExport(sp, imported, method, depth + 1)) return true;
     return false;
+  }
+
+  /** `app.add_typer(ingest.app, name="ingest")`: the commands of that app are typed after "ingest". */
+  private groupCommands(): void {
+    for (const u of this.units.values()) {
+      for (const { expr, name } of u.link.commandGroups) {
+        const r = this.resolveCallee(u, expr, null);
+        const owner = r?.unit ?? u;
+        const app = r?.kind === 'var' ? r.name : r?.kind === 'symbol' ? r.sym.name : expr;
+        for (const c of owner.link.commandApps) if (c.app === app) c.command.parent = name;
+      }
+    }
   }
 
   private resolveMainCalls(): void {
@@ -791,33 +890,144 @@ export class Linker {
     }
   }
 
-  private httpWrappers(): void {
-    const wrappers = new Map<string, FileLink['httpWrappers'][number]>();
-    for (const u of this.units.values()) for (const w of u.link.httpWrappers) wrappers.set(w.symbol.id, w);
-    if (!wrappers.size) return;
+  /** `db.transaction(fn)` counts as a database write only when a database driver is known: here, or in an imported file. */
+  private confirmTransactions(): void {
     for (const u of this.units.values()) {
-      for (const meta of u.link.calls) {
-        const id = meta.call.resolvedSymbolId;
-        const w = id ? wrappers.get(id) : undefined;
-        if (!w || meta.call.fromSymbolId === id) continue;
-        const arg = meta.argTexts?.[w.urlParamIndex];
-        if (arg === null || arg === undefined) continue;
-        const url = w.urlTemplate.split('\u0000').join(arg);
-        const method = w.methodFromArgs ? meta.methodLiteral ?? w.method ?? 'GET' : w.method ?? 'GET';
-        if (u.pf.httpCalls.some((h) => h.line === meta.call.line && h.url === url)) continue;
-        const fact: ParsedHttpCall = { method, url, line: meta.call.line, via: w.via, fromSymbolId: meta.call.fromSymbolId };
-        u.pf.httpCalls.push(fact);
-      }
+      if (!u.link.pendingTransactions.length) continue;
+      const driver = this.importedDriver(u, new Set(), 0);
+      if (driver) for (const fact of u.link.pendingTransactions) fact.via = driver;
+      else u.pf.dataAccess = u.pf.dataAccess.filter((d) => !u.link.pendingTransactions.includes(d));
     }
   }
-}
 
-/** Return type from a recorded signature: `(...) -> "X"`, `-> Optional[X]`, `(...): Promise<X>`. */
-function returnTypeOf(sig: string): string | null {
-  const py = /->\s*(?:Optional\[)?['"]?([A-Za-z_][\w.]*)['"]?\]?\s*$/.exec(sig);
-  if (py) return py[1];
-  const tsm = /\)\s*:\s*(?:Promise<)?([A-Za-z_$][\w$.]*)>?\s*$/.exec(sig);
-  return tsm ? tsm[1] : null;
+  private importedDriver(u: Unit, seen: Set<Unit>, depth: number): string | null {
+    if (u.link.sqlDriver && !/mongo/.test(u.link.sqlDriver)) return u.link.sqlDriver;
+    if (seen.has(u) || depth > 3) return null;
+    seen.add(u);
+    for (const i of u.pf.imports) {
+      const t = i.resolvedPath ? this.units.get(i.resolvedPath) : undefined;
+      const driver = t ? this.importedDriver(t, seen, depth + 1) : null;
+      if (driver) return driver;
+    }
+    return null;
+  }
+
+  /** "package.module:function" of a declared command: the function itself, also when the module only imports it. */
+  resolveScripts(manifest: ManifestInfo): void {
+    for (const s of manifest.scripts) {
+      const fn = /^[\w.]+:([\w.]+)/.exec(s.command.trim())?.[1];
+      const u = s.targetPath ? this.units.get(s.targetPath) : undefined;
+      if (!fn || !u) continue;
+      const target = this.resolveCallee(u, fn, null);
+      s.targetSymbolId = this.callableId(target);
+      if (target?.kind === 'symbol' && s.targetSymbolId) s.targetPath = target.unit.pf.path;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // the project as seen by the steps that follow values across files
+  // -------------------------------------------------------------------------
+
+  get files(): Unit[] {
+    return [...this.units.values()];
+  }
+
+  file(path: string): Unit | undefined {
+    return this.units.get(path);
+  }
+
+  callersOf(symbolId: string): CallSite[] {
+    if (!this.callers) {
+      this.callers = new Map();
+      for (const file of this.units.values()) {
+        for (const meta of file.link.calls) {
+          const id = meta.call.resolvedSymbolId;
+          if (id) this.callers.set(id, [...(this.callers.get(id) ?? []), { meta, file }]);
+        }
+      }
+    }
+    return this.callers.get(symbolId) ?? [];
+  }
+
+  /** Project symbol, module or variable an expression names. */
+  reference(u: Unit, expr: string, scope: SymbolInfo | null): Ref | null {
+    return this.resolveCallee(u, expr, scope);
+  }
+
+  symbolOf(file: FileLink, expr: string, scope: SymbolInfo | null): { file: Unit; symbol: SymbolInfo } | null {
+    const u = this.units.get(file.path);
+    const r = u ? this.resolveCallee(u, expr, scope) : null;
+    return r?.kind === 'symbol' ? { file: r.unit, symbol: r.sym } : null;
+  }
+
+  packageOf(file: FileLink, expr: string, scope: SymbolInfo | null): PackageOrigin | null {
+    const u = this.units.get(file.path);
+    return u ? this.packages.trace(u, expr, scope) : null;
+  }
+
+  creation(file: FileLink, expr: string, scope: SymbolInfo | null): { options: Val; at: Place } | null {
+    const found = this.constant(openPlace(file, scope), expr.split('.'));
+    if (found?.val.k !== 'call' || found.rest.length) return null;
+    const { args, named } = found.val;
+    const options = args.find((a) => a.k === 'object') ?? (named ? { k: 'object' as const, props: named, rest: [] } : null);
+    return options ? { options, at: found.at } : null;
+  }
+
+  /** NameResolver: value of a constant, a class field or an imported name. */
+  constant(at: Place, path: string[]): { val: Val; rest: string[]; at: Place } | null {
+    const u = this.units.get(at.file.path);
+    if (!u) return null;
+    if (path[0] === 'this' || path[0] === 'self' || path[0] === 'cls') {
+      const cls = this.enclosingClass(u, at.scope);
+      const val = cls && path[1] ? u.link.values.get(`${cls.qualifiedName}.${path[1]}`) : undefined;
+      return val ? { val, rest: path.slice(2), at: openPlace(u.link, cls) } : null;
+    }
+    return this.constantIn(u, path, 0);
+  }
+
+  private constantIn(u: Unit, path: string[], depth: number): { val: Val; rest: string[]; at: Place } | null {
+    if (depth > MAX_DEPTH || !path.length) return null;
+    const own = u.link.values.get(path[0]);
+    if (own) return { val: own, rest: path.slice(1), at: openPlace(u.link, null) };
+    const text = u.link.constants.get(path[0]);
+    if (text !== undefined) return { val: textVal(text), rest: path.slice(1), at: openPlace(u.link, null) };
+    for (let k = path.length; k > 0; k--) {
+      const b = u.link.bindings.get(path.slice(0, k).join('.'));
+      const t = b?.resolvedPath ? this.units.get(b.resolvedPath) : undefined;
+      if (!b || !t) continue;
+      const rest = path.slice(k);
+      if (b.imported === '*' || b.imported === '=') return rest.length ? this.exportedConstant(t, rest[0], rest.slice(1), depth + 1) : null;
+      return this.exportedConstant(t, b.imported, rest, depth + 1);
+    }
+    return null;
+  }
+
+  private exportedConstant(t: Unit, name: string, rest: string[], depth: number): { val: Val; rest: string[]; at: Place } | null {
+    if (depth > MAX_DEPTH) return null;
+    if (t.link.lang !== 'js') return this.constantIn(t, [name, ...rest], depth + 1);
+    const e = t.link.exports.get(name);
+    if (e?.reexport) {
+      const tt = e.reexport.resolvedPath ? this.units.get(e.reexport.resolvedPath) : undefined;
+      if (!tt) return null;
+      return e.reexport.imported === '*' ? (rest.length ? this.exportedConstant(tt, rest[0], rest.slice(1), depth + 1) : null) : this.exportedConstant(tt, e.reexport.imported, rest, depth + 1);
+    }
+    const local = e?.local ?? (name === 'default' ? t.link.defaultLocal : null) ?? t.link.defaultMembers.get(name);
+    if (local) return this.constantIn(t, [...local.split('.'), ...rest], depth + 1);
+    for (const sp of t.link.starExports) {
+      const tt = sp ? this.units.get(sp) : undefined;
+      const found = tt ? this.exportedConstant(tt, name, rest, depth + 1) : null;
+      if (found) return found;
+    }
+    return null;
+  }
+
+  /** NameResolver: what a project function returns. */
+  result(at: Place, callee: string): { val: Val; file: FileLink; scope: SymbolInfo } | null {
+    const u = this.units.get(at.file.path);
+    const r = u ? this.resolveCallee(u, callee, at.scope) : null;
+    const val = r?.kind === 'symbol' ? r.unit.link.results.get(r.sym) : undefined;
+    return r?.kind === 'symbol' && val ? { val, file: r.unit.link, scope: r.sym } : null;
+  }
 }
 
 /** Replace symbol ids in every id-carrying field of a ParsedFile. */
@@ -844,4 +1054,13 @@ export function remapIds(pf: ParsedFile, map: Map<string, string>): void {
     c.symbolId = next;
   }
   for (const t of pf.tryRegions ?? []) t.symbolId = m(t.symbolId) ?? t.symbolId;
+}
+
+const DELETING_CALL = /(?:^|\.)(unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|rmtree|remove|removedirs|delete|del|deleteMany|deleteOne|delete_one|delete_many|bulk_delete|findOneAndDelete|findByIdAndDelete|findByIdAndRemove|find_one_and_delete|removeItem|clear|hdel|flushall|flushdb|dropTable|dropTableIfExists|drop_all)(?:$|\()/i;
+/** removing a view or an index loses no data; removing a table does */
+const DELETING_SQL = /^(?:WITH\b.*\)\s*)?(?:DELETE|DROP\s+(?:TABLE|DATABASE|SCHEMA|COLLECTION)|TRUNCATE)\b/i;
+
+/** Removing data is a write that a reader wants to know about by name. */
+function markDeletions(facts: ParsedDataAccess[]): void {
+  for (const d of facts) if (d.kind === 'write' && d.statement && (DELETING_SQL.test(d.statement) || DELETING_CALL.test(d.statement))) d.deletes = true;
 }

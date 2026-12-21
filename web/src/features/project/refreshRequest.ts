@@ -6,7 +6,7 @@
  *  - github / local-path: the sub-folder, sent only when it changed; an empty field sends null, which clears it
  *    (the whole repository / folder is analyzed again).
  */
-import type { ProjectSource, RefreshRequest } from '@codeatlas/shared';
+import type { AnalysisJob, ProjectSource, RefreshRequest, Revision } from '@codeatlas/shared';
 import { checkRef, normalizeSubdir } from './githubUrl';
 
 export interface RefreshFields {
@@ -35,4 +35,10 @@ export function buildRefreshBody(kind: ProjectSource['kind'], input: RefreshFiel
     if (sub.value !== stored) body.subdir = sub.value ? sub.value : null;
   }
   return { body, error: null };
+}
+
+/** What a finished reading means for the reader: compared with the version that was on screen when it began. */
+export function readingOutcome(job: Pick<AnalysisJob, 'revisionId' | 'issues'>, before: Pick<Revision, 'id'> | null): 'new-version' | 'nothing-changed' | 'updated' {
+  if (job.issues.some((i) => i.code === 'source-unchanged')) return 'nothing-changed';
+  return job.revisionId && job.revisionId !== before?.id ? 'new-version' : 'updated';
 }

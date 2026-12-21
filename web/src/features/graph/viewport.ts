@@ -1,24 +1,20 @@
 /**
- * Pure viewport math for the architecture canvas (no React Flow, no DOM) so it can be unit tested.
- *
- *  - fitViewport: the classic "fit everything" transform.
- *  - readableViewport: the automatic view used on first load and after lens/level changes. It fits the
- *    whole map only when node titles stay readable (READABLE_ZOOM); otherwise it keeps that zoom and
- *    starts where the layered layout starts (left edge for left-to-right maps, top edge for top-down
- *    maps), so the first impression is a legible part of the map instead of an illegible thumbnail.
- *    The rest stays reachable through the minimap, panning and "Fit" (F).
- *  - partsOutsideView: honest counter of drawn parts whose centre is outside the current view.
+ * Which part of the diagram is shown at first (no page needed): all of it when its texts stay readable that way, else
+ * its beginning at the smallest readable size, around the first box. "Show all" always shows everything. A box that is
+ * opened is shown with everything that came out of it.
  */
 import type { LayoutDirection, LayoutResult } from './types';
 
-/** Node titles are 13.5px; at 0.82 they render at about 11px, the smallest size treated as readable. */
-export const READABLE_ZOOM = 0.82;
-/** Never zoom an automatic view in beyond this (small maps would otherwise look oversized). */
-export const MAX_FIT_ZOOM = 1.25;
-/** Lower bound for "fit everything" (matches the canvas minZoom). */
-export const MIN_FIT_ZOOM = 0.06;
-/** Margin kept around the content, as a fraction of the canvas size on each side. */
+/** The smallest text in a box is 13 px; smaller than 12 px it is not readable. */
+export const READABLE_ZOOM = 12 / 13;
+/** small diagrams are not blown up */
+const MAX_FIT_ZOOM = 1.15;
+/** the smallest size the canvas allows */
+export const MIN_ZOOM = 0.06;
+/** free space around the drawing, as a part of the window on each side */
 const PAD = 0.05;
+/** the least free space on each side when a drawing just fits at a readable size */
+const TIGHT = 12;
 
 export interface Bounds {
   x: number;
@@ -30,7 +26,7 @@ export interface Size {
   width: number;
   height: number;
 }
-export interface ViewportValue {
+interface ViewportValue {
   x: number;
   y: number;
   zoom: number;
@@ -38,7 +34,7 @@ export interface ViewportValue {
 
 type LayoutLike = Pick<LayoutResult, 'boxes' | 'absolute' | 'vg'>;
 
-/** Union of the top-level boxes (children are drawn inside their open groups). Null for an empty layout. */
+/** The area all boxes take together; null when nothing is drawn. */
 export function contentBounds(layout: LayoutLike): Bounds | null {
   let minX = Infinity;
   let minY = Infinity;
@@ -64,15 +60,15 @@ function usable(size: Size): { pw: number; ph: number; w: number; h: number } {
   return { pw, ph, w: Math.max(1, size.width - 2 * pw), h: Math.max(1, size.height - 2 * ph) };
 }
 
-/** Zoom at which the whole content fits (before clamping). */
+/** the zoom at which everything just fits */
 export function fitZoom(bounds: Bounds, size: Size): number {
   const u = usable(size);
   return Math.min(u.w / bounds.width, u.h / bounds.height);
 }
 
-/** Transform that shows all of `bounds`, centred. */
-export function fitViewport(bounds: Bounds, size: Size, maxZoom = MAX_FIT_ZOOM): ViewportValue {
-  const zoom = Math.min(maxZoom, Math.max(MIN_FIT_ZOOM, fitZoom(bounds, size)));
+/** Everything, in the middle of the window. */
+export function fitViewport(bounds: Bounds, size: Size): ViewportValue {
+  const zoom = Math.min(MAX_FIT_ZOOM, Math.max(MIN_ZOOM, fitZoom(bounds, size)));
   return {
     x: size.width / 2 - (bounds.x + bounds.width / 2) * zoom,
     y: size.height / 2 - (bounds.y + bounds.height / 2) * zoom,
@@ -81,90 +77,58 @@ export function fitViewport(bounds: Bounds, size: Size, maxZoom = MAX_FIT_ZOOM):
 }
 
 /**
- * Automatic view: fit when readable, else READABLE_ZOOM anchored at the start of the layered layout.
- * `clamped` is true when part of the map is outside the returned view.
+ * The first view of a drawing. When it is too large, it starts where the reading starts (left, or top) and, across, at
+ * `first`: the first box in reading order. A large open box would otherwise fill the window with its empty corner.
  */
-export function readableViewport(
-  bounds: Bounds,
-  size: Size,
-  direction: LayoutDirection,
-  opts: { minZoom?: number; maxZoom?: number } = {},
-): { viewport: ViewportValue; clamped: boolean } {
-  const minZoom = opts.minZoom ?? READABLE_ZOOM;
-  const maxZoom = opts.maxZoom ?? MAX_FIT_ZOOM;
-  if (fitZoom(bounds, size) >= minZoom) return { viewport: fitViewport(bounds, size, maxZoom), clamped: false };
-  const zoom = minZoom;
+export function readableViewport(bounds: Bounds, size: Size, direction: LayoutDirection, first: Bounds = bounds): ViewportValue {
+  if (fitZoom(bounds, size) >= READABLE_ZOOM) return fitViewport(bounds, size);
+  const zoom = READABLE_ZOOM;
   const { pw, ph } = usable(size);
-  const cw = bounds.width * zoom;
-  const ch = bounds.height * zoom;
-  const centreX = (size.width - cw) / 2 - bounds.x * zoom;
-  const centreY = (size.height - ch) / 2 - bounds.y * zoom;
-  const startX = pw - bounds.x * zoom;
-  const startY = ph - bounds.y * zoom;
-  const fitsX = cw + 2 * pw <= size.width;
-  const fitsY = ch + 2 * ph <= size.height;
-  const viewport =
-    direction === 'RIGHT'
-      ? { x: startX, y: fitsY ? centreY : startY, zoom }
-      : { x: fitsX ? centreX : startX, y: startY, zoom };
-  return { viewport, clamped: true };
+  /** the drawing in the middle when it fits, if only just */
+  const fits = (length: number, window: number) => length * zoom + 2 * TIGHT <= window;
+  const middle = (from: number, length: number, window: number) => (window - length * zoom) / 2 - from * zoom;
+  /** along the reading: from its start */
+  const along = (from: number, length: number, window: number, pad: number) => (fits(length, window) ? middle(from, length, window) : pad - from * zoom);
+  /** across the reading: around the first box, without empty space before or after the drawing */
+  const across = (from: number, length: number, window: number, pad: number, box: number, boxLength: number): number => {
+    if (fits(length, window)) return middle(from, length, window);
+    const centred = window / 2 - (box + boxLength / 2) * zoom;
+    return Math.min(pad - from * zoom, Math.max(window - pad - (from + length) * zoom, centred));
+  };
+  return direction === 'RIGHT'
+    ? { x: along(bounds.x, bounds.width, size.width, pw), y: across(bounds.y, bounds.height, size.height, ph, first.y, first.height), zoom }
+    : { x: across(bounds.x, bounds.width, size.width, pw, first.x, first.width), y: along(bounds.y, bounds.height, size.height, ph), zoom };
 }
 
-/** Drawn parts (not open groups) whose centre lies outside the visible area. */
-export function partsOutsideView(layout: LayoutLike, viewport: ViewportValue, size: Size): { outside: number; total: number } {
-  const x0 = -viewport.x / viewport.zoom;
-  const y0 = -viewport.y / viewport.zoom;
-  const x1 = x0 + size.width / viewport.zoom;
-  const y1 = y0 + size.height / viewport.zoom;
-  let outside = 0;
-  let total = 0;
+/** The closed box where reading starts: the leftmost (left to right) or the topmost (top to bottom). */
+export function firstBox(layout: LayoutLike & { direction: LayoutDirection }): Bounds | undefined {
+  const along = layout.direction === 'RIGHT' ? (p: { x: number; y: number }) => [p.x, p.y] : (p: { x: number; y: number }) => [p.y, p.x];
+  let best: Bounds | undefined;
   for (const v of layout.vg.nodes) {
-    if (v.open) continue;
-    const a = layout.absolute.get(v.id);
-    const b = layout.boxes.get(v.id);
-    if (!a || !b) continue;
-    total++;
-    const cx = a.x + b.width / 2;
-    const cy = a.y + b.height / 2;
-    if (cx < x0 || cx > x1 || cy < y0 || cy > y1) outside++;
+    const at = layout.absolute.get(v.id);
+    const box = layout.boxes.get(v.id);
+    if (v.open || !at || !box) continue;
+    const [a, b] = along(at);
+    if (!best || a < along(best)[0] || (a === along(best)[0] && b < along(best)[1])) best = { ...at, width: box.width, height: box.height };
   }
-  return { outside, total };
+  return best;
 }
 
-/**
- * When to apply an automatic view. A request made while the canvas still shows the previous view's
- * layout (lens switch, level change) must wait for the new layout, otherwise it is consumed by the old
- * one and the new map keeps the old viewport ('wait').
- */
-export function decideAutoView(s: {
-  layoutCurrent: boolean;
-  hasNodes: boolean;
-  initialised: boolean;
-  requestSeq: number;
-  handledSeq: number;
-}): 'wait' | 'initial' | 'request' | 'none' {
-  if (!s.layoutCurrent || !s.hasNodes) return 'wait';
-  if (!s.initialised) return 'initial';
-  return s.requestSeq !== s.handledSeq ? 'request' : 'none';
+/** The boxes that are open now and were closed before, the outermost ones only. */
+export function openedSince(before: LayoutLike, after: LayoutLike): string[] {
+  const wasOpen = new Set(before.vg.nodes.filter((v) => v.open).map((v) => v.id));
+  const opened = new Set(after.vg.nodes.filter((v) => v.open && !wasOpen.has(v.id)).map((v) => v.id));
+  return after.vg.nodes.filter((v) => opened.has(v.id) && !(v.parentId && opened.has(v.parentId))).map((v) => v.id);
 }
 
-interface QueryableNode<T> {
-  querySelector(selector: string): T | null;
-}
-
-/** Whether a node element already shows the expected renderer (open group or collapsed card). */
-export function renderedAs<T>(nodeEl: QueryableNode<T>, open: boolean): boolean {
-  return Boolean(nodeEl.querySelector('.ax-group')) === open;
-}
-
-/**
- * Element to focus after expand/collapse: the equivalent toggle when the action came from the in-node
- * button (Show inside -> Collapse, Collapse -> Show inside), so Enter toggles back; else the node itself.
- */
-export function toggleFocusTarget<T>(nodeEl: QueryableNode<T> & T, open: boolean, origin: 'button' | 'node'): T {
-  if (origin === 'button') {
-    const toggle = nodeEl.querySelector(open ? '.ax-group__collapse' : '.ax-node__expand');
-    if (toggle) return toggle;
+/** The area these boxes take together; null when none of them is drawn. */
+export function boundsOf(layout: LayoutLike, ids: readonly string[]): Bounds | null {
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const id of ids) {
+    const at = layout.absolute.get(id);
+    const box = layout.boxes.get(id);
+    if (!at || !box) continue;
+    [left, top, right, bottom] = [Math.min(left, at.x), Math.min(top, at.y), Math.max(right, at.x + box.width), Math.max(bottom, at.y + box.height)];
   }
-  return nodeEl;
+  return Number.isFinite(left) ? { x: left, y: top, width: right - left, height: bottom - top } : null;
 }

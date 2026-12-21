@@ -16,12 +16,16 @@ import fastifyStatic from '@fastify/static';
 // config.ts loads the optional .env file (repository root, or CODEATLAS_ENV_FILE) before it reads any setting
 import { config, configWarnings, dotEnv, type ImportLimits } from './config.js';
 import { createRepos, nowIso, openDatabase } from './db/index.js';
+import { stopAiRuns } from './ai/runs.js';
 import { createJobExecutor } from './jobs/analyze.js';
+import { inProcess, inThread } from './jobs/analysis-thread.js';
 import { JobRunner } from './jobs/runner.js';
-import { recoverInterruptedJobs } from './jobs/service.js';
+import { cleanUpAfterRestart } from './jobs/service.js';
 import { errorBody, registerErrorHandling } from './routes/errors.js';
+import { registerAnalysisPreload } from './routes/helpers.js';
 import { registerRoutes } from './routes/index.js';
 import { isLoopbackHostname, registerSecurity } from './routes/security.js';
+import { MAX_LEFT_OUT_CHARS, UPLOAD_FIELDS } from './routes/upload.js';
 import { BundleCache } from './services/bundles.js';
 import { SettingsService } from './services/settings.js';
 import { errorCode } from './services/telemetry.js';
@@ -52,6 +56,8 @@ export interface BuildOptions {
   logger?: boolean | { level?: string };
   /** run analysis jobs (default true). Tests may disable to inspect queued state. */
   runJobs?: boolean;
+  /** read projects in a thread of their own (default). Tests that replace parts of the analysis need them in this one. */
+  analysisThread?: boolean;
 }
 
 export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance> {
@@ -87,7 +93,9 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
     logController: new LogController({ disableRequestLogging: true }),
   });
 
-  const db = openDatabase(dataDir);
+  const db = openDatabase(dataDir, {
+    onUpgradeCopy: ({ file, from, to }) => app.log.info({ copy: file }, `The database was copied before its upgrade from format ${from} to ${to}. The copy is at ${file}`),
+  });
   const repos = createRepos(db);
   const settings = new SettingsService(repos, serverOpts);
   const bundles = new BundleCache(repos, 4);
@@ -102,7 +110,7 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
     );
   }
 
-  const recovered = recoverInterruptedJobs(ctx);
+  const recovered = await cleanUpAfterRestart(ctx);
   if (recovered) app.log.warn({ count: recovered }, 'marked interrupted analysis jobs as failed (retry available)');
   try {
     repos.system.pruneEvents(90);
@@ -112,13 +120,15 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
 
   registerSecurity(app, serverOpts);
   registerErrorHandling(app);
+  registerAnalysisPreload(app, ctx);
 
   await app.register(multipart, {
     limits: {
       fileSize: serverOpts.limits.maxUploadBytes,
       files: serverOpts.limits.maxFiles,
-      fields: 20,
-      fieldSize: 64 * 1024,
+      fields: UPLOAD_FIELDS.size,
+      // only the list of left-out files can be this long; every other field is refused beyond 32,000 characters
+      fieldSize: MAX_LEFT_OUT_CHARS,
       parts: serverOpts.limits.maxFiles + 25,
       headerPairs: 200,
     },
@@ -169,15 +179,12 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
   });
 
   app.addHook('onClose', async () => {
+    stopAiRuns(ctx, null);
     const pending = await runner.stop();
+    const message = 'CodeAtlas was closed before this project was read. Choose "Try again" to read it.';
     for (const jobId of pending) {
       try {
-        repos.jobs.update(jobId, {
-          status: 'failed',
-          finishedAt: nowIso(),
-          error: 'Server stopped before this analysis started — retry.',
-          message: 'Server stopped before this analysis started — retry.',
-        });
+        repos.jobs.update(jobId, { status: 'failed', finishedAt: nowIso(), error: message, message });
       } catch {
         /* ignore */
       }
@@ -186,7 +193,8 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
     db.close();
   });
 
-  if (opts.runJobs !== false) runner.setExecutor(createJobExecutor(ctx));
+  const threaded = opts.analysisThread ?? !process.env.VITEST;
+  if (opts.runJobs !== false) runner.setExecutor(createJobExecutor(ctx, threaded ? inThread(db.file) : inProcess(repos.projects)));
   return app;
 }
 

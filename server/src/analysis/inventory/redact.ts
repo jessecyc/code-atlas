@@ -262,6 +262,66 @@ export function allowsBareValues(path: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Values beside a secret's name without "key = value": defaults of settings, fallbacks, password fields, login pairs
+// ---------------------------------------------------------------------------
+
+/** os.getenv("DB_PASSWORD", "..."), os.environ.get('API_KEY', default='...'), config.get("token", "..."), env('SECRET', '...') */
+const LOOKUP_DEFAULT =
+  /(\b(?:getenv|environ\.get|environ\.setdefault|env\.get|env\.str|config\.get|settings\.get|getEnv|get_env|env)\s*\(\s*(["'])([^"'\r\n]{1,100})\2\s*,\s*(?:default\s*=\s*)?)(["'`])([^"'`\r\n]{1,500})\4/g;
+/** a literal after ||, ?? or "or": the value used when the setting is missing */
+const FALLBACK = /((?:\|\||\?\?|\bor\b)\s*)(["'`])([^"'`\r\n]{1,500})\2/g;
+/** process.env.API_KEY, process.env["API_KEY"], import.meta.env.X, os.environ["X"], os.environ.get("X"), os.getenv("X") */
+const ENV_REF =
+  /(?:process\.env|import\.meta\.env|os\.environ)(?:\.([A-Za-z_]\w*)\b(?!\s*\()|\[\s*["']([^"'\r\n]+)["']\s*\]|\.get\(\s*["']([^"'\r\n]+)["'])|\b(?:getenv|Deno\.env\.get)\(\s*["']([^"'\r\n]+)["']/g;
+/** "password: ", "const apiKey = ", "DB_PASSWORD =" at the start of what the fallback belongs to */
+const LEADING_KEY = /^\s*(?:(?:export\s+)?(?:const|let|var)\s+)?(["']?)([A-Za-z_$][\w$.-]{0,120})\1\s*(?::(?!:)|=(?![=>]))/;
+/** an <input> tag, possibly over several lines */
+const INPUT_TAG = /<input\b[^>]{0,2000}>/gi;
+const INPUT_PASSWORD_TYPE = /\btype\s*=\s*["']?password\b/i;
+const INPUT_NAME = /\b(?:name|id)\s*=\s*["']?([^"'\s>]{1,200})/gi;
+const INPUT_VALUE = /(\b(?:value|defaultValue)\s*=\s*)(["'])([^"'\r\n]{1,500})\2/i;
+/** auth=("user", "password"), auth=['user', 'password'], HTTPBasicAuth("user", "password") */
+const AUTH_PAIR =
+  /(\b(?:auth|basic_auth|http_auth)\s*=\s*[([]\s*(["'])[^"'\r\n]{0,200}\2\s*,\s*|\b(?:HTTPBasicAuth|HTTPDigestAuth|HTTPProxyAuth|BasicAuth)\s*\(\s*(["'])[^"'\r\n]{0,200}\3\s*,\s*)(["'])([^"'\r\n]{1,500})\4/g;
+
+/** the secret-looking name a fallback on this line belongs to: the setting it falls back from, or the key it is assigned to */
+function fallbackOwner(before: string): string | null {
+  const statement = before.slice(Math.max(before.lastIndexOf(','), before.lastIndexOf(';'), before.lastIndexOf('{')) + 1);
+  ENV_REF.lastIndex = 0;
+  let last: string | null = null;
+  for (let m = ENV_REF.exec(statement); m; m = ENV_REF.exec(statement)) last = m[1] ?? m[2] ?? m[3] ?? m[4] ?? null;
+  if (last && keyLooksSecret(last)) return last;
+  const key = LEADING_KEY.exec(statement)?.[2];
+  return key && keyLooksSecret(key) ? key : null;
+}
+
+/** Defaults and fallbacks of secret settings, and login pairs, on one line. */
+function redactBesideNames(line: string, hide: (value: string, key: string) => boolean): string {
+  let out = line.replace(LOOKUP_DEFAULT, (match, head: string, _q: string, name: string, q: string, value: string) => {
+    if (!keyLooksSecret(name) || !hide(value, name)) return match;
+    return `${head}${q}${PLACEHOLDER(secretTypeForKey(name))}${q}`;
+  });
+  out = out.replace(FALLBACK, (match, op: string, q: string, value: string, offset: number, whole: string) => {
+    const owner = fallbackOwner(whole.slice(0, offset));
+    if (!owner || !hide(value, owner)) return match;
+    return `${op}${q}${PLACEHOLDER(secretTypeForKey(owner))}${q}`;
+  });
+  return out.replace(AUTH_PAIR, (match, head: string, _q1: string, _q2: string, q: string, value: string) => {
+    if (!hide(value, 'password')) return match;
+    return `${head}${q}${PLACEHOLDER('password')}${q}`;
+  });
+}
+
+/** <input type="password" value="..."> and <input name="password" value="...">: the value is a password */
+function redactPasswordFields(text: string, hide: (value: string, key: string) => boolean): string {
+  return text.replace(INPUT_TAG, (tag) => {
+    const names = [...tag.matchAll(INPUT_NAME)].map((m) => m[1]);
+    if (!INPUT_PASSWORD_TYPE.test(tag) && !names.some(keyLooksSecret)) return tag;
+    return tag.replace(INPUT_VALUE, (match, head: string, q: string, value: string) => (hide(value, 'password') ? `${head}${q}${PLACEHOLDER('password')}${q}` : match));
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Main entry
 // ---------------------------------------------------------------------------
 
@@ -360,6 +420,21 @@ export function redactSecretsInText(text: string, path: string): RedactionResult
     }
     out = lines.join('\n');
   }
+
+  // 5) defaults and fallbacks of secret settings, login pairs and password fields
+  const hide = (value: string, key: string): boolean => {
+    if (isPlaceholderValue(value, key)) return false;
+    count++;
+    return true;
+  };
+  if (/getenv|environ|env|config|settings|\|\||\?\?|\bor\b|auth/i.test(out)) {
+    const lines = out.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].length <= MAX_GENERIC_LINE) lines[i] = redactBesideNames(lines[i], hide);
+    }
+    out = lines.join('\n');
+  }
+  if (/<input\b/i.test(out)) out = redactPasswordFields(out, hide);
 
   return { text: out, count };
 }

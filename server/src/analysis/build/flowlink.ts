@@ -11,6 +11,8 @@ import type { BuildContext } from './context.js';
 import { ensureSymbolNode } from './filenodes.js';
 import { pushUnique } from './util.js';
 
+const NOT_FOLLOWED = 'What happens after this could not be followed.';
+
 export interface FlowLinkResult {
   flows: Flow[];
   entryPoints: EntryPoint[];
@@ -28,6 +30,8 @@ export function buildAndLinkFlows(ctx: BuildContext, entryPoints: EntryPoint[]):
       edges: [...ctx.edges.values()],
       entryPoints: entryPoints.map((e) => ({ ...e, ref: { ...e.ref } })),
       componentOfFile: ctx.componentOfFile,
+      unitOfFile: ctx.unitOfFile,
+      texts: ctx.src.contents,
     });
     flows = Array.isArray(res?.flows) ? res.flows : [];
     if (Array.isArray(res?.entryPoints) && res.entryPoints.length > 0) eps = res.entryPoints;
@@ -35,8 +39,8 @@ export function buildAndLinkFlows(ctx: BuildContext, entryPoints: EntryPoint[]):
   } catch (err) {
     if ((err as Error).name === 'AbortError') throw err;
     const msg = (err as Error).message;
-    ctx.issue('warning', 'flow-builder-failed', `Flow tracing failed: ${msg}`, { recovery: 'Re-run the analysis; if it persists, report the repository shape.' });
-    eps = entryPoints.map((e) => (e.significant ? { ...e, flowId: null, unmappedReason: `Flow tracing failed: ${msg}` } : e));
+    ctx.issue('warning', 'flow-builder-failed', `What happens step by step could not be worked out: ${msg}`, { recovery: 'Read the project again. If it happens again, please report it.' });
+    eps = entryPoints.map((e) => (e.significant ? { ...e, flowId: null, unmappedReason: NOT_FOLLOWED } : e));
   }
 
   // keep only entry points we know, and make every significant one mapped or explained
@@ -47,10 +51,10 @@ export function buildAndLinkFlows(ctx: BuildContext, entryPoints: EntryPoint[]):
   for (const ep of eps) {
     if (ep.flowId && !flowIds.has(ep.flowId)) {
       ep.flowId = null;
-      ep.unmappedReason = 'The flow referenced for this entry point was not produced.';
+      ep.unmappedReason = NOT_FOLLOWED;
     }
     if (ep.flowId) ep.unmappedReason = null;
-    else if (ep.significant && !ep.unmappedReason) ep.unmappedReason = 'No flow could be traced from this entry point.';
+    else if (ep.significant && !ep.unmappedReason) ep.unmappedReason = NOT_FOLLOWED;
   }
 
   // promote symbols that flows walk through to A4 nodes so steps can be highlighted

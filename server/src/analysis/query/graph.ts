@@ -1,135 +1,51 @@
 /**
- * Relationship queries: path tracing between nodes, upstream impact, edge detail.
- * Every answer is limited to analyzed relationships and says so; nothing is invented.
+ * Questions about connections: what uses something, and the places behind one connection. An answer only speaks
+ * about connections that were found in the files.
  */
-import type { ArchEdge, EdgeDetailResponse, PathResponse, SourceRef } from '@codeatlas/shared';
+import type { ArchEdge, ArchNode, FlowSummary, SourceRef } from '@codeatlas/shared';
 import type { BundleIndex } from '../query.js';
-import { ancestors, descendants, ext, flowSummary, liftEdges, refLabel } from './ext-index.js';
+import { ancestors, descendants, ext, flowSummary, liftEdges } from './ext-index.js';
 
-const MAX_VISIT = 50_000;
+/** One connection with its two ends, the places in the code behind it (call sites, imports) and the paths that use it. */
+export interface EdgeDetail {
+  edge: ArchEdge;
+  source: ArchNode;
+  target: ArchNode;
+  underlying: { description: string; ref: SourceRef }[];
+  flows: FlowSummary[];
+}
 
 function name(ix: BundleIndex, id: string): string {
   return ix.nodeById.get(id)?.name ?? id;
 }
 
-interface Step {
-  node: string;
-  edge: string | null;
-  prev: Step | null;
-}
-
-function unwind(s: Step): { nodeIds: string[]; edgeIds: string[] } {
-  const nodeIds: string[] = [];
-  const edgeIds: string[] = [];
-  for (let cur: Step | null = s; cur; cur = cur.prev) {
-    nodeIds.unshift(cur.node);
-    if (cur.edge) edgeIds.unshift(cur.edge);
-  }
-  return { nodeIds, edgeIds };
-}
-
-/** BFS from any of `sources` to any of `targets`; directed or ignoring direction. */
-function bfs(ix: BundleIndex, sources: Iterable<string>, targets: Set<string>, directed: boolean): Step | null {
-  const x = ext(ix);
-  const seen = new Set<string>();
-  const queue: Step[] = [];
-  for (const s of sources) {
-    seen.add(s);
-    queue.push({ node: s, edge: null, prev: null });
-  }
-  let head = 0;
-  while (head < queue.length && seen.size < MAX_VISIT) {
-    const cur = queue[head++];
-    if (targets.has(cur.node) && cur.prev) return cur;
-    const nexts: [string, ArchEdge][] = (x.outEdges.get(cur.node) ?? []).map((e) => [e.target, e]);
-    if (!directed) for (const e of x.inEdges.get(cur.node) ?? []) nexts.push([e.source, e]);
-    for (const [n, e] of nexts) {
-      if (seen.has(n) || !ix.nodeById.has(n)) continue;
-      seen.add(n);
-      const step = { node: n, edge: e.id, prev: cur };
-      if (targets.has(n)) return step;
-      queue.push(step);
-    }
-  }
-  return null;
-}
-
-export function path(ix: BundleIndex, from: string, to: string): PathResponse {
-  for (const id of [from, to]) {
-    if (!ix.nodeById.has(id)) return { found: false, nodeIds: [], edgeIds: [], message: `Unknown node: ${id}.` };
-  }
-  if (from === to) return { found: true, nodeIds: [from], edgeIds: [], message: 'Start and end are the same node.' };
-  const a = name(ix, from);
-  const b = name(ix, to);
-
-  const direct = bfs(ix, [from], new Set([to]), true);
-  if (direct) {
-    const p = unwind(direct);
-    return { found: true, ...p, message: `Directed path from ${a} to ${b} (${p.edgeIds.length} hop${p.edgeIds.length === 1 ? '' : 's'}).` };
-  }
-  if (descendants(ix, from).has(to) || descendants(ix, to).has(from)) {
-    const [outer, inner] = descendants(ix, from).has(to) ? [from, to] : [to, from];
-    const chain = ancestors(ix, inner);
-    const nodeIds = chain.slice(0, chain.indexOf(outer) + 1).reverse();
-    return { found: true, nodeIds: outer === from ? nodeIds : [...nodeIds].reverse(), edgeIds: [], message: `${name(ix, outer)} contains ${name(ix, inner)} (containment, not a dependency).` };
-  }
-  // relationships recorded at a finer level (e.g. between files inside two components)
-  const inner = bfs(ix, [from, ...descendants(ix, from)], new Set([to, ...descendants(ix, to)]), true);
-  if (inner) {
-    const p = unwind(inner);
-    const nodeIds = [...(p.nodeIds[0] !== from ? [from] : []), ...p.nodeIds, ...(p.nodeIds[p.nodeIds.length - 1] !== to ? [to] : [])];
-    return {
-      found: true,
-      nodeIds,
-      edgeIds: p.edgeIds,
-      message: `Directed path between elements inside ${a} and ${b} (${p.edgeIds.length} hop${p.edgeIds.length === 1 ? '' : 's'}): ${p.nodeIds.map((n) => name(ix, n)).join(' -> ')}.`,
-    };
-  }
-  const undirected = bfs(ix, [from], new Set([to]), false);
-  if (undirected) {
-    const p = unwind(undirected);
-    return {
-      found: true,
-      ...p,
-      message: `No directed path from ${a} to ${b}; they are connected ignoring direction (${p.edgeIds.length} hop${p.edgeIds.length === 1 ? '' : 's'}).`,
-    };
-  }
-  return {
-    found: false,
-    nodeIds: [],
-    edgeIds: [],
-    message: `No known path between ${a} and ${b} in the analyzed relationships. This does not prove they are unrelated: dynamic calls, configuration or code outside the snapshot could still connect them.`,
-  };
-}
-
+/**
+ * What uses a node, directly or through others. The answer is at one level, so it can be counted: files for files,
+ * folders, parts and stores, functions for a function.
+ */
 export function impact(ix: BundleIndex, nodeId: string, maxDepth = 4): { nodeId: string; name: string; distance: number; via: string }[] {
-  if (!ix.nodeById.has(nodeId)) return [];
+  const node = ix.nodeById.get(nodeId);
+  if (!node) return [];
   const x = ext(ix);
   const start = [nodeId, ...descendants(ix, nodeId)];
   const excluded = new Set([...start, ...ancestors(ix, nodeId)]);
   const found = new Map<string, { distance: number; via: string }>();
   const queue: { id: string; dist: number }[] = start.map((id) => ({ id, dist: 0 }));
-  let head = 0;
-  while (head < queue.length && found.size < 500) {
-    const cur = queue[head++];
+  for (let cur = queue.shift(); cur; cur = queue.shift()) {
     if (cur.dist >= maxDepth) continue;
     for (const e of x.inEdges.get(cur.id) ?? []) {
       const src = e.source;
       if (excluded.has(src) || found.has(src) || !ix.nodeById.has(src)) continue;
-      const via =
-        cur.dist === 0
-          ? cur.id === nodeId
-            ? `${e.kind} ${name(ix, nodeId)}`
-            : `${e.kind} ${name(ix, cur.id)} (inside ${name(ix, nodeId)})`
-          : `${e.kind} ${name(ix, cur.id)}`;
-      found.set(src, { distance: cur.dist + 1, via });
+      const inside = cur.dist === 0 && cur.id !== nodeId ? ` (inside ${node.name})` : '';
+      found.set(src, { distance: cur.dist + 1, via: `${e.kind} ${name(ix, cur.id)}${inside}` });
       queue.push({ id: src, dist: cur.dist + 1 });
     }
   }
-  return [...found.entries()]
+  const level = node.level === 'A4' ? 'A4' : 'A3';
+  return [...found]
+    .filter(([id]) => ix.nodeById.get(id)!.level === level)
     .map(([id, v]) => ({ nodeId: id, name: name(ix, id), distance: v.distance, via: v.via }))
-    .sort((a, b) => a.distance - b.distance || a.name.localeCompare(b.name))
-    .slice(0, 200);
+    .sort((a, b) => a.distance - b.distance || a.name.localeCompare(b.name));
 }
 
 /** " (client call)" / " (route definition)" for the two kinds of reference an http edge carries */
@@ -145,7 +61,7 @@ function httpSide(ix: BundleIndex, e: ArchEdge, r: SourceRef): string {
   return '';
 }
 
-export function edgeDetail(ix: BundleIndex, edgeId: string): EdgeDetailResponse | null {
+export function edgeDetail(ix: BundleIndex, edgeId: string): EdgeDetail | null {
   const x = ext(ix);
   let edge = ix.edgeById.get(edgeId);
   const parts = edgeId.split('|');

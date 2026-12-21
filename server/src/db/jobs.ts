@@ -29,6 +29,8 @@ export interface JobPatch {
   stagesDone?: JobStage[];
   progress?: JobProgress | null;
   message?: string;
+  /** when the reading began; until then, when it was asked for */
+  startedAt?: string;
   finishedAt?: string | null;
   error?: string | null;
   issues?: AnalysisIssue[];
@@ -43,6 +45,7 @@ const COLUMNS: Record<keyof JobPatch, string> = {
   stagesDone: 'stages_done_json',
   progress: 'progress_json',
   message: 'message',
+  startedAt: 'started_at',
   finishedAt: 'finished_at',
   error: 'error',
   issues: 'issues_json',

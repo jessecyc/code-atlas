@@ -1,8 +1,8 @@
 /**
  * Small, dependency-free helpers shared by the architecture builder modules:
- * path manipulation, naming, list formatting and evidence construction.
+ * path manipulation, list formatting and source references.
  */
-import type { Evidence, EvidenceStatus, FileClass, ProvenanceMethod, SourceRef, SourceRefKind } from '@codeatlas/shared';
+import type { EvidenceStatus, FileClass, SourceRef, SourceRefKind } from '@codeatlas/shared';
 
 // ---------------------------------------------------------------------------
 // Paths (always POSIX, relative to the snapshot root; '' is the root directory)
@@ -65,18 +65,8 @@ export function normalizePath(p: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Naming
+// Names and lists
 // ---------------------------------------------------------------------------
-
-/** "user_profiles" / "user-profiles" / "userProfiles" -> "User Profiles" */
-export function titleCase(s: string): string {
-  const words = s
-    .replace(/[_\-.]+/g, ' ')
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .split(/\s+/)
-    .filter(Boolean);
-  return words.map((w) => (w.length <= 3 && w === w.toUpperCase() ? w : w[0].toUpperCase() + w.slice(1))).join(' ') || s;
-}
 
 /** loose identifier comparison: "taskService" ~ "task_service" ~ "task-service" */
 export function looseKey(s: string): string {
@@ -96,18 +86,6 @@ export function listText(items: string[], max = 3): string {
   return `${uniq.slice(0, max).join(', ')} and ${uniq.length - max} more`;
 }
 
-export function truncate(s: string, max: number): string {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length <= max ? t : t.slice(0, max - 1).trimEnd() + '…';
-}
-
-/** first sentence of a paragraph (keeps it short for summaries) */
-export function firstSentence(s: string, max = 200): string {
-  const t = s.replace(/\s+/g, ' ').trim();
-  const m = /^(.+?[.!?])(\s|$)/.exec(t);
-  return truncate(m ? m[1] : t, max);
-}
-
 /** Longest common path prefix of URL route paths, by segment ("/api/tasks/:id", "/api/tasks" -> "/api/tasks") */
 export function commonRoutePrefix(paths: string[]): string {
   if (paths.length === 0) return '';
@@ -123,7 +101,7 @@ export function commonRoutePrefix(paths: string[]): string {
 }
 
 // ---------------------------------------------------------------------------
-// Evidence helpers
+// References
 // ---------------------------------------------------------------------------
 
 export function refKindForClass(fileClass: FileClass | undefined): SourceRefKind {
@@ -146,17 +124,6 @@ export function refKindForClass(fileClass: FileClass | undefined): SourceRefKind
     default:
       return 'code';
   }
-}
-
-export function evidence(
-  status: EvidenceStatus,
-  method: ProvenanceMethod,
-  refs: SourceRef[],
-  rationale?: string,
-): Evidence {
-  const e: Evidence = { status, method, refs };
-  if (rationale) e.rationale = rationale;
-  return e;
 }
 
 /** Dedupe refs by path+range+symbol+configKey, keeping first occurrences, capped. */

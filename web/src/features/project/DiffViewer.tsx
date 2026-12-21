@@ -1,107 +1,110 @@
 /**
- * Unified file diff viewer for the Changes page. Content comes from the server (already redacted);
- * the line diff is computed client-side (Myers). +/- markers and labels accompany colors.
+ * The lines of one file in two versions: new lines with a plus, gone lines with a minus, and a few lines around them.
+ * The text comes from the server as it was stored (hidden values stay hidden); the comparison is made in the browser.
  */
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { FileDiffResponse } from '@codeatlas/shared';
 import { api, errorMessage, getJson } from '../../lib/api';
-import { ErrorState, LoadingState } from '../../components/ui';
+import { ErrorState, Skeleton } from '../../components/ui';
+import { count } from '../../lib/words';
 import { diffLines, splitLines, toHunks, type DiffLine } from './lineDiff';
-import './pages.css';
+import './DiffViewer.css';
 
-const MAX_LINES = 20_000;
+/** both versions together; more would stop the browser for seconds */
+const MAX_LINES = 40_000;
+const LINES_AROUND = 3;
 
-export function DiffViewer({ projectId, from, to, beforePath, afterPath }: { projectId: string; from: string; to: string; beforePath: string; afterPath: string }) {
-  const [full, setFull] = useState(false);
-  const same = beforePath === afterPath;
-  const a = useQuery({
-    queryKey: ['project', projectId, 'filediff', from, to, beforePath],
-    queryFn: ({ signal }) => getJson<FileDiffResponse>(api.fileDiff(projectId, from, to, beforePath), signal),
+interface DiffViewerProps {
+  projectId: string;
+  from: string;
+  to: string;
+  /** the two differ when the file was moved */
+  beforePath: string;
+  afterPath: string;
+}
+
+function useBothTexts({ projectId, from, to, beforePath, afterPath }: DiffViewerProps) {
+  const load = (path: string) => ({
+    queryKey: ['project', projectId, 'filediff', from, to, path],
+    queryFn: ({ signal }: { signal: AbortSignal }) => getJson<FileDiffResponse>(api.fileDiff(projectId, from, to, path), signal),
     staleTime: 5 * 60_000,
   });
-  const b = useQuery({
-    queryKey: ['project', projectId, 'filediff', from, to, afterPath],
-    queryFn: ({ signal }) => getJson<FileDiffResponse>(api.fileDiff(projectId, from, to, afterPath), signal),
-    enabled: !same,
-    staleTime: 5 * 60_000,
-  });
-  const before = a.data?.before ?? null;
-  const after = same ? (a.data?.after ?? null) : (b.data?.after ?? null);
-  const ready = a.data && (same || b.data);
+  const before = useQuery(load(beforePath));
+  const after = useQuery({ ...load(afterPath), enabled: afterPath !== beforePath });
+  const second = afterPath === beforePath ? before : after;
+  return {
+    texts: before.data && second.data ? { before: before.data.before, after: second.data.after } : null,
+    error: before.error ?? second.error,
+    reload: () => void Promise.all([before.refetch(), second.refetch()]),
+  };
+}
 
-  const result = useMemo(() => {
-    if (!ready) return null;
-    const bl = splitLines(before);
-    const al = splitLines(after);
-    if (bl.length + al.length > MAX_LINES * 2) return { tooBig: true as const, bl: bl.length, al: al.length };
-    return { tooBig: false as const, diff: diffLines(bl, al) };
-  }, [ready, before, after]);
+export function DiffViewer(props: DiffViewerProps) {
+  const { texts, error, reload } = useBothTexts(props);
+  if (error) return <ErrorState title="The lines could not be loaded" {...errorMessage(error)} onRetry={reload} />;
+  if (!texts) return <Skeleton lines={4} label="Loading the lines" />;
+  if (texts.before === null && texts.after === null) return <p className="diff-none">CodeAtlas did not keep the text of this file, so its lines cannot be shown.</p>;
+  return <Lines before={texts.before} after={texts.after} path={props.afterPath} />;
+}
 
-  if (a.isLoading || (!same && b.isLoading)) return <LoadingState label="Loading file versions" />;
-  const err = a.error ?? b.error;
-  if (err) return <ErrorState title="Could not load the file versions" {...errorMessage(err)} onRetry={() => void (a.refetch(), b.refetch())} />;
-  if (!result) return null;
-  if (result.tooBig) {
-    return <p className="small muted">This file is too large to diff in the browser ({result.bl.toLocaleString()} → {result.al.toLocaleString()} lines).</p>;
-  }
-  const { diff } = result;
-  if (before === null && after === null) return <p className="small muted">Content is not available for either revision (excluded, binary or too large).</p>;
-  const hunks = full ? [{ oldStart: 1, oldCount: 0, newStart: 1, newCount: 0, lines: diff.lines }] : toHunks(diff.lines, 3);
-
+function Lines({ before, after, path }: { before: string | null; after: string | null; path: string }) {
+  const [whole, setWhole] = useState(false);
+  const diff = useMemo(() => {
+    const [old, now] = [splitLines(before), splitLines(after)];
+    return old.length + now.length > MAX_LINES ? null : diffLines(old, now);
+  }, [before, after]);
+  if (!diff) return <p className="diff-none">This file is too long to compare its lines here.</p>;
+  if (!diff.added && !diff.removed) return <p className="diff-none">Every line is the same.</p>;
+  const pieces = whole ? [diff.lines] : toHunks(diff.lines, LINES_AROUND).map((h) => h.lines);
+  const unchanged = diff.lines.length - diff.added - diff.removed;
   return (
     <div className="diff-viewer">
-      <div className="row wrap diff-toolbar">
-        <span className="small">
-          <span className="diff-stat add">+{diff.added}</span> <span className="diff-stat del">−{diff.removed}</span>
-          {before === null ? <span className="badge ok">new file</span> : null}
-          {after === null ? <span className="badge danger">deleted file</span> : null}
-          {!same ? <span className="badge warn">possible rename (uncertain)</span> : null}
+      <div className="diff-head">
+        <span>
+          {[diff.added ? `${count(diff.added, 'new line')}` : '', diff.removed ? `${count(diff.removed, 'line')} gone` : ''].filter(Boolean).join(', ')}
+          {diff.coarse ? '. So much is different that the old text is shown first, then the new one' : ''}
         </span>
-        <div className="grow" />
-        {diff.coarse ? <span className="xs subtle">Large change: shown as full replacement.</span> : null}
-        <label className="choice small">
-          <input type="checkbox" checked={full} onChange={(e) => setFull(e.target.checked)} /> Show whole file
-        </label>
+        {unchanged > 0 ? (
+          <label className="choice">
+            <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} />
+            <span>Show the lines that stayed the same</span>
+          </label>
+        ) : null}
       </div>
-      {!diff.added && !diff.removed ? (
-        <p className="small muted">No line changes{same ? '' : ' between these paths'}.</p>
-      ) : (
-        <div className="diff-scroll" role="region" aria-label={`Diff of ${afterPath}`} tabIndex={0}>
-          <table className="diff-table">
-            <caption className="sr-only">
-              Unified diff. Lines starting with plus were added, minus were removed.
-            </caption>
-            <tbody>
-              {hunks.map((h, hi) => (
-                <HunkRows key={hi} lines={h.lines} header={full ? null : `@@ −${h.oldStart},${h.oldCount} +${h.newStart},${h.newCount} @@`} />
+      <div className="diff-scroll" role="region" aria-label={`Lines of ${path}`} tabIndex={0}>
+        <table className="diff-table">
+          <caption className="sr-only">A plus marks a new line, a minus a line that is gone. The numbers are the line numbers before and now.</caption>
+          {pieces.map((lines, i) => (
+            <tbody key={i}>
+              {lines.map((l, n) => (
+                <Line key={n} line={l} />
               ))}
             </tbody>
-          </table>
-        </div>
-      )}
+          ))}
+        </table>
+      </div>
     </div>
   );
 }
 
-function HunkRows({ lines, header }: { lines: DiffLine[]; header: string | null }) {
+const SIGN = { add: { sign: '+', words: 'new' }, del: { sign: '−', words: 'gone' }, equal: null } as const;
+
+function Line({ line }: { line: DiffLine }) {
+  const sign = SIGN[line.type];
   return (
-    <>
-      {header ? (
-        <tr className="diff-hunk">
-          <td colSpan={4}>{header}</td>
-        </tr>
-      ) : null}
-      {lines.map((l, i) => (
-        <tr key={i} className={`diff-line ${l.type}`}>
-          <td className="diff-no">{l.type !== 'add' ? l.oldNo : ''}</td>
-          <td className="diff-no">{l.type !== 'del' ? l.newNo : ''}</td>
-          <td className="diff-sign" aria-label={l.type === 'add' ? 'added' : l.type === 'del' ? 'removed' : undefined}>
-            {l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '}
-          </td>
-          <td className="diff-code">{l.text || ' '}</td>
-        </tr>
-      ))}
-    </>
+    <tr className={`diff-line ${line.type}`}>
+      <td className="diff-no">{line.type === 'add' ? '' : line.oldNo}</td>
+      <td className="diff-no">{line.type === 'del' ? '' : line.newNo}</td>
+      <td className="diff-sign">
+        {sign ? (
+          <>
+            <span aria-hidden>{sign.sign}</span>
+            <span className="sr-only">{sign.words}</span>
+          </>
+        ) : null}
+      </td>
+      <td className="diff-code">{line.text || ' '}</td>
+    </tr>
   );
 }

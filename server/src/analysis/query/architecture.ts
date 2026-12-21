@@ -4,7 +4,7 @@
  * The map payload is bounded (BRD section 16: never load a very large graph entirely into the
  * browser):
  *   - map nodes carry no heavy per-node arrays (symbols, flows, entry points, tests; unit file
- *     lists; at most 2 evidence refs, documented text shortened) and map edges at most 1 evidence
+ *     lists; at most 2 evidence refs) and map edges at most 1 evidence
  *     ref - the node and edge detail endpoints return everything;
  *   - above the node budget, files (A3) are left out first, then nested components, then the
  *     smallest top-level components; above the edge budget, the lightest relationships are left
@@ -24,7 +24,6 @@ export const DEFAULT_MAX_EDGES = config.map.maxEdges;
 const MAP_NODE_REFS = 2;
 const MAP_EDGE_REFS = 1;
 const MAP_COMPONENT_FILES = 50;
-const MAP_DOC_CHARS = 240;
 
 const LEVEL_RANK: Record<string, number> = { A0: 0, A1: 1, A2: 2, A3: 3, A4: 4 };
 
@@ -39,7 +38,6 @@ export function mapNode(n: ArchNode): ArchNode {
     entryPoints: [],
     tests: [],
     evidence: { ...n.evidence, refs: n.evidence.refs.slice(0, MAP_NODE_REFS) },
-    ...(n.documented && n.documented.text.length > MAP_DOC_CHARS ? { documented: { ...n.documented, text: `${n.documented.text.slice(0, MAP_DOC_CHARS - 1)}…` } } : {}),
   };
 }
 

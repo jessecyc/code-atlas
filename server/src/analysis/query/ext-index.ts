@@ -10,11 +10,11 @@ import type {
   EvidenceStatus,
   Flow,
   InventoryFile,
-  SourceRef,
   SymbolInfo,
   TechnologyInstance,
 } from '@codeatlas/shared';
 import type { FlowSummary } from '@codeatlas/shared';
+import { plural } from '../build/util.js';
 import type { BundleIndex } from '../query.js';
 
 export interface ExtIndex {
@@ -196,7 +196,7 @@ export function liftEdges(edges: ArchEdge[], lift: (id: string) => string | null
     const named = items.length ? items : [...labels].filter((l) => l && l !== edge.kind && !/\+\d+ more$/.test(l));
     if (items.length) edge.data = items.length > 8 ? `${items.slice(0, 8).join(', ')} and ${items.length - 8} more` : items.join(', ');
     const what = named.length ? `: ${named.slice(0, 6).join(', ')}${named.length > 6 ? ` and ${named.length - 6} more` : ''}` : '';
-    edge.description = `Aggregated from ${count} lower-level "${edge.kind}" relationship${count === 1 ? '' : 's'} between the contents of these nodes${what}.`;
+    edge.description = `${plural(count, 'connection')} between their contents${what}.`;
     out.set(key, edge);
   }
   return [...out.values()];
@@ -214,10 +214,6 @@ export function flowSummary(f: Flow): FlowSummary {
     hasAsync: f.hasAsync,
     componentIds: f.componentIds,
   };
-}
-
-export function refLabel(r: SourceRef): string {
-  return `${r.path}${r.startLine ? `:${r.startLine}${r.endLine && r.endLine !== r.startLine ? `-${r.endLine}` : ''}` : ''}`;
 }
 
 export function isResourceNode(n: ArchNode): boolean {

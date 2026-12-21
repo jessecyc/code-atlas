@@ -7,7 +7,7 @@
  * Environment variable VALUES are never copied: only keys are recorded.
  */
 import type { ManifestInfo, ParsedFile, ParsedJob } from '@codeatlas/shared';
-import { LineCounter, parseDocument, isMap, isSeq, isScalar, isPair, type Node as YamlNode, type Pair, type YAMLMap } from 'yaml';
+import { LineCounter, parseDocument, isAlias, isMap, isSeq, isScalar, isPair, type Document, type Node as YamlNode, type Pair, type YAMLMap } from 'yaml';
 import { PARSER, basename, collapse, dirname, emptyParsed, joinPath } from './common.js';
 import { probeJsFile, resolvePythonModule, type ResolverContext } from './resolve.js';
 
@@ -215,11 +215,19 @@ function commandText(n: unknown): string | null {
   return null;
 }
 
-/** Keys of an environment block given as a map or as a list of KEY=value strings. Values are dropped. */
-function envKeysOf(n: unknown, lc: LineCounter): { name: string; line: number }[] {
+/**
+ * Keys of an environment block given as a map or as a list of KEY=value strings. Values are dropped. Blocks that are
+ * shared between services (`environment: *app-env`, `<<: *app-env`) are read where they are written.
+ */
+function envKeysOf(n: unknown, lc: LineCounter, doc: Document): { name: string; line: number }[] {
   const out: { name: string; line: number }[] = [];
-  if (isMap(n)) for (const p of pairs(n)) out.push({ name: keyOf(p), line: lineOfNode(lc, p.key) ?? 0 });
-  else if (isSeq(n)) {
+  if (isAlias(n)) return envKeysOf(n.resolve(doc), lc, doc);
+  if (isMap(n)) {
+    for (const p of pairs(n)) {
+      if (keyOf(p) !== '<<') out.push({ name: keyOf(p), line: lineOfNode(lc, p.key) ?? 0 });
+      else for (const shared of isSeq(p.value) ? seqItems(p.value) : [p.value]) out.push(...envKeysOf(shared, lc, doc));
+    }
+  } else if (isSeq(n)) {
     for (const it of seqItems(n)) {
       const s = scalarText(it);
       if (s) out.push({ name: s.split('=')[0].trim(), line: lineOfNode(lc, it) ?? 0 });
@@ -232,7 +240,25 @@ function envKeysOf(n: unknown, lc: LineCounter): { name: string; line: number }[
 // docker compose
 // ---------------------------------------------------------------------------
 
-export function parseCompose(path: string, text: string, ctx: ResolverContext): InfraResult {
+/** one service of a Compose file (ParsedFile.extra.compose.services) */
+export interface ComposeServiceFacts {
+  name: string;
+  line: number;
+  image: string | null;
+  build: { context: string | null; dockerfile: string | null; resolvedDockerfile?: string | null } | null;
+  ports: string[];
+  dependsOn: string[];
+  environmentKeys: string[];
+  envFiles: string[];
+  volumes: string[];
+  command: string | null;
+  entrypoint: string | null;
+  restart: string | null;
+  profiles: string[];
+  healthcheck: boolean;
+}
+
+export function parseCompose(path: string, text: string, ctx: Pick<ResolverContext, 'paths'>): InfraResult {
   const m = emptyManifest(path, 'compose');
   const pf = emptyParsed(path, 'yaml', PARSER.compose);
   const lc = new LineCounter();
@@ -240,27 +266,27 @@ export function parseCompose(path: string, text: string, ctx: ResolverContext): 
   if (doc.errors.length) pf.parseError = `compose YAML problems: ${collapse(doc.errors[0].message, 160)}`;
   const root = doc.contents;
   m.name = scalarText(getPair(root, 'name')?.value);
-  const services: Record<string, unknown>[] = [];
+  const services: ComposeServiceFacts[] = [];
   for (const sp of pairs(getPair(root, 'services')?.value)) {
     const name = keyOf(sp);
     const s = sp.value;
     const line = lineOfNode(lc, sp.key) ?? 1;
     const image = scalarText(getPair(s, 'image')?.value);
     const buildNode = getPair(s, 'build')?.value;
-    let build: { context: string | null; dockerfile: string | null } | null = null;
+    let build: ComposeServiceFacts['build'] = null;
     if (buildNode !== undefined) {
       const ctxText = scalarText(buildNode);
       build = ctxText !== null ? { context: ctxText, dockerfile: null } : { context: scalarText(getPair(buildNode, 'context')?.value), dockerfile: scalarText(getPair(buildNode, 'dockerfile')?.value) };
       if (build.context) {
         const ctxDir = joinPath(dirname(path), build.context) ?? build.context;
         const df = joinPath(ctxDir, build.dockerfile ?? 'Dockerfile');
-        (build as Record<string, unknown>).resolvedDockerfile = df && ctx.paths.has(df) ? df : null;
+        build.resolvedDockerfile = df && ctx.paths.has(df) ? df : null;
       }
     }
     const ports = seqItems(getPair(s, 'ports')?.value).map((p) => scalarText(p) ?? (isMap(p) ? `${scalarText(getPair(p, 'published')?.value) ?? ''}:${scalarText(getPair(p, 'target')?.value) ?? ''}` : '')).filter(Boolean);
     const depNode = getPair(s, 'depends_on')?.value;
     const dependsOn = isSeq(depNode) ? seqItems(depNode).map((x) => scalarText(x) ?? '').filter(Boolean) : pairs(depNode).map(keyOf);
-    const environmentKeys = envKeysOf(getPair(s, 'environment')?.value, lc);
+    const environmentKeys = envKeysOf(getPair(s, 'environment')?.value, lc, doc);
     const envFiles = (() => {
       const n = getPair(s, 'env_file')?.value;
       const one = scalarText(n);
@@ -269,7 +295,7 @@ export function parseCompose(path: string, text: string, ctx: ResolverContext): 
     const volumes = seqItems(getPair(s, 'volumes')?.value).map((v) => scalarText(v) ?? `${scalarText(getPair(v, 'source')?.value) ?? ''}:${scalarText(getPair(v, 'target')?.value) ?? ''}`).filter(Boolean);
     const command = commandText(getPair(s, 'command')?.value);
     const entrypoint = commandText(getPair(s, 'entrypoint')?.value);
-    const svc = {
+    const svc: ComposeServiceFacts = {
       name,
       line,
       image,
@@ -338,7 +364,7 @@ export function parseGithubWorkflow(path: string, text: string): InfraResult {
     const job: ParsedJob = { name: wfName, schedule: sc.cron, framework: 'github-actions', handlerSymbolId: null, line: sc.line };
     pf.jobs.push(job);
   }
-  const envKeys = envKeysOf(getPair(root, 'env')?.value, lc);
+  const envKeys = envKeysOf(getPair(root, 'env')?.value, lc, doc);
   const secrets = new Set<string>();
   for (const sm of text.matchAll(/\$\{\{\s*secrets\.([\w-]+)\s*\}\}/g)) secrets.add(sm[1]);
   const jobs: Record<string, unknown>[] = [];
@@ -348,13 +374,13 @@ export function parseGithubWorkflow(path: string, text: string): InfraResult {
     const needsNode = getPair(j, 'needs')?.value;
     const needs = scalarText(needsNode) ? [scalarText(needsNode) as string] : seqItems(needsNode).map((x) => scalarText(x) ?? '').filter(Boolean);
     const steps: Record<string, unknown>[] = [];
-    envKeys.push(...envKeysOf(getPair(j, 'env')?.value, lc));
+    envKeys.push(...envKeysOf(getPair(j, 'env')?.value, lc, doc));
     for (const st of seqItems(getPair(j, 'steps')?.value)) {
       const name = scalarText(getPair(st, 'name')?.value);
       const uses = scalarText(getPair(st, 'uses')?.value);
       const run = scalarText(getPair(st, 'run')?.value);
       const line = lineOfNode(lc, st) ?? 1;
-      envKeys.push(...envKeysOf(getPair(st, 'env')?.value, lc));
+      envKeys.push(...envKeysOf(getPair(st, 'env')?.value, lc, doc));
       steps.push({ name, uses, run: run ? collapse(run, 300) : null, line });
       if (uses) {
         if (uses.startsWith('docker://')) {

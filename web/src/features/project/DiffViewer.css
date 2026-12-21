@@ -1,0 +1,72 @@
+/* Lines of a file in two versions (DiffViewer.tsx). */
+.diff-viewer {
+  display: grid;
+  gap: var(--s-2);
+}
+.diff-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-5);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.diff-head .choice {
+  font-size: inherit;
+}
+.diff-none {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.diff-scroll {
+  overflow: auto;
+  max-height: 60vh;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+}
+.diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+.diff-table td {
+  padding: 0 var(--s-2);
+  vertical-align: top;
+}
+/* a gap between two pieces of the file */
+.diff-table tbody + tbody tr:first-child td {
+  border-top: 6px solid var(--bg-sunken);
+}
+.diff-no {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+  color: var(--text-3);
+  user-select: none;
+}
+.diff-sign {
+  width: 1%;
+  font-weight: 600;
+  user-select: none;
+}
+.diff-code {
+  white-space: pre;
+  font-variant-ligatures: none;
+}
+.diff-line.add {
+  background: var(--ok-soft);
+}
+.diff-line.add .diff-sign {
+  color: var(--ok);
+}
+.diff-line.del {
+  background: var(--danger-soft);
+}
+.diff-line.del .diff-sign {
+  color: var(--danger);
+}

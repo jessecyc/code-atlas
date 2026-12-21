@@ -15,8 +15,6 @@ import type {
   ArchEdge,
   ArchNode,
   AskScope,
-  Bookmark,
-  CheckAnswer,
   CheckResult,
   Concept,
   ConceptInstance,
@@ -31,23 +29,16 @@ import type {
   ExplanationStyle,
   Feedback,
   Flow,
-  Goal,
   InventoryFile,
   LearnerProfile,
-  LearningPath,
   LensAvailability,
   LensId,
-  LessonProgress,
   MasteryRecord,
   NavTarget,
-  Note,
   PracticeCheck,
   Project,
-  ProjectOverview,
-  Recommendation,
   Revision,
   RevisionDiff,
-  SourceRef,
   SymbolInfo,
   TechnologyInstance,
   UiLanguage,
@@ -103,6 +94,8 @@ export interface ProjectListResponse {
 export interface ProjectSummary extends Project {
   activeRevision: Revision | null;
   latestJob: AnalysisJob | null;
+  /** the active version was read by an older CodeAtlas; reading it again gives better facts */
+  analysisOutdated?: boolean;
 }
 
 /**
@@ -111,6 +104,8 @@ export interface ProjectSummary extends Project {
  *   fields: kind ("zip" | "folder"), name?, ignorePatterns? (newline separated), aiConsent? ("true")
  *   zip: one file field "archive"
  *   folder: many file fields "files" whose filename is the relative path (webkitRelativePath)
+ *           leftOut? = JSON list of { path, size, reason: 'too-large' | 'unreadable' | 'limit' }: files the browser did not
+ *           send, with the same kind of path, so that the project can say what is missing
  */
 export interface ImportJsonRequest {
   kind: 'github' | 'local-path' | 'demo';
@@ -164,6 +159,8 @@ export interface ProjectDetailResponse {
   revisions: Revision[];
   activeRevision: Revision | null;
   latestJob: AnalysisJob | null;
+  /** as in ProjectSummary; false after reading it again failed, so that a page never asks for it in a loop */
+  analysisOutdated?: boolean;
 }
 
 /** PATCH /api/projects/:id */
@@ -223,18 +220,15 @@ export interface AliasUpsert {
 // Revision-scoped analysis (FR-03 .. FR-11)
 // ---------------------------------------------------------------------------
 
-/** GET /api/projects/:id/revisions/:rev/overview */
+/** GET /api/projects/:id/revisions/:rev/overview: what the detailed diagram needs to begin with; the Overview page has GET .../home */
 export interface OverviewResponse {
   project: Project;
   revision: Revision;
-  overview: ProjectOverview;
   coverage: CoverageLedger;
+  /** views of the detailed diagram that have something to show */
   lenses: LensAvailability[];
-  /** high-level counts */
+  /** high-level counts; folders are never counted as files */
   counts: { nodes: number; edges: number; flows: number; entryPoints: number; technologies: number; concepts: number; files: number; symbols: number };
-  topTechnologies: TechnologyInstance[];
-  flows: FlowSummary[];
-  recommendations: Recommendation[];
   /** true when this revision is not the active (latest analyzed) one */
   isStale: boolean;
 }
@@ -304,52 +298,13 @@ export interface NodeDetailResponse {
   symbols: SymbolInfo[];
   entryPoints: EntryPoint[];
   tests: string[];
-  /** inspector sections (FR-08); each may be 'unavailable' when evidence is lacking */
-  sections: InspectorSection[];
   /** dependents (transitive, bounded) for impact analysis */
   impact: { nodeId: string; name: string; distance: number; via: string }[];
 }
 
-export interface InspectorSection {
-  key:
-    | 'what'
-    | 'why'
-    | 'where'
-    | 'how'
-    | 'relationships'
-    | 'technologies'
-    | 'risks'
-    | 'change-impact'
-    | 'verify'
-    | 'learn-next';
-  title: string;
-  status: 'available' | 'unavailable' | 'not-applicable';
-  /** reason when unavailable / not applicable */
-  reason?: string;
-  blocks: { type: import('./model.js').ClaimType; text: string; refs: SourceRef[] }[];
-}
-
-/** GET /api/projects/:id/revisions/:rev/edges/:edgeId */
-export interface EdgeDetailResponse {
-  edge: ArchEdge;
-  source: ArchNode;
-  target: ArchNode;
-  /** underlying lower-level references (call sites, imports) */
-  underlying: { description: string; ref: SourceRef }[];
-  flows: FlowSummary[];
-}
-
-/** GET /api/projects/:id/revisions/:rev/path?from=<nodeId>&to=<nodeId> */
-export interface PathResponse {
-  found: boolean;
-  nodeIds: string[];
-  edgeIds: string[];
-  message: string;
-}
-
 /** GET /api/projects/:id/revisions/:rev/search?q=...&types=node,file,symbol,technology,concept,flow&limit=30 */
 export interface SearchResult {
-  type: 'node' | 'file' | 'symbol' | 'technology' | 'concept' | 'flow' | 'entry-point';
+  type: 'node' | 'file' | 'symbol' | 'technology' | 'concept' | 'flow' | 'entry-point' | 'text' | 'door';
   id: string;
   label: string;
   detail: string;
@@ -372,13 +327,6 @@ export interface FlowDetailResponse {
   flow: Flow;
   nodes: ArchNode[];
   edges: ArchEdge[];
-}
-
-/** POST /api/projects/:id/revisions/:rev/flows/focus  - user-specified start/end for focused flow analysis */
-export interface FocusFlowRequest {
-  startNodeId: string;
-  endNodeId?: string;
-  name?: string;
 }
 
 /** GET /api/projects/:id/revisions/:rev/files -> inventory */
@@ -489,6 +437,8 @@ export interface ExplainRequest {
   variant?: ExplainVariant;
   style?: ExplanationStyle;
   language?: UiLanguage;
+  /** write it again although there is an explanation of the same code; it replaces that one */
+  rewrite?: boolean;
 }
 export type ExplainResponse = Explanation;
 
@@ -502,7 +452,12 @@ export interface AskRequest {
 }
 export type AskResponse = Answer & { conversationId: string };
 
-/** GET /api/projects/:id/conversations -> { conversations: ConversationSummary[] } */
+/** GET /api/projects/:id/conversations */
+export interface ConversationListResponse {
+  conversations: ConversationSummary[];
+  /** answers an earlier CodeAtlas put together without AI: they are not shown */
+  earlierAnswers: number;
+}
 export interface ConversationSummary {
   id: string;
   title: string;
@@ -521,38 +476,17 @@ export interface ConversationSummary {
 /** GET /api/profile -> LearnerProfile ; PUT /api/profile (partial) -> LearnerProfile ; POST /api/profile/reset -> LearnerProfile */
 export type ProfilePatch = Partial<Omit<LearnerProfile, 'updatedAt'>>;
 
-/** GET /api/projects/:id/learning/paths -> { paths: LearningPath[], progress: LessonProgress[] } */
-export interface LearningPathsResponse {
-  paths: LearningPath[];
-  progress: LessonProgress[];
-}
-
-/** POST /api/projects/:id/learning/paths { goal } -> LearningPath (generated for active revision) */
-export interface CreatePathRequest {
-  goal: Goal;
-}
-
-/** PUT /api/projects/:id/learning/progress { pathId, lessonId, status } -> LessonProgress */
-export type LessonProgressUpdate = Pick<LessonProgress, 'pathId' | 'lessonId' | 'status'>;
-
-/** PUT /api/projects/:id/learning/paths/:pathId/order { lessonIds: string[] } -> LearningPath (reorder/skip) */
-
-/** GET /api/projects/:id/checks?subject=<conceptId|nodeId|flowId>&limit= -> { checks: PracticeCheck[] } */
-export interface ChecksResponse {
-  checks: PracticeCheck[];
-}
-
-/** POST /api/projects/:id/checks/:checkId/attempt  CheckAnswer -> CheckResult */
-export type AttemptRequest = CheckAnswer;
+/** POST /api/projects/:id/checks/:checkId/attempt  CheckAnswer -> CheckResult (the questions of an idea are in ConceptDetailResponse) */
 export type AttemptResponse = CheckResult;
 
-/** GET /api/projects/:id/progress -> { mastery: MasteryRecord[], recommendations: Recommendation[] } */
+/** GET /api/projects/:id/progress -> ProgressResponse */
 export interface ProgressResponse {
   mastery: MasteryRecord[];
-  recommendations: Recommendation[];
   summary: { tracked: number; explored: number; practiced: number; demonstrated: number; needsReview: number };
   /** spaced review: practiced/demonstrated subjects whose nextReviewAt has passed (oldest first) */
   dueForReview?: MasteryRecord[];
+  /** progress an earlier CodeAtlas kept in lessons and on parts of this project, which are gone now: it is not shown */
+  earlier?: { lessons: number; parts: number };
 }
 
 /**
@@ -565,8 +499,6 @@ export interface ProgressUpdateRequest {
   state?: MasteryRecord['state'];
   note?: string;
 }
-
-/** POST /api/recommendations/:id/dismiss -> { ok: true } */
 
 // ---------------------------------------------------------------------------
 // Personal workspace (FR-18)
@@ -596,7 +528,10 @@ export interface FeedbackCreate {
 export interface ExportRequest {
   sections: ('overview' | 'architecture' | 'flows' | 'concepts' | 'notes' | 'progress' | 'coverage')[];
   includeSnippets: boolean;
-  format: 'markdown' | 'json' | 'mermaid';
+  /** brief: a short file of checked facts to paste into any AI tool */
+  format: 'markdown' | 'json' | 'mermaid' | 'brief';
+  /** brief only: shortened in a fixed order when it would be longer (default 6000) */
+  maxTokens?: number;
   revision?: string;
 }
 export interface ExportResponse {
@@ -627,7 +562,7 @@ export interface FileDiffResponse {
 
 /** GET /api/settings -> AppSettings ; PUT /api/settings (partial) -> AppSettings */
 export interface SettingsPatch {
-  ai?: Partial<Omit<AiSettings, 'credentialConfigured' | 'credentialSource'>> & {
+  ai?: Partial<Omit<AiSettings, 'credentialConfigured' | 'credentialSource' | 'access'>> & {
     /** write-only; stored locally, never returned */
     apiKey?: string | null;
   };
@@ -644,7 +579,9 @@ export type UsageResponse = UsageSummary;
 export interface PrivacyResponse {
   markdown: string;
   dataDir: string;
-  stored: { projects: number; revisions: number; files: number; notes: number; conversations: number; cachedExplanations: number };
+  /** full copies of the database made before CodeAtlas upgraded it, in the data folder */
+  upgradeCopies: string[];
+  stored: { projects: number; revisions: number; files: number; notes: number; conversations: number; aiTexts: number };
   externalCalls: { enabled: boolean; provider: string; model: string; sentDataDescription: string };
 }
 
@@ -670,14 +607,10 @@ export const api = {
     `/api/projects/${enc(id)}/revisions/${enc(rev)}/architecture/children?parent=${enc(parent)}`,
   lens: (id: string, rev: string, lens: LensId) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/lens/${enc(lens)}`,
   node: (id: string, rev: string, nodeId: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/nodes/${enc(nodeId)}`,
-  edge: (id: string, rev: string, edgeId: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/edges/${enc(edgeId)}`,
-  path: (id: string, rev: string, from: string, to: string) =>
-    `/api/projects/${enc(id)}/revisions/${enc(rev)}/path?from=${enc(from)}&to=${enc(to)}`,
   search: (id: string, rev: string, q: string, types?: string) =>
     `/api/projects/${enc(id)}/revisions/${enc(rev)}/search?q=${enc(q)}${types ? `&types=${enc(types)}` : ''}`,
   flows: (id: string, rev = 'active') => `/api/projects/${enc(id)}/revisions/${enc(rev)}/flows`,
   flow: (id: string, rev: string, flowId: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/flows/${enc(flowId)}`,
-  focusFlow: (id: string, rev: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/flows/focus`,
   files: (id: string, rev = 'active') => `/api/projects/${enc(id)}/revisions/${enc(rev)}/files`,
   file: (id: string, rev: string, path: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/file?path=${enc(path)}`,
   symbol: (id: string, rev: string, symbolId: string) =>
@@ -695,14 +628,9 @@ export const api = {
   concepts: (q = '') => `/api/concepts${q ? `?q=${enc(q)}` : ''}`,
   profile: () => '/api/profile',
   resetProfile: () => '/api/profile/reset',
-  learningPaths: (id: string) => `/api/projects/${enc(id)}/learning/paths`,
-  pathOrder: (id: string, pathId: string) => `/api/projects/${enc(id)}/learning/paths/${enc(pathId)}/order`,
-  lessonProgress: (id: string) => `/api/projects/${enc(id)}/learning/progress`,
-  checks: (id: string, subject?: string) => `/api/projects/${enc(id)}/checks${subject ? `?subject=${enc(subject)}` : ''}`,
   attempt: (id: string, checkId: string) => `/api/projects/${enc(id)}/checks/${enc(checkId)}/attempt`,
   progress: (id: string) => `/api/projects/${enc(id)}/progress`,
   progressSubject: (id: string, subjectId: string) => `/api/projects/${enc(id)}/progress/${enc(subjectId)}`,
-  dismissRecommendation: (recId: string) => `/api/recommendations/${enc(recId)}/dismiss`,
   bookmarks: (id: string) => `/api/projects/${enc(id)}/bookmarks`,
   bookmark: (id: string, bid: string) => `/api/projects/${enc(id)}/bookmarks/${enc(bid)}`,
   notes: (id: string) => `/api/projects/${enc(id)}/notes`,

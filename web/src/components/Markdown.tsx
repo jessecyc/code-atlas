@@ -12,6 +12,7 @@
  * are not clickable at all: the text is shown followed by the target in code.
  */
 import type { ReactNode } from 'react';
+import type { ElementContent } from 'hast';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -60,6 +61,19 @@ function plainText(node: ReactNode): string | null {
   return null;
 }
 
+const isBlank = (n: ElementContent): boolean => n.type === 'text' && !n.value.trim();
+/** a picture, or a link around nothing but pictures (the badges at the top of a README) */
+const isPicture = (n: ElementContent): boolean =>
+  n.type === 'element' && (n.tagName === 'img' || (n.tagName === 'a' && n.children.length > 0 && n.children.every((c) => isBlank(c) || isPicture(c))));
+/** A paragraph of badges ("build passing", "license MIT") says nothing that can be read: it is left out. */
+export function onlyPictures(children: readonly ElementContent[]): boolean {
+  return children.some(isPicture) && children.every((c) => isBlank(c) || isPicture(c));
+}
+
+/**
+ * Pictures are never loaded: a picture is its description (alt text) in quiet text, a link around pictures leads
+ * nowhere new, and a paragraph that holds only pictures is left out.
+ */
 export function Markdown({ children, className, links = 'safe' }: { children: string; className?: string; links?: LinkPolicy }) {
   return (
     <div className={`markdown ${className ?? ''}`}>
@@ -67,7 +81,9 @@ export function Markdown({ children, className, links = 'safe' }: { children: st
         remarkPlugins={[remarkGfm]}
         skipHtml
         components={{
-          a: ({ href, children: c }) => {
+          p: ({ node, children: c }) => (node && onlyPictures(node.children) ? null : <p>{c}</p>),
+          a: ({ node, href, children: c }) => {
+            if (node && isPicture(node)) return <>{c}</>;
             if (links === 'inert') {
               const target = (href ?? '').trim();
               const text = plainText(c);
@@ -92,7 +108,7 @@ export function Markdown({ children, className, links = 'safe' }: { children: st
               <a href={link.href}>{c}</a>
             );
           },
-          img: ({ alt }) => <span className="subtle">[image: {alt ?? 'not loaded'}]</span>,
+          img: ({ alt }) => (alt?.trim() ? <span className="md-picture">{alt.trim()}</span> : null),
         }}
       >
         {children}

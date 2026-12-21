@@ -7,9 +7,11 @@
  *    become UI handlers; <form action method> becomes an HTTP call ("form").
  */
 import ts from 'typescript';
-import type { ParsedImport } from '@codeatlas/shared';
+import type { ParsedImport, ParsedUiHandler } from '@codeatlas/shared';
 import { HTML_TAGS, LineIndex, PARSER, basename, collapse } from './common.js';
+import { GAP, type ComponentInfo, type ControlLabel } from './controlTypes.js';
 import type { ParseUnit } from './linkTypes.js';
+import { allElements, attrOf, calledFunction, labelOf, parseMarkup, type MarkupElement } from './markup.js';
 import { resolveJsSpecifier, type ResolverContext } from './resolve.js';
 import { JsExtractor } from './typescript.js';
 
@@ -49,7 +51,101 @@ function mask(text: string, ranges: [number, number][]): string {
   return chars.join('');
 }
 
-const EVENT_ATTR = /\son([a-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+/** The parts of a text between the given ranges. */
+function outsideOf(ranges: [number, number][], length: number): [number, number][] {
+  const starts = [0, ...ranges.map((r) => r[1])];
+  return starts.map((s, i) => [s, ranges[i]?.[0] ?? length]);
+}
+
+/** Controls written in markup: plain pages (`onclick="..."`), Vue (`@click`) and Svelte (`on:click`, `onclick={...}`). */
+class TemplateControls {
+  private readonly component: string | null;
+
+  constructor(
+    private readonly x: JsExtractor,
+    private readonly root: MarkupElement,
+    private readonly lines: LineIndex,
+    private readonly kind: 'page' | 'vue' | 'svelte',
+  ) {
+    this.component = kind === 'page' ? null : basename(x.path).replace(/\.[^.]+$/, '');
+  }
+
+  record(): void {
+    const info: ComponentInfo = { name: 'default', named: [], elements: [] };
+    const top = this.kind === 'vue' ? [...allElements(this.root)].find((e) => e.tag === 'template') : undefined;
+    for (const el of allElements(this.root)) {
+      const label = labelOf(el, this.lines.line(el.offset), this.root, (e) => (/^\w+$/.test(e) ? { prop: e } : GAP));
+      const id = attrOf(el, 'id');
+      if (id && this.kind === 'page') this.x.link.elementsById.set(id, { tag: el.tag.toLowerCase(), label });
+      const handlers = this.handlersOf(el);
+      for (const h of handlers) if (h.code) this.add(el, h, label);
+      this.form(el, label, handlers.length > 0);
+      if (this.kind !== 'page') this.componentElement(info, el, handlers, label, el.parent === top);
+    }
+    if (info.elements.length) this.x.link.components.set('default', info);
+  }
+
+  private handlersOf(el: MarkupElement): { event: string; code: string; offset: number }[] {
+    const name = this.kind === 'page' ? /^on([a-z]+)$/i : this.kind === 'vue' ? /^(?:@|v-on:)([\w-]+)/ : /^on:?([a-z][\w-]*)/;
+    return el.attrs.flatMap((a) => {
+      const event = name.exec(a.name)?.[1];
+      return event ? [{ event: this.kind === 'page' ? event.toLowerCase() : event, code: a.value, offset: a.offset }] : [];
+    });
+  }
+
+  private add(el: MarkupElement, h: { event: string; code: string; offset: number }, label: ControlLabel): void {
+    const { link, pf } = this.x;
+    // Vue/Svelte: <TaskItem @remove="..."> / <task-item @remove> are components; plain HTML pages only have DOM elements
+    const intrinsic = this.kind === 'page' || (HTML_TAGS.has(el.tag.toLowerCase()) && !/[A-Z]/.test(el.tag));
+    const id = attrOf(el, 'id');
+    const ui: ParsedUiHandler = {
+      event: h.event,
+      element: id ? `#${id}` : `<${el.tag}>`,
+      handlerSymbolId: null,
+      handlerText: collapse(h.code, 80),
+      line: this.lines.line(h.offset),
+      label: null,
+      intrinsic,
+      ...(intrinsic ? { control: el.tag.toLowerCase() } : {}),
+      componentName: this.component,
+      // `@click="open = true"` / `count++`: local state only
+      significant: h.code.includes('(') || !/^\s*!?[\w$.[\]'"]+\s*(?:=(?!=)|\+\+|--|\+=|-=)/.test(h.code),
+    };
+    pf.uiHandlers.push(ui);
+    const target = intrinsic ? el.tag.toLowerCase() : el.tag.replace(/(?:^|-)(\w)/g, (_, c: string) => c.toUpperCase());
+    link.controls.push({ ui, kind: intrinsic ? 'native' : 'component', target, tagIndex: 0, prop: h.event, label, scope: null });
+    const callee = calledFunction(h.code);
+    if (!callee) return;
+    const local = this.x.byQName.get(callee) ?? this.x.byQName.get(`methods.${callee}`);
+    if (local) ui.handlerSymbolId = local.id;
+    else link.pendingRefs.push({ target: ui as unknown as Record<string, unknown>, field: 'handlerSymbolId', expr: callee, scope: null });
+  }
+
+  /** `<form action="/api/tasks" method="post">` sends a request itself. */
+  private form(el: MarkupElement, label: ControlLabel, hasHandler: boolean): void {
+    const action = el.tag.toLowerCase() === 'form' ? attrOf(el, 'action') : null;
+    if (!action || action.startsWith('javascript:') || action.includes('{')) return;
+    const line = this.lines.line(el.offset);
+    this.x.pf.httpCalls.push({ method: (attrOf(el, 'method') || 'GET').toUpperCase(), url: action, line, via: 'form', fromSymbolId: null });
+    if (hasHandler) return;
+    const ui: ParsedUiHandler = { event: 'submit', element: '<form>', control: 'form', handlerSymbolId: null, handlerText: '', line, label: null, intrinsic: true, componentName: this.component, significant: true, bodyRange: { startLine: line, endLine: line } };
+    this.x.pf.uiHandlers.push(ui);
+    this.x.link.controls.push({ ui, kind: 'native', target: 'form', tagIndex: 0, prop: '', label, scope: null });
+  }
+
+  /** What this component does with the handlers it is given: passes them to an element, or sends its own event. */
+  private componentElement(info: ComponentInfo, el: MarkupElement, handlers: { event: string; code: string }[], label: ControlLabel, isTop: boolean): void {
+    const rest = this.kind === 'vue' ? isTop || el.attrs.some((a) => a.name === 'v-bind' && a.value === '$attrs') : el.attrs.some((a) => /^\.\.\.(\$\$restProps|\$\$props|rest|props)$/.test(a.name));
+    const sent: Record<string, string[]> = {};
+    for (const h of handlers) {
+      const event = /(?:\$?emit|dispatch)\(\s*['"]([\w:-]+)['"]/.exec(h.code)?.[1];
+      const passedOn = this.kind === 'svelte' ? (h.code ? /^\w+$/.exec(h.code)?.[0] : h.event) : undefined;
+      if (event ?? passedOn) sent[h.event] = [(event ?? passedOn) as string];
+    }
+    const native = HTML_TAGS.has(el.tag);
+    if ((rest && el.tag !== 'template') || Object.keys(sent).length) info.elements.push({ tag: el.tag, native, handlers: sent, rest, label });
+  }
+}
 
 export function extractHtmlLike(path: string, text: string, language: string, ctx: ResolverContext): ParseUnit {
   const lower = path.toLowerCase();
@@ -82,75 +178,8 @@ export function extractHtmlLike(path: string, text: string, language: string, ct
     pf.imports.push(imp);
     if (res.resolvedPath) link.starImports.push(res.resolvedPath);
   }
-  // inline handler attributes: <button onclick="addTask()">
-  const tagAt = (offset: number): { tag: string; id: string | null; attrs: string; contentStart: number } => {
-    const open = text.lastIndexOf('<', offset);
-    const tm = /^<([\w-]+)((?:[^>"']|"[^"]*"|'[^']*')*)>?/.exec(text.slice(open, open + 600));
-    const id = tm ? /\sid\s*=\s*["']([^"']+)["']/.exec(tm[2])?.[1] ?? null : null;
-    return { tag: tm?.[1] ?? 'element', id, attrs: tm?.[2] ?? '', contentStart: tm ? open + tm[0].length : -1 };
-  };
-  const attrOf = (attrs: string, name: string): string | null => {
-    const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attrs);
-    const v = m ? (m[1] ?? m[2] ?? '').trim() : '';
-    return v && !/[{}]/.test(v) ? collapse(v, 60) : null;
-  };
-  const lowerText = text.toLowerCase();
-  /** visible text of a control: element text (tags stripped), aria-label, title, placeholder, value, alt */
-  const labelOf = (tag: string, attrs: string, contentStart: number): string | null => {
-    let inner: string | null = null;
-    if (contentStart > 0 && !/^(input|img|br|hr|meta|link|area|source|track|wbr|col|embed|select|textarea)$/i.test(tag)) {
-      const close = lowerText.indexOf(`</${tag.toLowerCase()}`, contentStart);
-      if (close > contentStart && close - contentStart < 400) {
-        const t = text.slice(contentStart, close).replace(/<[^>]*>/g, ' ').replace(/\{\{[^}]*\}\}|\{[^}]*\}/g, ' ').replace(/\s+/g, ' ').trim();
-        if (t && t.length <= 60) inner = t;
-      }
-    }
-    const buttonInput = /^input$/i.test(tag) && /^(submit|button|reset)$/i.test(attrOf(attrs, 'type') ?? '');
-    return inner ?? attrOf(attrs, 'aria-label') ?? attrOf(attrs, 'title') ?? attrOf(attrs, 'placeholder') ?? (buttonInput ? attrOf(attrs, 'value') : null) ?? attrOf(attrs, 'alt');
-  };
-  const componentName = isVue || isSvelte ? basename(path).replace(/\.[^.]+$/, '') : null;
-  const addUi = (event: string, code: string, offset: number) => {
-    const { tag, id, attrs, contentStart } = tagAt(offset);
-    const callee = /^\s*(?:return\s+)?([\w$.]+)\s*(?:\(|$)/.exec(code)?.[1] ?? null;
-    // Vue/Svelte: <TaskItem @remove="..."> / <task-item @remove> are components; plain HTML pages only have DOM elements
-    const intrinsic = isVue || isSvelte ? HTML_TAGS.has(tag.toLowerCase()) && !/[A-Z]/.test(tag) : true;
-    // `@click="open = true"` / `count++`: local state only
-    const localOnly = !code.includes('(') && /^\s*!?[\w$.[\]'"]+\s*(?:=(?!=)|\+\+|--|\+=|-=)/.test(code);
-    const ui = {
-      event,
-      element: id ? `#${id}` : `<${tag}>`,
-      handlerSymbolId: null as string | null,
-      handlerText: collapse(code, 80),
-      line: idx.line(offset),
-      label: labelOf(tag, attrs, contentStart),
-      intrinsic,
-      componentName,
-      significant: !localOnly,
-    };
-    pf.uiHandlers.push(ui);
-    if (callee) {
-      const local = x.byQName.get(callee) ?? x.byQName.get(`methods.${callee}`);
-      if (local) ui.handlerSymbolId = local.id;
-      else link.pendingRefs.push({ target: ui as unknown as Record<string, unknown>, field: 'handlerSymbolId', expr: callee, scope: null });
-    }
-  };
-  const outside = (offset: number) => !inline.some((b) => offset >= b.start && offset < b.end);
-  if (!isVue && !isSvelte) {
-    for (const m of text.matchAll(EVENT_ATTR)) if (outside(m.index ?? 0)) addUi(m[1].toLowerCase(), m[2] ?? m[3] ?? '', m.index ?? 0);
-  }
-  if (isVue) {
-    for (const m of text.matchAll(/\s(?:@|v-on:)([\w-]+)(?:\.[\w.]+)?\s*=\s*"([^"]*)"/g)) if (outside(m.index ?? 0)) addUi(m[1], m[2], m.index ?? 0);
-  }
-  if (isSvelte) {
-    for (const m of text.matchAll(/\son:([\w-]+)(?:\|[\w|]+)?\s*=\s*\{([^}]*)\}/g)) if (outside(m.index ?? 0)) addUi(m[1], m[2], m.index ?? 0);
-  }
-  // <form action="/api/tasks" method="post">
-  for (const m of text.matchAll(/<form\b([^>]*)>/gi)) {
-    const a = parseAttrs(m[1]);
-    if (a.action && !a.action.startsWith('javascript:')) {
-      pf.httpCalls.push({ method: (a.method || 'GET').toUpperCase(), url: a.action, line: idx.line(m.index ?? 0), via: 'form', fromSymbolId: null });
-    }
-  }
+  const template = new TemplateControls(x, parseMarkup(mask(text, outsideOf(blocks.map((b) => [b.start, b.end]), text.length))), idx, isVue ? 'vue' : isSvelte ? 'svelte' : 'page');
+  template.record();
   if (!isVue && !isSvelte) {
     const title = /<title[^>]*>([^<]*)<\/title>/i.exec(text)?.[1]?.trim();
     pf.moduleDoc = pf.moduleDoc ?? (title ? collapse(title, 200) : null);

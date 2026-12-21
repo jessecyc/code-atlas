@@ -1,79 +1,108 @@
-/** Data-handling explanation (BRD section 17) with the current local data inventory. */
-import type { PrivacyResponse } from '@codeatlas/shared';
+/** What CodeAtlas stores, what it sends and to whom, and how to delete it: shown in Settings with today's counts. */
+import type { AiAccessInfo, GitHubAccessSettings, PrivacyResponse } from '@codeatlas/shared';
+import { upgradeCopies } from '../db/index.js';
 import type { AppContext } from './types.js';
 
-export function buildPrivacy(app: AppContext): PrivacyResponse {
-  const { db } = app.repos;
-  const ws = app.repos.workspaceId;
-  const settings = app.settings.get();
-  const aiOn = app.settings.aiGloballyAvailable();
-  const github = app.settings.githubSettings();
-  const githubState =
-    github.tokenSource === 'settings'
-      ? '**A GitHub token is currently configured** (saved in Settings).'
-      : github.tokenSource === 'env'
-        ? '**A GitHub token is currently configured** (from the `CODEATLAS_GITHUB_TOKEN` environment variable).'
-        : 'No GitHub token is configured: only public repositories can be imported.';
-  const stored = {
-    projects: db.count('SELECT COUNT(*) AS n FROM projects WHERE workspace_id = ?', ws),
-    revisions: db.count('SELECT COUNT(*) AS n FROM revisions r JOIN projects p ON p.id = r.project_id WHERE p.workspace_id = ?', ws),
-    files: db.count('SELECT COUNT(*) AS n FROM files f JOIN projects p ON p.id = f.project_id WHERE p.workspace_id = ?', ws),
-    notes: db.count('SELECT COUNT(*) AS n FROM notes WHERE workspace_id = ?', ws),
-    conversations: db.count('SELECT COUNT(*) AS n FROM conversations WHERE workspace_id = ?', ws),
-    cachedExplanations: db.count(
-      'SELECT COUNT(*) AS n FROM explanation_cache c JOIN projects p ON p.id = c.project_id WHERE p.workspace_id = ?',
-      ws,
+const WHAT_IS_SENT =
+  'For a text about a project: its README, facts read from the code (such as its parts, what it can do, and the names of its settings, services and libraries) and ' +
+  'excerpts of the files the text is about, with file names and line numbers. For a question, an explanation or feedback on an answer of yours: what you wrote and the code it is about. ' +
+  'Likely secrets are replaced before a file is stored and once more before anything is sent. Files that CodeAtlas left closed and your API key are never part of it.';
+
+function aiStatus({ state, message }: AiAccessInfo): string {
+  if (state === 'ready') return '**AI is currently on.** It is used only for projects where you allowed it.';
+  if (state === 'off' || state === 'no-key') return '**AI is currently off.** Nothing is sent to Anthropic.';
+  return `**AI is on, but cannot be used right now.** ${message}`;
+}
+
+function githubStatus({ tokenSource }: GitHubAccessSettings): string {
+  if (tokenSource === 'settings') return '**A GitHub token is saved in Settings.**';
+  if (tokenSource === 'env') return '**A GitHub token comes from the environment variable `CODEATLAS_GITHUB_TOKEN`.**';
+  return 'There is no GitHub token, so only public repositories can be imported.';
+}
+
+function countStored(app: AppContext): PrivacyResponse['stored'] {
+  const { db, workspaceId } = app.repos;
+  const inProjects = (table: string) => db.count(`SELECT COUNT(*) AS n FROM ${table} t JOIN projects p ON p.id = t.project_id WHERE p.workspace_id = ?`, workspaceId);
+  const inWorkspace = (table: string) => db.count(`SELECT COUNT(*) AS n FROM ${table} WHERE workspace_id = ?`, workspaceId);
+  return {
+    projects: inWorkspace('projects'),
+    revisions: inProjects('revisions'),
+    files: inProjects('files'),
+    notes: inWorkspace('notes'),
+    // with at least one answer written by AI; an earlier CodeAtlas also kept answers it put together without AI
+    conversations: db.count(
+      `SELECT COUNT(DISTINCT c.id) AS n FROM conversations c JOIN answers a ON a.conversation_id = c.id
+       WHERE c.workspace_id = ? AND CASE WHEN json_valid(a.json) THEN json_extract(a.json, '$.mode') END = 'ai'`,
+      workspaceId,
     ),
+    aiTexts: inProjects('ai_content'),
   };
-  const sentDataDescription =
-    'Only when AI is enabled, a key is configured, the disclosure is accepted AND the project has AI consent: ' +
-    'the question or explanation request, relevant analysis facts (component names, relationships, flow steps) and ' +
-    'bounded excerpts of already-redacted source files from that project are sent to Anthropic to generate explanations, ' +
-    'answers, optional component summaries and optional open-ended grading. Repository text is wrapped as untrusted data. ' +
-    'Excluded files, detected secret values and your API key are never included in prompts.';
+}
+
+export function buildPrivacy(app: AppContext): PrivacyResponse {
+  const access = app.settings.access();
+  const stored = countStored(app);
+  const { host, loopback, dataDir } = app.opts;
+  const copies = upgradeCopies(dataDir);
 
   const markdown = `# How CodeAtlas handles your data
 
-CodeAtlas runs **locally** on this computer. The server listens on \`${app.opts.host}\` ${
-    app.opts.loopback ? '(loopback only — not reachable from other machines)' : '(**not** loopback — other machines on your network may reach it; local folder import is disabled)'
-  } and serves a single local workspace. It is a single-user local tool, not a multi-tenant hosted service.
+CodeAtlas runs **on this computer**, for one person. ${
+    loopback
+      ? 'Other computers cannot reach it.'
+      : `It answers at the address \`${host}\`, so **other computers in your network may reach it**. Importing a folder by its path is switched off for that reason.`
+  }
 
-## What is stored, and where
+CodeAtlas never runs the code you import, never installs anything for it and never changes it.
 
-Everything is stored in \`${app.opts.dataDir}\`:
+## What is stored
 
-- **Database (\`codeatlas.db\`, SQLite):** projects and revisions; a **redacted** copy of each analyzed text file (likely secrets are replaced before storage — detection is best-effort, never guaranteed); the analysis results (architecture graph, flows, technologies, coverage); your learner profile, mastery and check attempts; learning paths; bookmarks, notes, feedback; Q&A conversations; cached explanations; settings; AI usage totals; and privacy-preserving telemetry (event name, duration and a short code — never source code, questions or prompts).
-- **Uploads (\`uploads/\`):** the ZIP archive or folder you upload is written here **unredacted** while it is analyzed. It is **deleted as soon as an analysis of it succeeds** (the redacted copy in the database is used from then on, including for reanalysis). After a failed or canceled analysis it is kept so Retry works, until a later revision of the project succeeds or the project is deleted. Folder uploads never write files that are secret-bearing by name (\`.env\`, private keys, credential files) — only their path and size are recorded; a ZIP archive is stored as uploaded, including such files, until it is deleted.
-- **AI API key:** if you enter one in Settings it is stored in the local database and is **never returned** by any API response or written to logs. A key provided through the \`ANTHROPIC_API_KEY\` environment variable is only read from the environment.
-- **GitHub token (optional, for private repositories):** if you enter one in Settings → GitHub access it is stored in the local database (secrets table, **not encrypted** — protect the data folder with your operating-system permissions) and is **never returned** by any API response, written to logs or included in error messages; a saved token takes precedence over the \`CODEATLAS_GITHUB_TOKEN\` environment variable, which is only read from the environment (use it if you prefer not to store the token on disk). Clearing the token in Settings deletes it. Only the GitHub login it belongs to is shown. Use a **read-only** token limited to the repositories you want to analyze (fine-grained token with "Contents: Read-only").
-- **Private repositories:** source imported from a private repository is stored exactly like any other import — a **redacted** copy of each analyzed text file in the database (likely secrets replaced before storage); the downloaded archive is processed in memory from a temporary file that is deleted right after the import. The project is marked as private.
+Everything is in one folder: \`${dataDir}\`
 
-Imported repositories are **read-only**: CodeAtlas never executes imported code, scripts, tests or package installs. Files that commonly hold secrets (\`.env\`, private keys, credentials) and dependency/build folders are excluded by default; you can add your own ignore patterns per project. Ignore rules (your patterns, the repository's \`.gitignore\` files and \`.codeatlasignore\`) are applied while importing, so ignored folders are never read.
+- **Database (\`codeatlas.db\`):**
+  - your projects and their versions, with a copy of every text file that was read. Likely secrets are replaced in this copy, but finding all of them is never guaranteed;
+  - what CodeAtlas found in the code;
+  - texts written by AI (${stored.aiTexts} right now), among them explanations you asked for, and your questions with their answers;
+  - your notes, saved places, names you gave to parts, and what you learned;
+  - settings, what AI has cost, and counts of what was used in the app. These counts never contain code, questions or texts.
+- **Copies from before an upgrade (named like \`codeatlas.before-format-6.db\`):** before a newer CodeAtlas changes the form of the database, it writes a full copy of it here, with the same kind of content. ${
+    copies.length ? `There ${copies.length === 1 ? 'is one' : `are ${copies.length}`} right now.` : 'There is none right now.'
+  } Delete a copy when you no longer want to go back to the CodeAtlas it belongs to.
+- **Uploads (\`uploads/\`):** a ZIP file or folder you upload is written here **as it is** while it is read. It is deleted as soon as an analysis of it succeeds. If reading fails or you cancel it, the upload stays so that you can try again, until a later try succeeds or you delete the project. Folder uploads never write files that are secret-bearing by name (such as \`.env\` and private keys); only their name and size are noted. A ZIP file is kept whole, including such files, until it is deleted.
+- **Anthropic API key:** a key you enter in Settings is in the database, not encrypted. CodeAtlas never shows it again and never writes it to a log. A key from the environment variable \`ANTHROPIC_API_KEY\` is not stored.
+- **GitHub token (only for private repositories):** a token you enter in Settings is in the database, not encrypted, and is never shown again or written to a log. It is used before a token from the environment variable \`CODEATLAS_GITHUB_TOKEN\`, which is not stored. Removing it in Settings deletes it. Use a token that can only read, and only the repositories you want to import.
+- **Private repositories** are stored like any other project. The download itself is deleted right after the import.
 
-## External calls
+Files that usually hold secrets (\`.env\`, private keys, passwords) and folders with installed or built files stay closed. You can add your own rules for each project.
 
-- **GitHub import:** downloads the archive of the repository (or the folder of it) you asked for from GitHub (\`api.github.com\`, \`codeload.github.com\`). ${githubState}
-  A GitHub token is sent **only to \`api.github.com\`** — to resolve branches, read whether a repository is private, check whom the token belongs to (Settings → GitHub access), list the repositories it can read when you open the repository picker, and request a private repository's archive. GitHub answers that last request with a short-lived download link on \`codeload.github.com\`, which is fetched **without** the token. Public repositories are downloaded from \`codeload.github.com\` without the token. CodeAtlas never writes to GitHub.
-- **AI provider (Anthropic):** ${aiOn ? '**AI is currently enabled** globally; it is used only for projects where you granted AI consent.' : '**AI is currently off** (or not fully configured). No source leaves this computer for AI purposes.'}
-  ${sentDataDescription} Anthropic's own data-retention policy applies to anything sent; CodeAtlas cannot recall data after it was sent.
-- No other telemetry, analytics or third-party services are contacted. Usage counts stay in the local database.
+## What is sent, and to whom
 
-## Retention and deletion
+- **Anthropic, for AI:** ${aiStatus(access)}
+  Something is sent only when AI is on, a key is there, you accepted this, **and** you allowed AI for the project. This is checked again before every request, and turning AI off or taking the permission back stops what is being written. ${WHAT_IS_SENT}
+  When the setting "Write the summary of a project by itself" is on, opening a project you allowed, or reading it again, writes its summary once if it has none. A summary you deleted is not written again by itself. Everything else is written when you ask for it. The monthly limit you set applies to all of it. Testing your key sends one fixed sentence and no code. Anthropic decides how long it keeps what was sent; CodeAtlas cannot take it back.
+- **GitHub, for importing:** CodeAtlas downloads the repository you asked for from \`api.github.com\` and \`codeload.github.com\`. It never changes anything there. ${githubStatus(app.settings.githubSettings())}
+  The token is sent only to \`api.github.com\`: to find branches, to see whether a repository is private and whom the token belongs to, to list repositories when you open the list, and to ask for the download of a private repository. The download then comes from a short-lived link, without the token.
+- **Nobody else.** CodeAtlas has no usage reports and contacts no other service.
 
-- Older revisions are kept until you delete them (you cannot delete the active revision).
-- **Deleting a project** removes its revisions, stored file copies, analysis results, jobs, uploads, cached explanations, conversations, notes, bookmarks, feedback, learning paths, project-specific mastery and check attempts, and its telemetry events. Deleted database pages are overwritten (SQLite \`secure_delete\`) and the write-ahead log is checkpointed.
-- **Kept after deletion:** general concept progress (not tied to one project) stays in your learner profile; AI usage totals stay (without the project link) so the monthly spend cap remains accurate.
-- **Limitations:** data already sent to the AI provider, exports you downloaded, and any backups or copies you made of the data directory are outside CodeAtlas's control.
+## How long it stays, and how to delete it
+
+- Older versions of a project stay until you delete them.
+- Texts written by AI stay when the code changes, when you switch the model and when you turn AI off. You can delete them for each project.
+- **Deleting a project** deletes its versions, file copies, results, uploads, texts written by AI, questions and answers, notes, saved places, ticks of the guided tour and what you learned about it. The database overwrites the deleted parts.
+- **What stays after that:** what you learned about ideas that are not tied to one project, and what AI has cost (without the name of the project), so that the monthly limit stays right.
+- CodeAtlas cannot delete what was already sent to Anthropic, reports you downloaded, or your own copies of the folder.
+- A copy made before an upgrade keeps everything as it was then, also projects you deleted later. Delete such a copy yourself in the folder above.
 `;
   return {
     markdown,
-    dataDir: app.opts.dataDir,
+    dataDir,
+    upgradeCopies: copies,
     stored,
     externalCalls: {
-      enabled: aiOn,
-      provider: settings.ai.provider === 'none' ? 'none' : 'Anthropic',
-      model: settings.ai.model,
-      sentDataDescription,
+      enabled: access.state === 'ready',
+      provider: app.settings.get().ai.provider === 'none' ? 'none' : 'Anthropic',
+      model: access.model,
+      sentDataDescription: WHAT_IS_SENT,
     },
   };
 }

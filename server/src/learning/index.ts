@@ -1,34 +1,20 @@
 /**
- * Learning paths (FR-13), practice checks and grading (FR-14), mastery state machine (FR-12/AC-09),
- * recommendations and revision review flags (FR-17).
- * Checks are generated deterministically from the analysis bundle; answers never leave the server.
+ * Learning without guesses: the guided tour (facts and the author's words), the library's questions about the ideas a
+ * project provably uses, feedback on an idea explained in one's own words (AI only), what the reader has done with each
+ * idea, and when an idea comes back for a short review.
  *
  * Module layout:
- *   types.ts      InternalCheck, MasteryEvent
- *   util.ts       hashing / seeded shuffle / bundle lookups / subject ids / markdown safety
- *   checks.ts     generateChecks, toPublicCheck
- *   grading.ts    gradeAttempt, attemptEvent
- *   mastery.ts    nextMastery, reviewFlagsForDiff, summarizeMastery
- *   review.ts     spaced review schedule (applied by nextMastery), due items, snooze/off/on
- *   paths.ts      generatePath (all six goals)
- *   recommend.ts  recommend
+ *   tour.ts       the seven stops of the guided tour
+ *   questions.ts  the library's questions of an idea, and how a picked answer is judged
+ *   feedback.ts   AI feedback on own words (409 ai_locked without AI)
+ *   mastery.ts    what the reader has done with an idea (nextMastery), review flags after a new version
+ *   review.ts     when an idea comes back, snooze, off and on
+ *   util.ts       helpers shared with the report
  */
 export type { InternalCheck, MasteryEvent, MasteryEvidence, StoredMasteryRecord } from './types.js';
-export { generateChecks, toPublicCheck } from './checks.js';
-export { gradeAttempt, attemptEvent, LOCATE_TOLERANCE_LINES, RUBRIC_UNCERTAINTY, AI_UNCERTAINTY } from './grading.js';
-export { nextMastery, reviewFlagsForDiff, summarizeMastery } from './mastery.js';
-export {
-  applyReviewAction,
-  applyReviewSchedule,
-  dueForReview,
-  isDue,
-  nextIntervalDays,
-  reviewWhen,
-  MAX_SNOOZE_DAYS,
-  REVIEW_LADDER_DAYS,
-  type ReviewAction,
-  type ReviewActionResult,
-} from './review.js';
-export { generatePath } from './paths.js';
-export { recommend } from './recommend.js';
-export { projectSubjectId, parseSubjectId, resolveSubject } from './util.js';
+export { TOUR_STOP_IDS, tourStops } from './tour.js';
+export { findQuestion, gradeOption, ideaQuestions, publicQuestions, toPublicCheck, AI_UNCERTAINTY } from './questions.js';
+export { ownWordsFeedback, MIN_OWN_WORDS } from './feedback.js';
+export { attemptEvent, nextMastery, reviewFlagsForDiff, summarizeMastery } from './mastery.js';
+export { applyReviewAction, dueForReview, MAX_SNOOZE_DAYS, type ReviewAction } from './review.js';
+export { parseSubjectId, projectSubjectId, resolveSubject } from './util.js';

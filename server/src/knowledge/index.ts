@@ -1,12 +1,12 @@
 /**
- * Knowledge module: curated concept library (general knowledge, labelled
- * 'curated'), technology catalog for known packages, and project concept
- * detection.
+ * Knowledge module: the curated library of ideas (general knowledge, the same for every project), the catalog of known
+ * packages, and the ideas a project provably uses.
  *
- *  - concepts/*.ts   curated concept content (one file per PLAN.md group)
+ *  - concepts/*.ts   curated idea texts (one file per group)
  *  - catalog.ts      technology catalog (npm, PyPI, stdlib, languages, infra)
- *  - detect.ts       project-specific ConceptInstances with evidence
- *  - validate.ts     canonical concept ids + library integrity checks
+ *  - detect.ts       the ideas of one project, each with one sentence and the true number of places (rules in detect/)
+ *  - source-text.ts  the text of a file without comments, and its texts in quotes
+ *  - validate.ts     canonical idea ids + library integrity checks
  *
  * Lookup maps are built lazily from ALL_CONCEPTS on first use.
  */
@@ -151,7 +151,7 @@ export function lookupLanguage(language: string): CatalogEntry | null {
 // Project concept detection
 // ---------------------------------------------------------------------------
 
-/** Detect project-specific concept instances from technologies and code patterns, with evidence. */
+/** The ideas a project provably uses: from parser facts, imported packages and settings files, never from looks alone. */
 export function detectConceptInstances(input: ConceptDetectionInput): ConceptInstance[] {
   return detectProjectConcepts(input);
 }

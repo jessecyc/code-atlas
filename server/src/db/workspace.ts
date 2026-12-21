@@ -1,4 +1,4 @@
-/** Personal workspace data: bookmarks, notes, feedback, node aliases, conversations/answers, explanation cache. */
+/** Personal workspace data: bookmarks, notes, feedback, node aliases, conversations and answers. */
 import type { Answer, AskScope, Bookmark, Feedback, NavTarget, NodeAlias, Note } from '@codeatlas/shared';
 import type { Db, Row } from './database.js';
 import { WORKSPACE_ID } from './schema.js';
@@ -17,9 +17,6 @@ export interface ConversationRow {
   updatedAt: string;
   messageCount: number;
 }
-
-/** max cached explanations kept per project (oldest evicted) */
-const CACHE_LIMIT_PER_PROJECT = 2000;
 
 function toBookmark(r: Row): Bookmark {
   return {
@@ -318,48 +315,58 @@ export class WorkspaceRepo {
       .filter((a): a is Answer => a !== null);
   }
 
-  // ------------------------------------------------------------------ explanation cache
+  // ------------------------------------------------------------------ places that got another id
 
-  cacheGet(projectId: string, revisionId: string, key: string): unknown | undefined {
-    const r = this.db.get<{ json: string }>(
-      'SELECT json FROM explanation_cache WHERE project_id = ? AND revision_id = ? AND key = ?',
+  /** every part, connection and path that the user's saved places, notes, reports and own names point at */
+  savedTargets(projectId: string): NavTarget[] {
+    const rows = this.db.all<{ target: string | null }>(
+      `SELECT target_json AS target FROM bookmarks WHERE workspace_id = ?1 AND project_id = ?2
+       UNION SELECT target_json FROM notes WHERE workspace_id = ?1 AND project_id = ?2
+       UNION SELECT target_json FROM feedback WHERE workspace_id = ?1 AND project_id = ?2`,
+      this.ws,
       projectId,
-      revisionId,
-      key,
     );
-    if (!r) return undefined;
-    return parseJson<unknown>(r.json, undefined);
+    const targets = rows.flatMap((r) => parseJson<NavTarget | null>(r.target, null) ?? []);
+    const named = this.listAliases(projectId).map((a): NavTarget => ({ type: 'node', nodeId: a.nodeId }));
+    return [...targets, ...named].filter((t) => t.type === 'node' || t.type === 'edge' || t.type === 'flow');
   }
 
-  cacheSet(projectId: string, revisionId: string, key: string, value: unknown): void {
-    let json: string;
-    try {
-      json = JSON.stringify(value);
-    } catch {
-      return;
-    }
-    if (json === undefined) return;
-    this.db.run(
-      `INSERT INTO explanation_cache (project_id, revision_id, key, json, created_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(project_id, revision_id, key) DO UPDATE SET json = excluded.json, created_at = excluded.created_at`,
-      projectId,
-      revisionId,
-      key,
-      json,
-      nowIso(),
-    );
-    const n = this.db.count('SELECT COUNT(*) AS n FROM explanation_cache WHERE project_id = ?', projectId);
-    if (n > CACHE_LIMIT_PER_PROJECT) {
-      this.db.run(
-        `DELETE FROM explanation_cache WHERE rowid IN (
-           SELECT rowid FROM explanation_cache WHERE project_id = ? ORDER BY created_at ASC LIMIT ?)`,
-        projectId,
-        n - CACHE_LIMIT_PER_PROJECT,
-      );
-    }
+  /** Points them at the new id. Addresses of saved places follow, so that they open what was saved. */
+  followMoved(projectId: string, moved: { from: NavTarget; to: NavTarget }[]): void {
+    this.db.tx(() => {
+      for (const { from, to } of moved) {
+        const [was, now] = [JSON.stringify(from), JSON.stringify(to)];
+        for (const b of this.db.all<{ id: string; url: string }>('SELECT id, url FROM bookmarks WHERE workspace_id = ? AND project_id = ? AND target_json = ?', this.ws, projectId, was)) {
+          this.db.run('UPDATE bookmarks SET target_json = ?, url = ? WHERE id = ?', now, movedAddress(b.url, from, to), b.id);
+        }
+        for (const table of ['notes', 'feedback']) {
+          this.db.run(`UPDATE ${table} SET target_json = ? WHERE workspace_id = ? AND project_id = ? AND target_json = ?`, now, this.ws, projectId, was);
+        }
+        // a name that was given to the new part already wins
+        if (from.type === 'node' && to.type === 'node' && from.lens === undefined) {
+          this.db.run('UPDATE OR IGNORE node_aliases SET node_id = ? WHERE workspace_id = ? AND project_id = ? AND node_id = ?', to.nodeId, this.ws, projectId, from.nodeId);
+        }
+      }
+    });
   }
+}
 
-  clearCacheForRevision(projectId: string, revisionId: string): number {
-    return this.db.run('DELETE FROM explanation_cache WHERE project_id = ? AND revision_id = ?', projectId, revisionId).changes;
+/** The address of a saved place with the ids of the part it shows now. */
+function movedAddress(address: string, from: NavTarget, to: NavTarget): string {
+  const url = new URL(address, 'http://local');
+  const rename = (was: string, now: string | undefined) => {
+    url.pathname = url.pathname.split('/').map((part) => (decodeURIComponent(part) === was ? encodeURIComponent(now ?? was) : part)).join('/');
+    for (const [key, value] of [...url.searchParams]) {
+      if (value !== was) continue;
+      if (now === undefined) url.searchParams.delete(key);
+      else url.searchParams.set(key, now);
+    }
+  };
+  if (from.type === 'node' && to.type === 'node') rename(from.nodeId, to.nodeId);
+  if (from.type === 'edge' && to.type === 'edge') rename(from.edgeId, to.edgeId);
+  if (from.type === 'flow' && to.type === 'flow') {
+    if (from.stepId) rename(from.stepId, to.stepId);
+    rename(from.flowId, to.flowId);
   }
+  return `${url.pathname}${url.search}${url.hash}`;
 }

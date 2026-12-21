@@ -1,33 +1,41 @@
 /**
- * Global search / command palette (Ctrl/Cmd+K). Inside a project it queries the revision's
- * search index and navigates with targetUrl (concepts open as an overlay on the current view);
- * outside a project it filters projects and app commands. Fully keyboard operable (combobox + listbox).
+ * Find anything (Ctrl/Cmd+K). Inside a project it searches the version on screen and opens the result (an idea opens
+ * on top of the current page); everywhere it also finds pages, projects and commands by name. Fully usable with the
+ * keyboard (combobox + listbox).
  */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Braces,
-  Cpu,
+  CornerDownLeft,
+  DoorOpen,
   FileCode2,
+  FileDown,
   FolderGit2,
   HelpCircle,
+  LayoutGrid,
   Lightbulb,
-  LogIn,
+  MessageCircleQuestion,
   Network,
+  Package,
   Plus,
+  RefreshCw,
   Search,
   Settings,
-  Workflow,
-  LayoutGrid,
-  CornerDownLeft,
+  TextQuote,
 } from 'lucide-react';
-import type { SearchResponse, SearchResult } from '@codeatlas/shared';
+import { asksIfSafe, SAFETY_QUESTION, type SearchResponse, type SearchResult } from '@codeatlas/shared';
 import { api, errorMessage, getJson } from '../../lib/api';
+import { useProject } from '../../lib/hooks';
 import { projectBase, targetUrl, withConceptOverlay } from '../../lib/nav';
-import { Spinner } from '../../components/ui';
+import { factsSectionLabel, PROJECT_MENU_PAGES, PROJECT_TABS } from '../../lib/words';
+import { Spinner } from '../../components/feedback';
+import { useUi } from '../../state/ui';
+import { useConceptNames } from '../concept/links';
 import { useProjects } from './hooks';
-import { SECTION_KEYS } from './shortcuts';
+import { PAGE_KEYS } from './shortcuts';
+import { detailBeside, groupsOf, inShownOrder } from './listOrder';
 import './project.css';
 
 interface Item {
@@ -39,27 +47,19 @@ interface Item {
   run: () => void;
 }
 
-const TYPE_META: Record<SearchResult['type'], { label: string; icon: ReactNode }> = {
-  node: { label: 'Components', icon: <Network size={15} aria-hidden /> },
+/** several kinds of result can share a group: the reader looks for a thing, not for its technical kind */
+const RESULT_GROUPS: Record<SearchResult['type'], { label: string; icon: ReactNode }> = {
+  node: { label: 'Parts', icon: <Network size={15} aria-hidden /> },
+  door: { label: 'What it can do', icon: <DoorOpen size={15} aria-hidden /> },
+  flow: { label: 'What it can do', icon: <DoorOpen size={15} aria-hidden /> },
+  'entry-point': { label: 'What it can do', icon: <DoorOpen size={15} aria-hidden /> },
   file: { label: 'Files', icon: <FileCode2 size={15} aria-hidden /> },
-  symbol: { label: 'Symbols', icon: <Braces size={15} aria-hidden /> },
-  technology: { label: 'Technologies', icon: <Cpu size={15} aria-hidden /> },
-  concept: { label: 'Concepts', icon: <Lightbulb size={15} aria-hidden /> },
-  flow: { label: 'Flows', icon: <Workflow size={15} aria-hidden /> },
-  'entry-point': { label: 'Entry points', icon: <LogIn size={15} aria-hidden /> },
+  symbol: { label: 'Functions and classes', icon: <Braces size={15} aria-hidden /> },
+  technology: { label: 'Libraries', icon: <Package size={15} aria-hidden /> },
+  concept: { label: 'Ideas', icon: <Lightbulb size={15} aria-hidden /> },
+  text: { label: 'Text in the files', icon: <TextQuote size={15} aria-hidden /> },
 };
-
-const SECTION_NAMES: Record<string, string> = {
-  '': 'Project home',
-  explore: 'Architecture explorer',
-  flows: 'Flow lab',
-  code: 'Code explorer',
-  knowledge: 'Knowledge atlas',
-  learn: 'Learn',
-  coverage: 'Coverage ledger',
-  changes: 'Changes',
-  workspace: 'Workspace',
-};
+const MIN_QUERY = 2;
 
 function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
@@ -87,7 +87,7 @@ export function CommandPalette({ open, onClose, projectId, rev }: { open: boolea
     <dialog
       ref={ref}
       className="ca-dialog palette"
-      aria-label={projectId ? 'Search this project' : 'Search projects and commands'}
+      aria-label="Find anything"
       onClose={() => {
         if (open) onClose();
       }}
@@ -113,12 +113,19 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const projects = useProjects(false);
-  const revKey = rev ?? 'active';
+  const project = useProject(projectId ?? '');
+  const revKey = rev ?? project.data?.activeRevision?.id ?? 'active';
+  // a project that was never read has no pages yet
+  const hasPages = Boolean(project.data?.activeRevision);
+  const setAskOpen = useUi((s) => s.setAskOpen);
+  const openDialog = useUi((s) => s.setProjectDialog);
+  // the search answers with an idea's id; its name is in the library, written as the library writes it
+  const ideaName = useConceptNames();
 
   const search = useQuery({
     queryKey: ['rev', projectId, revKey, 'search', dq],
     queryFn: ({ signal }) => getJson<SearchResponse>(`${api.search(projectId!, revKey, dq)}&limit=30`, signal),
-    enabled: Boolean(projectId) && dq.length >= 2,
+    enabled: Boolean(projectId) && dq.length >= MIN_QUERY,
     staleTime: 30_000,
   });
 
@@ -135,14 +142,15 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
     const out: Item[] = [];
     const needle = q.trim().toLowerCase();
     const match = (s: string) => !needle || s.toLowerCase().includes(needle);
-    if (projectId && search.data && dq.length >= 2) {
+    if (projectId && search.data && dq.length >= MIN_QUERY) {
       for (const r of search.data.results) {
-        const meta = TYPE_META[r.type] ?? TYPE_META.node;
+        const meta = RESULT_GROUPS[r.type];
+        const label = r.target.type === 'concept' ? ideaName(r.target.conceptId) : r.label;
         out.push({
           id: `r:${r.type}:${r.id}`,
           group: meta.label,
-          label: r.label,
-          detail: r.detail,
+          label,
+          detail: detailBeside(label, r.detail),
           icon: meta.icon,
           run: () => {
             if (r.target.type === 'concept') {
@@ -153,26 +161,47 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
         });
       }
     }
-    if (projectId) {
-      for (const [key, path] of Object.entries(SECTION_KEYS)) {
-        const name = SECTION_NAMES[path] ?? path;
-        if (!match(name)) continue;
+    if (projectId && hasPages) {
+      const keyOf = (path: string) => Object.entries(PAGE_KEYS).find(([, p]) => p === path)?.[0];
+      for (const { path, label } of [...PROJECT_TABS, ...PROJECT_MENU_PAGES]) {
+        if (!match(label)) continue;
+        const key = keyOf(path);
         out.push({
           id: `s:${path}`,
           group: 'Go to',
-          label: name,
-          detail: `g then ${key}`,
+          label,
+          detail: key ? `g then ${key}` : undefined,
           icon: <LayoutGrid size={15} aria-hidden />,
           run: () => go(`${path ? `${projectBase(projectId)}/${path}` : projectBase(projectId)}${rev ? `?rev=${encodeURIComponent(rev)}` : ''}`),
         });
       }
+      const act = (run: () => void) => () => {
+        onClose();
+        run();
+      };
+      if (asksIfSafe(needle)) {
+        out.push({
+          id: 'q:safe',
+          group: 'Questions',
+          label: SAFETY_QUESTION,
+          detail: factsSectionLabel('before'),
+          icon: <MessageCircleQuestion size={15} aria-hidden />,
+          run: () => go(targetUrl(projectId, { type: 'facts', section: 'before' }, rev)),
+        });
+      }
+      const actions: Item[] = [
+        { id: 'a:ask', group: 'Do', label: 'Ask a question', icon: <MessageCircleQuestion size={15} aria-hidden />, run: act(() => setAskOpen(true)) },
+        { id: 'a:read', group: 'Do', label: 'Read the project again', icon: <RefreshCw size={15} aria-hidden />, run: act(() => openDialog('read-again')) },
+        { id: 'a:download', group: 'Do', label: 'Brief and report', icon: <FileDown size={15} aria-hidden />, run: act(() => openDialog('download')) },
+      ];
+      out.push(...actions.filter((x) => match(x.label)));
     }
     for (const p of projects.data ?? []) {
       if (p.id === projectId) continue;
       if (!match(p.name)) continue;
       out.push({
         id: `p:${p.id}`,
-        group: projectId ? 'Switch project' : 'Projects',
+        group: projectId ? 'Other projects' : 'Projects',
         label: p.name,
         detail: p.stackSummary.slice(0, 3).join(' · '),
         icon: <FolderGit2 size={15} aria-hidden />,
@@ -181,28 +210,18 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
     }
     const commands: Item[] = [
       { id: 'c:library', group: 'App', label: 'All projects', icon: <FolderGit2 size={15} aria-hidden />, run: () => go('/') },
-      { id: 'c:import', group: 'App', label: 'Import a project', icon: <Plus size={15} aria-hidden />, run: () => go('/import') },
+      { id: 'c:import', group: 'App', label: 'Add a project', icon: <Plus size={15} aria-hidden />, run: () => go('/import') },
       { id: 'c:settings', group: 'App', label: 'Settings', icon: <Settings size={15} aria-hidden />, run: () => go('/settings') },
-      { id: 'c:help', group: 'App', label: 'Help & user guide', icon: <HelpCircle size={15} aria-hidden />, run: () => go('/help') },
+      { id: 'c:help', group: 'App', label: 'Help', icon: <HelpCircle size={15} aria-hidden />, run: () => go('/help') },
     ];
     for (const c of commands) if (match(c.label)) out.push(c);
-    return out.slice(0, 60);
-  }, [q, dq, projectId, rev, search.data, projects.data, loc.pathname, loc.search]);
+    // the arrow keys and Enter go through the list in the order it is shown, group after group
+    return inShownOrder(out.slice(0, 60));
+  }, [q, dq, projectId, hasPages, rev, search.data, projects.data, loc.pathname, loc.search, openDialog, setAskOpen, ideaName]);
 
   useEffect(() => setActive(0), [q, search.data]);
 
-  const groups = useMemo(() => {
-    const g: { name: string; items: { item: Item; index: number }[] }[] = [];
-    items.forEach((item, index) => {
-      let grp = g.find((x) => x.name === item.group);
-      if (!grp) {
-        grp = { name: item.group, items: [] };
-        g.push(grp);
-      }
-      grp.items.push({ item, index });
-    });
-    return g;
-  }, [items]);
+  const groups = useMemo(() => groupsOf(items), [items]);
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
@@ -225,7 +244,7 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
     document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' });
   }, [active, listId]);
 
-  const searching = Boolean(projectId) && dq.length >= 2 && search.isFetching;
+  const searching = Boolean(projectId) && dq.length >= MIN_QUERY && search.isFetching;
 
   return (
     <div className="palette-inner">
@@ -239,8 +258,8 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={items.length ? `${listId}-${active}` : undefined}
-          aria-label={projectId ? 'Search components, files, symbols, flows, concepts' : 'Search projects and commands'}
-          placeholder={projectId ? 'Search components, files, symbols, flows, concepts…' : 'Search projects and commands…'}
+          aria-label={projectId ? 'Find a part, file, function, text or idea' : 'Find a project or a page'}
+          placeholder={projectId ? 'Find a part, file, function, text or idea' : 'Find a project or a page'}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={onKey}
@@ -252,13 +271,14 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
       <div className="palette-results">
         {search.error ? (
           <div className="palette-note danger" role="alert">
-            Search failed: {errorMessage(search.error).message}
+            The search did not work. {errorMessage(search.error).message}
           </div>
         ) : null}
-        {projectId && dq.length >= 2 && search.data && !search.data.results.length ? (
-          <div className="palette-note">No matches for “{dq}” in this revision. Search covers analyzed components, files, symbols, flows, technologies and concepts.</div>
+        {projectId && dq.length >= MIN_QUERY && search.data && !search.data.results.length && !asksIfSafe(dq) ? (
+          <div className="palette-note" role="status">
+            Nothing was found for “{dq}”. Try part of a file or function name.
+          </div>
         ) : null}
-        {projectId && q.trim().length < 2 ? <div className="palette-note">Type at least 2 characters to search this project.</div> : null}
         <ul id={listId} role="listbox" aria-label="Results" className="palette-list">
           {groups.map((g) => (
             <li key={g.name} role="presentation">
@@ -279,7 +299,7 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
                     <span className="palette-icon">{item.icon}</span>
                     <span className="grow truncate">
                       <span className="palette-label">{item.label}</span>
-                      {item.detail ? <span className="xs subtle"> {item.detail}</span> : null}
+                      {item.detail ? <span className="xs muted"> {item.detail}</span> : null}
                     </span>
                     {index === active ? <CornerDownLeft size={13} aria-hidden className="subtle" /> : null}
                   </li>
@@ -289,7 +309,7 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
           ))}
         </ul>
       </div>
-      <div className="palette-footer xs subtle">
+      <div className="palette-footer xs muted">
         <span>
           <kbd>↑</kbd> <kbd>↓</kbd> move
         </span>
@@ -299,7 +319,7 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
         <span>
           <kbd>Esc</kbd> close
         </span>
-        {rev ? <span>Searching a pinned older revision</span> : null}
+        {rev ? <span>Searching an older version</span> : null}
       </div>
     </div>
   );

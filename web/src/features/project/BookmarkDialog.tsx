@@ -1,80 +1,64 @@
-/**
- * Bookmark the current view (FR-18): label + exact in-app URL + NavTarget derived from the route
- * (so the server can flag the bookmark stale when the target disappears in a newer revision).
- */
+/** "Save this place" in the project menu: keeps the address of what is on the screen, under a name that can be changed. */
 import { useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Bookmark as BookmarkIcon } from 'lucide-react';
 import type { Bookmark, BookmarkCreate } from '@codeatlas/shared';
-import { api, errorMessage, postJson } from '../../lib/api';
-import { projectBase } from '../../lib/nav';
-import { useProjectParams } from '../../lib/hooks';
 import { Button, ErrorState } from '../../components/ui';
+import { api, errorMessage, postJson } from '../../lib/api';
+import { useProjectParams } from '../../lib/hooks';
+import { projectBase } from '../../lib/nav';
 import { Dialog } from './Dialog';
-import { defaultViewLabel, deriveViewTarget, describeViewTarget } from './viewTarget';
 import { useTargetNames } from './names';
 import { toast } from './toast';
+import { defaultViewLabel, deriveViewTarget } from './viewTarget';
 
 export function BookmarkDialog({ open, onClose, projectId }: { open: boolean; onClose: () => void; projectId: string }) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const close = () => {
+    setTyped(null);
+    onClose();
+  };
   return (
-    <Dialog open={open} onClose={onClose} title="Bookmark this view" icon={<BookmarkIcon size={18} />} size="sm">
-      <BookmarkForm projectId={projectId} onDone={onClose} />
+    <Dialog open={open} onClose={close} dirty={typed !== null} title="Save this place" description="It opens exactly what you see now." size="sm">
+      <SaveForm projectId={projectId} typed={typed} onType={setTyped} onDone={close} />
     </Dialog>
   );
 }
 
-function BookmarkForm({ projectId, onDone }: { projectId: string; onDone: () => void }) {
-  const loc = useLocation();
-  const qc = useQueryClient();
+function SaveForm({ projectId, typed, onType, onDone }: { projectId: string; typed: string | null; onType: (name: string) => void; onDone: () => void }) {
+  const { pathname, search, hash } = useLocation();
   const { rev } = useProjectParams();
-  const url = `${loc.pathname}${loc.search}${loc.hash}`;
-  const target = deriveViewTarget(loc.pathname, loc.search, loc.hash);
-  // names of the bookmarked part / flow / step resolve as analysis data arrives; the label follows them
-  // until the user edits it
+  const qc = useQueryClient();
+  const target = deriveViewTarget(pathname, search, hash);
+  // the suggested name follows what is being looked up, until the reader writes another one
   const names = useTargetNames(projectId, rev, target);
-  const [edited, setEdited] = useState<string | null>(null);
-  const label = edited ?? defaultViewLabel(loc.pathname, loc.search, loc.hash, names);
-  const setLabel = (v: string) => setEdited(v);
-
+  const name = typed ?? defaultViewLabel(pathname, search, hash, names);
   const save = useMutation({
-    mutationFn: (body: BookmarkCreate) => postJson<Bookmark>(api.bookmarks(projectId), body),
+    mutationFn: (place: BookmarkCreate) => postJson<Bookmark>(api.bookmarks(projectId), place),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['project', projectId, 'bookmarks'] });
-      toast('Bookmark saved.', { link: { to: `${projectBase(projectId)}/workspace`, label: 'Open workspace' } });
+      toast('The place is saved.', { link: { to: `${projectBase(projectId)}/saved`, label: 'See all saved places' } });
       onDone();
     },
   });
-
   return (
     <form
       className="col"
-      style={{ gap: 'var(--s-3)' }}
+      style={{ gap: 'var(--s-4)' }}
       onSubmit={(e) => {
         e.preventDefault();
-        if (label.trim()) save.mutate({ label: label.trim(), target, url });
+        if (name.trim()) save.mutate({ label: name.trim(), target, url: `${pathname}${search}${hash}` });
       }}
     >
       <label className="field">
-        Label
-        <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={200} required autoFocus />
+        Name
+        <input className="input" value={name} onChange={(e) => onType(e.target.value)} maxLength={200} required autoFocus />
       </label>
-      <div className="kv small">
-        <span className="subtle">Points to</span>
-        <span>{describeViewTarget(target, url, names)}</span>
-        <span className="subtle">View</span>
-        <span className="mono xs truncate" title={url}>
-          {url}
-        </span>
-      </div>
-      <p className="xs subtle" style={{ margin: 0 }}>
-        The bookmark restores this exact view, including the revision when one is pinned. If the target disappears after a refresh, it is marked stale instead of being deleted.
-      </p>
-      {save.error ? <ErrorState title="Could not save the bookmark" {...errorMessage(save.error)} /> : null}
-      <div className="row" style={{ justifyContent: 'flex-end' }}>
+      {save.error ? <ErrorState title="The place could not be saved" {...errorMessage(save.error)} /> : null}
+      <div className="ui-actions" style={{ justifyContent: 'flex-end' }}>
         <Button onClick={onDone}>Cancel</Button>
-        <Button type="submit" variant="primary" loading={save.isPending} disabled={!label.trim()}>
-          Save bookmark
+        <Button type="submit" variant="primary" loading={save.isPending} disabled={!name.trim()}>
+          Save
         </Button>
       </div>
     </form>

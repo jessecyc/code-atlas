@@ -18,7 +18,7 @@ export const NODE_BUILTINS: ReadonlySet<string> = new Set([
 ]);
 
 /** Python standard library top-level modules (3.x). */
-export const PYTHON_STDLIB: ReadonlySet<string> = new Set([
+const PYTHON_STDLIB: ReadonlySet<string> = new Set([
   '__future__', '_thread', 'abc', 'aifc', 'argparse', 'array', 'ast', 'asynchat', 'asyncio', 'asyncore', 'atexit',
   'audioop', 'base64', 'bdb', 'binascii', 'bisect', 'builtins', 'bz2', 'calendar', 'cgi', 'cgitb', 'chunk', 'cmath',
   'cmd', 'code', 'codecs', 'codeop', 'collections', 'colorsys', 'compileall', 'concurrent', 'configparser',

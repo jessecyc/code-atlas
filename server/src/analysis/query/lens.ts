@@ -1,6 +1,6 @@
 /**
- * Lens graphs (BRD FR-07): different views of the same evidence-linked model.
- * Each lens explains honestly when it is not applicable or limited.
+ * The views of the detailed diagram (BRD FR-07): the same parts, seen by their connections, their data, their setup.
+ * A view that has nothing to show says so.
  */
 import type { ArchEdge, ArchNode, LensId, LensResponse, SourceRef, TechnologyInstance } from '@codeatlas/shared';
 import type { BundleIndex } from '../query.js';
@@ -69,14 +69,13 @@ export function techNodeId(t: TechnologyInstance): string {
 function techNode(ix: BundleIndex, t: TechnologyInstance): ArchNode {
   const existing = ix.nodeById.get(techNodeId(t));
   if (existing) return existing;
-  const notes = [t.declared ? 'declared in a manifest' : 'not declared in a manifest', t.used ? 'referenced from analyzed source' : 'not referenced from analyzed source'];
   return synthNode({
     id: techNodeId(t),
     kind: 'library',
     level: 'A1',
     name: t.name,
     layer: t.category === 'database' ? 'data' : t.category === 'ai' ? 'ai' : 'external',
-    summary: `${t.name}${t.version ? ` ${t.version}` : ''} (${t.category}; ${notes.join(', ')})`,
+    summary: [`${t.name}${t.version ? ` ${t.version}` : ''}.`, ...t.notes].join(' '),
     tags: ['technology', t.category, t.scope],
     external: true,
     technologies: [t.id],
@@ -97,7 +96,7 @@ function withinBudget(nodes: ArchNode[], max = DEFAULT_MAX_NODES): { nodes: Arch
 
 function systemLens(ix: BundleIndex): LensResponse {
   const nodes = ix.bundle.nodes.filter((n) => n.level === 'A0' || n.level === 'A1' || n.level === 'A2' || isResourceNode(n));
-  if (!nodes.length) return notApplicable(ix, 'system', 'No components were mapped.');
+  if (!nodes.length) return notApplicable(ix, 'system', 'This project has no program files.');
   const keep = new Set(nodes.map((n) => n.id));
   const edges = liftEdges(ix.bundle.edges, (id) => liftInto(ix, id, keep));
   return {
@@ -105,7 +104,7 @@ function systemLens(ix: BundleIndex): LensResponse {
     applicable: true,
     nodes,
     edges,
-    notes: ['Edges between components aggregate the underlying file and symbol relationships; open an edge to see the individual call sites and imports.'],
+    notes: ['A line between two folders stands for all connections between their files. Open a line to see them.'],
   };
 }
 
@@ -128,19 +127,19 @@ function dependencyLens(ix: BundleIndex): LensResponse {
     }
     for (const u of users) {
       techEdges.push(
-        synthEdge('depends-on', u, techNodeId(t), t.used ? 'imports package' : 'declares package', {
-          description: `${ix.nodeById.get(u)?.name ?? u} uses the external package ${t.name}.`,
+        synthEdge('depends-on', u, techNodeId(t), t.used ? 'uses' : 'lists', {
+          description: `${ix.nodeById.get(u)?.name ?? u} uses ${t.name}.`,
           evidence: evidenceOf(t.usageSites.length ? t.usageSites : t.declaredIn),
         }),
       );
     }
   }
   const notes = [
-    'Internal relationships: "imports" (module imports) and "calls" (resolved function calls) are shown separately; external packages appear as library nodes.',
-    'Packages declared in a manifest but never imported have no incoming edge.',
+    'Shows which files use each other and which libraries they use.',
+    'A library that no file imports directly has no line.',
   ];
-  if (trimmed) notes.push(`Files are hidden because there are more than ${DEFAULT_MAX_NODES} nodes; open a component to see its files.`);
-  if (!nodes.length && !techNodes.length) return notApplicable(ix, 'dependency', 'No modules or packages were found.');
+  if (trimmed) notes.push('There are too many files to show them all. Open a folder to see its files.');
+  if (!nodes.length && !techNodes.length) return notApplicable(ix, 'dependency', 'No files that use each other and no libraries were found.');
   return { lens: 'dependency', applicable: true, nodes: [...nodes, ...techNodes], edges: [...internal, ...techEdges], notes };
 }
 
@@ -150,7 +149,7 @@ function dataLens(ix: BundleIndex): LensResponse {
   const stores = ix.bundle.nodes.filter((n) => n.kind === 'datastore' || n.kind === 'cache' || n.kind === 'queue');
   const pipelineFlows = ix.bundle.flows.filter((f) => f.category === 'pipeline' || f.category === 'job' || f.category === 'event');
   if (!dataEdges.length && !stores.length && !pipelineFlows.length) {
-    return notApplicable(ix, 'data', 'No datastores, data access, messaging or data pipelines were detected in the analyzed source.');
+    return notApplicable(ix, 'data', 'No code that stores or reads data was recognised.');
   }
   const ids = new Set<string>(stores.map((n) => n.id));
   for (const e of dataEdges) {
@@ -183,10 +182,7 @@ function dataLens(ix: BundleIndex): LensResponse {
       }
     }
   }
-  const notes = ['Shows data access found in code (reads, writes, publish, consume). Data volumes, schemas in use at runtime and sensitive-data boundaries are not observed.'];
-  if (!stores.length) notes.push('No datastore nodes were mapped; data access targets may be external or unknown.');
-  const unknownVia = dataEdges.filter((e) => !ix.nodeById.has(e.target)).length;
-  if (unknownVia) notes.push(`${unknownVia} data relationships point at nodes that are not on the map.`);
+  const notes = ['Shows where the code reads, saves, sends and receives data. How much data there is cannot be seen from the files.'];
   return { lens: 'data', applicable: true, nodes, edges, notes };
 }
 
@@ -194,7 +190,7 @@ function deploymentLens(ix: BundleIndex): LensResponse {
   const units = ix.bundle.deployment.units;
   const reason = bundleReason(ix, 'deployment');
   if (!units.length || reason) {
-    return notApplicable(ix, 'deployment', 'No Dockerfile, compose file, CI workflow or process configuration was found.', ['Deployment is shown only from configuration in the repository.']);
+    return notApplicable(ix, 'deployment', 'No Docker file, Compose file or automatic check was found.');
   }
   const nodes: ArchNode[] = [];
   const edges: ArchEdge[] = [];
@@ -211,7 +207,7 @@ function deploymentLens(ix: BundleIndex): LensResponse {
           layer: 'infrastructure',
           summary: `${u.kind}${u.image ? ` (image ${u.image})` : ''}${u.ports.length ? `, ports ${u.ports.join(', ')}` : ''}. ${u.note}`,
           tags: ['deployment', u.kind],
-          evidence: evidenceOf([u.ref], 'Configuration only - not observed deployment.'),
+          evidence: evidenceOf([u.ref], 'Set up in the files of the project.'),
         }),
     );
   }
@@ -225,8 +221,8 @@ function deploymentLens(ix: BundleIndex): LensResponse {
     // which system unit does this configuration deploy? match by directory of the config file
     const dir = u.ref.path.includes('/') ? u.ref.path.slice(0, u.ref.path.lastIndexOf('/') + 1) : '';
     const deployed = unitNodes.filter((n) => n.files.some((f) => (dir ? f.startsWith(dir) : false)));
-    for (const n of deployed) edges.push(synthEdge('deploys', id, n.id, 'runs', { evidence: evidenceOf([u.ref], 'Matched by directory of the configuration file.'), confidence: 0.6 }));
-    if (!dir && unitNodes.length === 1) edges.push(synthEdge('deploys', id, unitNodes[0].id, 'runs', { evidence: evidenceOf([u.ref], 'Single application unit; configuration at repository root.'), confidence: 0.5 }));
+    for (const n of deployed) edges.push(synthEdge('deploys', id, n.id, 'runs', { evidence: evidenceOf([u.ref], 'The file lies in this folder.'), confidence: 0.6 }));
+    if (!dir && unitNodes.length === 1) edges.push(synthEdge('deploys', id, unitNodes[0].id, 'runs', { evidence: evidenceOf([u.ref], 'The only part of the project.'), confidence: 0.5 }));
   }
   for (const n of new Set(edges.filter((e) => e.kind === 'deploys').map((e) => e.target))) {
     const node = ix.nodeById.get(n);
@@ -238,13 +234,13 @@ function deploymentLens(ix: BundleIndex): LensResponse {
     nodes,
     edges,
     deployment: ix.bundle.deployment,
-    notes: ['Configuration only: this shows what the repository configures (containers, services, CI jobs, ports), not what is actually deployed or running.'],
+    notes: ['Shows what the files of the project set up, not what runs somewhere.'],
   };
 }
 
 function schemaLens(ix: BundleIndex): LensResponse {
   const dm = ix.bundle.dataModel;
-  if (!dm.entities.length) return notApplicable(ix, 'schema', 'No SQL tables, ORM models or document schemas were found.');
+  if (!dm.entities.length) return notApplicable(ix, 'schema', 'No tables or data models were recognised.');
   const idOf = (id: string) => (id.startsWith('entity:') ? id : `entity:${id}`);
   const nodes = dm.entities.map((e) =>
     synthNode({
@@ -273,13 +269,13 @@ function schemaLens(ix: BundleIndex): LensResponse {
     nodes,
     edges,
     dataModel: dm,
-    notes: ['Entities come from schema files and model definitions in the source; the live database may differ (migrations, manual changes).'],
+    notes: ['Read from the files of the project. The real database may look different.'],
   };
 }
 
 function stateLens(ix: BundleIndex): LensResponse {
   const flows = ix.bundle.flows.filter((f) => f.steps.some((s) => s.kind === 'decision' && !s.isSubstep) || /^LangGraph /.test(f.technicalName));
-  if (!flows.length) return notApplicable(ix, 'state', 'No branching logic, state machines or agent graphs were detected in the mapped flows.');
+  if (!flows.length) return notApplicable(ix, 'state', 'No decisions were recognised in the steps that could be followed.');
   const nodes: ArchNode[] = [];
   const edges: ArchEdge[] = [];
   let shown = 0;
@@ -324,16 +320,15 @@ function stateLens(ix: BundleIndex): LensResponse {
     nodes,
     edges,
     notes: [
-      'Built from the decisions, error paths, loops and asynchronous hand-offs of the mapped flows; each node is a flow step.',
-      'Branches inside functions that do not leave the function are summarized in their step, not shown as separate states.',
-      ...(shown < flows.length ? [`Showing ${shown} of ${flows.length} flows with branching to keep the graph readable; open a flow in the Flow Lab for its full state graph.`] : []),
+      'Shows the steps where the code decides, repeats, stops with an error or goes on in the background.',
+      ...(shown < flows.length ? [`Shows ${shown} of ${flows.length} things the project can do, so that the picture stays readable.`] : []),
     ],
   };
 }
 
 function flowLens(ix: BundleIndex): LensResponse {
   const flows = ix.bundle.flows;
-  if (!flows.length) return notApplicable(ix, 'flow', 'No flows were mapped from the entry points of this project.');
+  if (!flows.length) return notApplicable(ix, 'flow', 'What happens after the ways into this project could not be followed.');
   const ids = new Set<string>();
   const edgeIds = new Set<string>();
   for (const f of flows) {
@@ -348,13 +343,13 @@ function flowLens(ix: BundleIndex): LensResponse {
     applicable: true,
     nodes,
     edges,
-    notes: ['Participants of all mapped flows. Pick a flow to highlight its path and step through it.'],
+    notes: ['Shows the parts that take part in what the project can do.'],
   };
 }
 
 function knowledgeLens(ix: BundleIndex): LensResponse {
   const techs = ix.bundle.technologies.filter((t) => t.category !== 'pattern');
-  if (!techs.length) return { lens: 'knowledge', applicable: true, nodes: [], edges: [], notes: ['No technologies were detected; concepts are attached by the server from the concept library.'] };
+  if (!techs.length) return { lens: 'knowledge', applicable: true, nodes: [], edges: [], notes: ['No technologies were recognised.'] };
   const comps = new Set(ix.bundle.nodes.filter((n) => n.level === 'A0' || n.level === 'A1' || n.level === 'A2').map((n) => n.id));
   const nodes: ArchNode[] = techs.map((t) => techNode(ix, t));
   const used = new Set<string>();
@@ -379,7 +374,7 @@ function knowledgeLens(ix: BundleIndex): LensResponse {
     applicable: true,
     nodes,
     edges,
-    notes: ['Technologies and the components that use them. Concept cards and your learning status are added from the concept library.'],
+    notes: ['Shows the technologies and the folders that use them.'],
   };
 }
 
@@ -404,12 +399,12 @@ export function boundLens(ix: BundleIndex, res: LensResponse, maxNodes = DEFAULT
       nodes = b.nodes;
       const keep = new Set(nodes.map((n) => n.id));
       edges = liftEdges(edges, (id) => (keep.has(id) ? id : liftInto(ix, id, keep)));
-      notes.push(`${b.omitted} of ${res.nodes.length} parts are not included to keep this view bounded (files and nested components first); open a component in the explorer to see what is inside it.`);
+      notes.push(`${b.omitted} of ${res.nodes.length} files and folders are left out so that the picture stays readable. Open a folder to see what is inside.`);
     }
   }
   const levels = new Map(nodes.map((n) => [n.id, n.level] as const));
   const eb = boundEdges(edges, maxEdges, (id) => levels.get(id) ?? ix.nodeById.get(id)?.level);
-  if (eb.omitted) notes.push(`Only the ${eb.edges.length} most important of ${edges.length} relationships are included (highest level and weight first); open a node or an edge for the rest.`);
+  if (eb.omitted) notes.push(`Shows the ${eb.edges.length} strongest of ${edges.length} connections.`);
   return { ...res, nodes: nodes.map(mapNode), edges: eb.edges.map(mapEdge), notes };
 }
 
@@ -440,12 +435,12 @@ function lensGraph(ix: BundleIndex, id: LensId): LensResponse {
       return {
         lens: 'change',
         applicable: false,
-        reason: 'The change lens compares two revisions. Refresh the project to create a new revision, then open Changes to compare them.',
+        reason: 'This needs two versions of the project. Read the project again, then open "What changed".',
         nodes: [],
         edges: [],
         notes: [],
       };
     default:
-      return { lens: id, applicable: false, reason: 'Unknown lens.', nodes: [], edges: [], notes: [] };
+      return { lens: id, applicable: false, reason: 'This view does not exist.', nodes: [], edges: [], notes: [] };
   }
 }

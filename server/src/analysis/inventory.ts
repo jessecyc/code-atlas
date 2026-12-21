@@ -20,7 +20,7 @@
 import type { AnalysisIssue, FileClass, InventoryFile } from '@codeatlas/shared';
 import type { RawFile, RawSnapshot } from '../import/types.js';
 import { PRUNED_DIRECTORY_SKIP_REASON, prunedCategory } from '../import/paths.js';
-import { LARGE_DATA_BYTES, buildDirContext, classifyFilePath, classifyParts, pathExclusion, pathParts } from './inventory/classify.js';
+import { buildDirContext, classifyFilePath, classifyParts, isLargeData, pathExclusion, pathParts } from './inventory/classify.js';
 import type { BuildDirContext, PathParts } from './inventory/classify.js';
 import { containsAuthEntries, containsPrivateKeyBlock, secretFileRule } from './inventory/secret-files.js';
 import { redactSecretsInText } from './inventory/redact.js';
@@ -42,8 +42,10 @@ export interface InventoryOptions {
   ignorePatterns: string[];
 }
 
-/** Data files above this size are excluded as "large-data". */
-export { LARGE_DATA_BYTES };
+/** A folder that was left closed is listed as one entry whose path ends with "/". It is never counted as a file. */
+export function isFolderEntry(f: { path: string }): boolean {
+  return f.path.endsWith('/');
+}
 
 /** Exclusion reasons that mean "secret-bearing" (counted in the secrets issue). */
 export const SECRET_REASONS: ReadonlySet<string> = new Set(['secret-file', 'secret-content']);
@@ -91,7 +93,7 @@ function prunedEntry(raw: RawFile): InventoryFile {
  */
 export function isPrunedMarker(raw: RawFile): boolean {
   if (raw.skipReason === PRUNED_DIRECTORY_SKIP_REASON) return true;
-  return raw.path.endsWith('/') && !raw.content;
+  return isFolderEntry(raw) && !raw.content;
 }
 
 function inventoryOne(raw: RawFile, ctx: Context): InventoryFile {
@@ -112,7 +114,7 @@ function inventoryOne(raw: RawFile, ctx: Context): InventoryFile {
   const pathReason = pathExclusion(parts, ctx.build);
   if (pathReason) return exclude(pathReason);
   if (ctx.ignore.match(raw.path)) return exclude('ignore-rule');
-  if (fileClass === 'data' && raw.size > LARGE_DATA_BYTES) return exclude('large-data');
+  if (isLargeData(parts, raw.size)) return exclude('large-data');
   if (!raw.content) return exclude('not-read');
 
   const content = raw.content;
@@ -157,123 +159,95 @@ function examples(paths: string[], max = 5): string {
 
 /** What happens to the raw upload (shared wording; see jobs/uploads.ts for the behaviour). */
 const RAW_UPLOAD_NOTE =
-  'For ZIP and folder uploads, the raw upload is kept in the local data folder only until an analysis of it succeeds (it is then deleted; after a failed or canceled analysis it is kept for Retry until a later revision succeeds or the project is deleted). Folder uploads never write files that are secret-bearing by name; a ZIP archive is kept as uploaded until then.';
+  'For ZIP and folder uploads, the raw upload is kept in the local data folder only until an analysis of it succeeds (it is then deleted; after a failed or canceled analysis it is kept for Retry until a later version succeeds or the project is deleted). Folder uploads never write files that are secret-bearing by name; a ZIP archive is kept as uploaded until then.';
 
-function buildIssues(files: InventoryFile[], markers: InventoryFile[], ignore: IgnoreMatcher, redactedValues: number): AnalysisIssue[] {
+const wasWere = (n: number) => (n === 1 ? 'was' : 'were');
+
+/** Notes about files that were left closed. `files` are real files, `folders` the folders that were not opened. */
+function buildIssues(files: InventoryFile[], folders: InventoryFile[], ignore: IgnoreMatcher, redactedValues: number): AnalysisIssue[] {
   const issues: AnalysisIssue[] = [];
-  const push = (issue: Omit<AnalysisIssue, 'id'> & { id?: string }) =>
-    issues.push({ id: issue.id ?? `inventory:${issue.code}`, ...issue } as AnalysisIssue);
+  const push = (severity: AnalysisIssue['severity'], code: string, message: string, recovery: string) =>
+    issues.push({ id: `inventory:${code}`, severity, stage: 'inventorying', code, message, recovery });
+  const closedFor = (...reasons: string[]) => files.filter((f) => f.status === 'excluded' && f.reason && reasons.includes(f.reason)).map((f) => f.path);
 
-  // real files only: directory markers (pruned dependency / VCS / cache / build-output / ignored folders) are not files
-  const real = files;
-  const byReason = (reason: string) => real.filter((f) => f.status === 'excluded' && f.reason === reason).map((f) => f.path);
-
-  const secretPaths = real.filter((f) => f.status === 'excluded' && f.reason && SECRET_REASONS.has(f.reason)).map((f) => f.path);
-  if (secretPaths.length > 0) {
-    push({
-      severity: 'warning',
-      stage: 'inventorying',
-      code: 'secret-files-excluded',
-      message: `${plural(secretPaths.length, 'secret-bearing file')} (credentials, .env files or private keys) ${secretPaths.length === 1 ? 'was' : 'were'} excluded from analysis: ${examples(secretPaths)}. Their contents are not analyzed, not stored in the CodeAtlas database and never sent anywhere.`,
-      recovery:
-        `Rotate any real credentials committed to the repository; rename template files to .env.example if they only contain placeholders. ${RAW_UPLOAD_NOTE}`,
-    });
+  const secret = closedFor(...SECRET_REASONS);
+  if (secret.length) {
+    push(
+      'warning',
+      'secret-files-excluded',
+      `${plural(secret.length, 'file')} that may contain passwords or keys ${wasWere(secret.length)} left closed: ${examples(secret)}. Their contents are not stored in the CodeAtlas database and never sent anywhere.`,
+      `If the project is public, replace any real passwords or keys in these files. If a file only holds examples, rename it to .env.example. ${RAW_UPLOAD_NOTE}`,
+    );
   }
   if (redactedValues > 0) {
-    const redactedFiles = real.filter((f) => f.redactions > 0).map((f) => f.path);
-    push({
-      severity: 'info',
-      stage: 'inventorying',
-      code: 'secrets-redacted',
-      message: `${plural(redactedValues, 'likely secret value')} ${redactedValues === 1 ? 'was' : 'were'} redacted in ${plural(redactedFiles.length, 'file')} before the file copies were stored (${examples(redactedFiles)}). The values are not stored in the CodeAtlas database, shown, exported or sent to AI.`,
-      recovery:
-        `Automatic detection is best-effort and never guaranteed complete: add ignore patterns for files that must not be analyzed, and rotate any real credentials found in the repository. ${RAW_UPLOAD_NOTE}`,
-    });
+    const hiddenIn = files.filter((f) => f.redactions > 0).map((f) => f.path);
+    push(
+      'info',
+      'secrets-redacted',
+      `${plural(redactedValues, 'value')} in the form of ${redactedValues === 1 ? 'a password or key was' : 'passwords or keys were'} hidden in ${plural(hiddenIn.length, 'file')} before saving (${examples(hiddenIn)}). The values are not stored in the CodeAtlas database, shown, exported or sent to AI.`,
+      `This check can miss a value, so leave out files that must stay private, and replace any real keys found in the project. ${RAW_UPLOAD_NOTE}`,
+    );
   }
-  const prunedDirs = markers.filter((m) => m.reason === 'build-output' || m.reason === 'ignore-rule');
-  if (prunedDirs.length > 0) {
-    const ignoredDirs = prunedDirs.filter((m) => m.reason === 'ignore-rule').map((m) => m.path);
-    const buildDirs = prunedDirs.filter((m) => m.reason === 'build-output').map((m) => m.path);
-    const parts: string[] = [];
-    if (buildDirs.length) parts.push(`${plural(buildDirs.length, 'build-output folder')} (${examples(buildDirs)})`);
-    if (ignoredDirs.length) parts.push(`${plural(ignoredDirs.length, 'folder')} matched by ignore rules (${examples(ignoredDirs)})`);
-    push({
-      severity: 'info',
-      stage: 'importing',
-      code: 'folders-skipped',
-      message: `Skipped during import without reading their files: ${parts.join('; ')}. They do not count against the import limits.`,
-      recovery: 'Edit the project ignore patterns (or the repository .gitignore / .codeatlasignore) if one of these folders holds source you want analyzed.',
-    });
+  const folderList = folders.filter((f) => f.reason === 'build-output' || f.reason === 'ignore-rule').map((f) => f.path);
+  if (folderList.length) {
+    push(
+      'info',
+      'folders-skipped',
+      `${plural(folderList.length, 'folder')} ${wasWere(folderList.length)} left closed, because a tool made ${folderList.length === 1 ? 'it' : 'them'} or an ignore rule lists ${folderList.length === 1 ? 'it' : 'them'}: ${examples(folderList)}.`,
+      'If one of these folders holds code you wrote, change the list of files to skip in the project settings, or .gitignore.',
+    );
   }
-  const tooLarge = byReason('too-large');
-  if (tooLarge.length > 0) {
-    push({
-      severity: 'info',
-      stage: 'inventorying',
-      code: 'files-too-large',
-      message: `${plural(tooLarge.length, 'file')} exceeded the per-file size limit and ${tooLarge.length === 1 ? 'was' : 'were'} not analyzed: ${examples(tooLarge)}.`,
-      recovery: 'Raise CODEATLAS_MAX_FILE_BYTES if these files matter for understanding the project.',
-    });
+  const tooLarge = closedFor('too-large');
+  if (tooLarge.length) {
+    push(
+      'info',
+      'files-too-large',
+      `${plural(tooLarge.length, 'file')} ${wasWere(tooLarge.length)} left closed, because ${tooLarge.length === 1 ? 'it is' : 'they are'} larger than the limit for one file: ${examples(tooLarge)}.`,
+      'Raise CODEATLAS_MAX_FILE_BYTES if you need these files.',
+    );
   }
-  const notUtf8 = byReason('not-utf8');
-  if (notUtf8.length > 0) {
-    push({
-      severity: 'info',
-      stage: 'inventorying',
-      code: 'non-utf8-files',
-      message: `${plural(notUtf8.length, 'file')} could not be decoded as UTF-8 text and ${notUtf8.length === 1 ? 'was' : 'were'} not analyzed: ${examples(notUtf8)}.`,
-      recovery: 'Convert these files to UTF-8 to include them.',
-    });
+  const unknownText = closedFor('not-utf8');
+  if (unknownText.length) {
+    push(
+      'info',
+      'non-utf8-files',
+      `${plural(unknownText.length, 'file')} ${wasWere(unknownText.length)} left closed, because the text format could not be recognised: ${examples(unknownText)}.`,
+      'Save these files as UTF-8 to include them.',
+    );
   }
-  const symlinks = byReason('symlink');
-  if (symlinks.length > 0) {
-    push({
-      severity: 'info',
-      stage: 'importing',
-      code: 'symlinks-skipped',
-      message: `${plural(symlinks.length, 'symbolic link')} ${symlinks.length === 1 ? 'was' : 'were'} recorded but not followed: ${examples(symlinks)}.`,
-      recovery: 'Symbolic links are never followed for safety. Import the link target directly if it is part of the project.',
-    });
+  const links = closedFor('symlink');
+  if (links.length) {
+    push(
+      'info',
+      'symlinks-skipped',
+      `${plural(links.length, 'link')} to another place ${wasWere(links.length)} not followed: ${examples(links)}.`,
+      'Links are never followed, for safety. If the place they point to belongs to the project, add it as a project of its own.',
+    );
   }
-  const ignored = byReason('ignore-rule');
-  if (ignored.length > 0) {
-    push({
-      severity: 'info',
-      stage: 'inventorying',
-      code: 'ignored-by-rules',
-      message: `${plural(ignored.length, 'file')} ${ignored.length === 1 ? 'was' : 'were'} excluded by ignore rules${ignore.sources.length ? ` (${ignore.sources.join(', ')})` : ''}.`,
-      recovery: 'Edit the project ignore patterns (or the repository .gitignore / .codeatlasignore) if important files were excluded.',
-    });
+  const ignored = closedFor('ignore-rule');
+  if (ignored.length) {
+    push(
+      'info',
+      'ignored-by-rules',
+      `${plural(ignored.length, 'file')} ${wasWere(ignored.length)} left closed, because ignore rules list ${ignored.length === 1 ? 'it' : 'them'}${ignore.sources.length ? ` (${ignore.sources.join(', ')})` : ''}.`,
+      'If important files are missing, change the list of files to skip in the project settings, or .gitignore.',
+    );
   }
-  if (ignore.invalidPatterns.length > 0) {
-    push({
-      severity: 'warning',
-      stage: 'inventorying',
-      code: 'invalid-ignore-pattern',
-      message: `${plural(ignore.invalidPatterns.length, 'ignore pattern')} could not be parsed and ${ignore.invalidPatterns.length === 1 ? 'was' : 'were'} skipped.`,
-      recovery: 'Use gitignore syntax, one pattern per line (e.g. "data/", "*.log").',
-    });
+  if (ignore.invalidPatterns.length) {
+    push(
+      'warning',
+      'invalid-ignore-pattern',
+      `${plural(ignore.invalidPatterns.length, 'line')} in the list of files to skip could not be understood and ${wasWere(ignore.invalidPatterns.length)} not used.`,
+      'Write one pattern per line, as in .gitignore, for example "data/" or "*.log".',
+    );
   }
-
-  const excluded = real.filter((f) => f.status === 'excluded').length;
-  const eligible = real.filter((f) => f.status !== 'excluded').length;
-  if (real.length >= 10 && excluded > real.length / 2) {
-    push({
-      severity: 'warning',
-      stage: 'inventorying',
-      code: 'many-excluded',
-      message: `${excluded} of ${real.length} files were excluded (build output, binaries, data, secrets or ignore rules); only ${eligible} remain eligible for analysis.`,
-      recovery: 'Open the Coverage page to review exclusion reasons and adjust ignore patterns if important files were excluded.',
-    });
-  }
-  if (eligible === 0) {
-    push({
-      severity: 'warning',
-      stage: 'inventorying',
-      code: 'no-eligible-files',
-      message: 'No eligible text files were found, so nothing can be analyzed.',
-      recovery: 'Check that the archive or folder contains the project source and that ignore patterns are not too broad.',
-    });
+  if (files.every((f) => f.status === 'excluded')) {
+    push(
+      'warning',
+      'no-eligible-files',
+      'No text files were found, so there is nothing to read.',
+      'Check that the folder or ZIP file contains the code of the project, and that the list of files to skip is not too broad.',
+    );
   }
   return issues;
 }
@@ -286,10 +260,9 @@ export function buildInventory(snapshot: RawSnapshot, opts: InventoryOptions): I
 
   const files = snapshot.files.map((raw) => inventoryOne(raw, ctx));
   const redactedValues = files.reduce((sum, f) => sum + f.redactions, 0);
-  const markerPaths = new Set(snapshot.files.filter(isPrunedMarker).map((f) => f.path));
   const issues = buildIssues(
-    files.filter((f) => !markerPaths.has(f.path)),
-    files.filter((f) => markerPaths.has(f.path)),
+    files.filter((f) => !isFolderEntry(f)),
+    files.filter(isFolderEntry),
     ignore,
     redactedValues,
   );

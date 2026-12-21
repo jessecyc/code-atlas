@@ -70,6 +70,33 @@ export function isFunctionLike(n: ts.Node | undefined): n is ts.ArrowFunction | 
   return !!n && (ts.isArrowFunction(n) || ts.isFunctionExpression(n));
 }
 
+/** Default value of a parameter visible at `node` (`function ask(url, send = fetch)`). */
+export function parameterDefault(node: ts.Node, name: string): ts.Expression | null {
+  for (let p: ts.Node | undefined = node.parent; p; p = p.parent) {
+    if (!ts.isFunctionLike(p)) continue;
+    const param = p.parameters.find((x) => ts.isIdentifier(x.name) && x.name.text === name);
+    if (param) return param.initializer ?? null;
+  }
+  return null;
+}
+
+/**
+ * Wrappers that hand back the function they are given, so `const save = debounce(() => ..., 300)` names that function
+ * "save". Only the name depends on this list; what the code does is read from the function itself.
+ */
+const FUNCTION_WRAPPER = /^(?:(?:React|_|lodash)\.)?(useCallback|useEvent|useEffectEvent|debounce|throttle|once|memoize|memo|forwardRef|observer|cache|asyncHandler|catchAsync|wrapAsync)$/;
+
+export function isFunctionWrapper(call: ts.CallExpression): boolean {
+  return FUNCTION_WRAPPER.test(exprPath(call.expression)) && call.arguments.length > 0;
+}
+
+/** The function inside `useCallback(() => ...)`, `debounce(function () { ... }, 300)`; the function itself when it is not wrapped. */
+export function innerFunction(e: ts.Expression): ts.ArrowFunction | ts.FunctionExpression | null {
+  let u = unwrap(e);
+  while (ts.isCallExpression(u) && isFunctionWrapper(u)) u = unwrap(u.arguments[0]);
+  return isFunctionLike(u) ? u : null;
+}
+
 export function propName(name: ts.PropertyName | ts.BindingName | undefined): string | null {
   if (!name) return null;
   if (ts.isIdentifier(name) || ts.isPrivateIdentifier(name)) return name.text;

@@ -124,8 +124,3 @@ export function resolveDemoVersion(demoDir: string, manifest: DemoManifest, ref:
   }
   return { ref: v.ref, label: v.label || v.ref, dir };
 }
-
-/** test hook */
-export function clearDemoCache(): void {
-  listCache = null;
-}

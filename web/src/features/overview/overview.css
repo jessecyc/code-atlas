@@ -1,0 +1,184 @@
+/* Overview of a project (pages/ProjectHomePage.tsx): one column. Only layout; the patterns are in styles/ui.css. */
+
+.ov .ui-head {
+  margin-bottom: var(--s-5);
+}
+.ov-quiet {
+  margin: 0;
+  color: var(--text-2);
+}
+
+/* ---------- the author's description and what else the README explains ---------- */
+.ov-readme {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--s-4);
+  margin-top: var(--s-4);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.ov-readme a {
+  color: inherit;
+  text-decoration-color: var(--border-strong);
+  overflow-wrap: anywhere;
+}
+.ov-readme a:hover {
+  color: var(--accent-text);
+}
+.ov-author + .ui-section {
+  margin-top: var(--s-6);
+}
+
+/* ---------- summary written by AI ---------- */
+.ov-summary {
+  display: grid;
+  gap: var(--s-6) var(--s-10);
+}
+.ov-summary-lead {
+  display: grid;
+  gap: var(--s-3);
+}
+.ov-summary-lead h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin: 0;
+  font-size: var(--text-lg);
+}
+.ov-summary-one > .ui-claim {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  line-height: 1.4;
+}
+.ov-summary-part h3 {
+  margin-bottom: var(--s-3);
+  font-size: var(--text-md);
+}
+.ov-can,
+.ov-how {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ov-can {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+  gap: var(--s-4) var(--s-8);
+}
+.ov-can h4 {
+  margin: 0 0 2px;
+  font-size: var(--text-md);
+  color: var(--text);
+}
+.ov-can .ui-claim {
+  font-size: var(--text-md);
+  color: var(--text-2);
+}
+.ov-how {
+  display: grid;
+  gap: var(--s-3);
+  counter-reset: step;
+}
+.ov-how > li {
+  position: relative;
+  padding-left: var(--s-8);
+  counter-increment: step;
+}
+.ov-how > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+/* ---------- what you can do with it ---------- */
+/* two columns side by side: the titles of a line start at the same height */
+.ov-offers .ui-row {
+  align-items: start;
+}
+.ov-literal {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.ov-after-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+  margin-top: var(--s-3);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.ov-after-list p {
+  margin: 0;
+}
+
+/* ---------- facts: the label is a column of its own ---------- */
+.ov-fact {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  gap: 0 var(--s-4);
+}
+.ov-fact-label {
+  color: var(--text-2);
+  text-decoration-color: var(--border-strong);
+}
+.ov-fact-label:hover {
+  color: var(--accent-text);
+}
+.ov-check-kind {
+  color: var(--text-2);
+}
+.ov-fact-text {
+  font-weight: 400;
+}
+
+/* ---------- first steps, last line, waiting ---------- */
+.ov-step-done {
+  color: var(--ok);
+}
+.ov-continue {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  margin: var(--s-10) 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.ov-continue .ui-link {
+  font-size: inherit;
+}
+.ov-continue > svg {
+  flex: none;
+  align-self: center;
+}
+.ov-continue .ui-link svg {
+  margin-left: 4px;
+  vertical-align: -2px;
+}
+.ov-reading {
+  margin-top: var(--s-10);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--border);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.ov-reading p {
+  margin: 0;
+}
+.ov-reading ul {
+  margin: var(--s-3) 0;
+  padding-left: 1.2em;
+}
+.ov-waiting {
+  margin-top: var(--s-6);
+  max-width: var(--read-w);
+}
+
+@media (max-width: 640px) {
+  .ov-fact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

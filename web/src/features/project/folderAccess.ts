@@ -8,7 +8,8 @@
  *   nothing in it is executed. Files are sent only to the local CodeAtlas server.
  * - The walk skips dependency / VCS / cache folders without reading them (build output such as
  *   dist/ and build/ is sent: the server's own rules decide about it), cannot follow symlinks (the
- *   API does not expose them), and stops at the client limits, reporting everything it skipped.
+ *   API does not expose them), and stops collecting at the client limits. Every file that is not sent is
+ *   listed with its reason (`leftOut`), so that the project can say what is missing.
  * - Client limits follow the server: `applyServerLimits(settings.limits)` (GET /api/settings) updates
  *   FOLDER_LIMITS in place; until then the defaults match the server's default limits. A server limit
  *   set to "unlimited" (0, null or >= Number.MAX_SAFE_INTEGER in the settings) means no client limit.
@@ -112,16 +113,24 @@ export function applyServerLimits(server?: ServerLimits | null): FolderLimits {
   return FOLDER_LIMITS;
 }
 
-/** "100,000 files / 2 GB", or "no limit" */
+/** "100,000 files or 2 GB", or "no limit" */
 export function describeFolderLimits(limits: FolderLimits = FOLDER_LIMITS, fmtBytes: (n: number) => string = (n) => `${n} bytes`): string {
-  const files = Number.isFinite(limits.maxFiles) ? `${limits.maxFiles.toLocaleString()} files` : null;
+  const files = Number.isFinite(limits.maxFiles) ? `${limits.maxFiles.toLocaleString('en-US')} files` : null;
   const bytes = Number.isFinite(limits.maxBytes) ? fmtBytes(limits.maxBytes) : null;
-  return [files, bytes].filter(Boolean).join(' / ') || 'no limit';
+  return [files, bytes].filter(Boolean).join(' or ') || 'no limit';
 }
 
 export interface Truncation {
   reason: 'files' | 'bytes';
   limit: number;
+}
+
+/** A file of the folder that is not sent (the upload field `leftOut` of shared/src/api.ts). */
+export interface LeftOutFile {
+  /** relative to the folder: "src/data/big.bin" */
+  path: string;
+  size: number;
+  reason: 'too-large' | 'unreadable' | 'limit';
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -279,15 +288,12 @@ export interface WalkedFolder {
   bytes: number;
   /** folders that were not read (dependency / VCS / cache), relative to the root */
   skippedDirs: string[];
-  /** files or folders that could not be read */
-  unreadable: string[];
-  /** single files above the per-file limit (not uploaded) */
-  largeFiles: { path: string; size: number }[];
-  /** the walk stopped at a client limit; files after this point were not included */
+  /** every file that is not sent, except those inside the skipped folders */
+  leftOut: LeftOutFile[];
+  /** a client limit was reached; the files after it are in `leftOut` */
   truncated: Truncation | null;
 }
 
-const MAX_LISTED = 200;
 const BATCH = 16;
 
 function safeName(name: unknown): name is string {
@@ -296,102 +302,86 @@ function safeName(name: unknown): name is string {
   return typeof name === 'string' && name !== '' && name !== '.' && name !== '..' && !/[/\\\u0000-\u001f\u007f]/.test(name);
 }
 
+/** a name that cannot be part of a path, so that the file can still be listed */
+function listedName(name: unknown): string {
+  // eslint-disable-next-line no-control-regex
+  return safeName(name) ? name : String(name ?? '').replace(/[/\\\u0000-\u001f\u007f]/g, '_').replace(/^\.{0,2}$/, '_');
+}
+
 function byName(a: { name: string }, b: { name: string }): number {
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 }
 
+/** Decides file by file what is sent: once a limit is reached, nothing more is, so the kept files are the first ones. */
+function makeKeeper(limits: FolderLimits, out: { bytes: number; truncated: Truncation | null; leftOut: LeftOutFile[] }) {
+  let kept = 0;
+  return (path: string, size: number): boolean => {
+    if (size > limits.maxFileBytes) {
+      out.leftOut.push({ path, size, reason: 'too-large' });
+      return false;
+    }
+    if (!out.truncated && kept >= limits.maxFiles) out.truncated = { reason: 'files', limit: limits.maxFiles };
+    if (!out.truncated && out.bytes + size > limits.maxBytes) out.truncated = { reason: 'bytes', limit: limits.maxBytes };
+    if (out.truncated) {
+      out.leftOut.push({ path, size, reason: 'limit' });
+      return false;
+    }
+    kept++;
+    out.bytes += size;
+    return true;
+  };
+}
+
 /**
- * Read a granted folder breadth-first (top-level files first, so a truncated walk keeps the most
+ * Read a granted folder breadth-first (top-level files first, so a folder above the limits keeps the most
  * informative files: README, manifests, configuration). Entries are sorted by name per folder so
  * the result is deterministic.
  */
 export async function walkFolder(root: DirHandleLike, opts: WalkOptions = {}): Promise<WalkedFolder> {
-  const limits: FolderLimits = { ...FOLDER_LIMITS, ...(opts.limits ?? {}) };
   const rootName = safeName(root.name) ? root.name : 'folder';
-  const out: WalkedFolder = { rootName, files: [], paths: [], bytes: 0, skippedDirs: [], unreadable: [], largeFiles: [], truncated: null };
-  let unreadableCount = 0;
-  let folders = 0;
-  const noteUnreadable = (p: string) => {
-    unreadableCount++;
-    if (out.unreadable.length < MAX_LISTED) out.unreadable.push(p);
-  };
+  const out: WalkedFolder = { rootName, files: [], paths: [], bytes: 0, skippedDirs: [], leftOut: [], truncated: null };
+  const keep = makeKeeper({ ...FOLDER_LIMITS, ...(opts.limits ?? {}) }, out);
+  const noteUnreadable = (path: string) => out.leftOut.push({ path, size: 0, reason: 'unreadable' });
   const queue: { dir: DirHandleLike; rel: string }[] = [{ dir: root, rel: '' }];
 
   // an index instead of queue.shift(): shift() is O(n) and a big tree has tens of thousands of folders
   for (let head = 0; head < queue.length; head++) {
     opts.signal?.throwIfAborted();
     const { dir, rel } = queue[head];
-    folders++;
     const entries: (FileHandleLike | DirHandleLike)[] = [];
     try {
-      for await (const entry of dir.values()) {
-        entries.push(entry);
-        if (entries.length > 200_000) break; // pathological folder; the limits below stop long before
-      }
+      for await (const entry of dir.values()) entries.push(entry);
     } catch (e) {
       if (!rel) throw toFolderAccessError(e, rootName);
-      noteUnreadable(`${rel}/`);
+      noteUnreadable(rel);
       continue;
     }
     entries.sort(byName);
 
     const fileEntries: { handle: FileHandleLike; path: string }[] = [];
     for (const entry of entries) {
-      if (!safeName(entry.name)) {
-        noteUnreadable(rel ? `${rel}/${String(entry.name)}` : String(entry.name));
-        continue;
-      }
-      const path = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.kind === 'directory') {
-        if (isSkippedDirName(entry.name)) {
-          if (out.skippedDirs.length < MAX_LISTED) out.skippedDirs.push(path);
-        } else queue.push({ dir: entry, rel: path });
-      } else if (entry.kind === 'file') {
-        fileEntries.push({ handle: entry, path });
-      }
+      const path = rel ? `${rel}/${listedName(entry.name)}` : listedName(entry.name);
+      if (!safeName(entry.name)) noteUnreadable(path);
+      else if (entry.kind === 'file') fileEntries.push({ handle: entry, path });
+      else if (isSkippedDirName(entry.name)) out.skippedDirs.push(path);
+      else queue.push({ dir: entry, rel: path });
     }
 
     for (let i = 0; i < fileEntries.length; i += BATCH) {
       opts.signal?.throwIfAborted();
       const batch = fileEntries.slice(i, i + BATCH);
-      const files = await Promise.all(
-        batch.map(async ({ handle }) => {
-          try {
-            return await handle.getFile();
-          } catch {
-            return null;
-          }
-        }),
-      );
-      for (let j = 0; j < batch.length; j++) {
-        const f = files[j];
-        const path = batch[j].path;
-        if (!f) {
-          noteUnreadable(path);
-          continue;
+      const files = await Promise.all(batch.map(({ handle }) => handle.getFile().catch(() => null)));
+      files.forEach((file, j) => {
+        const { path } = batch[j];
+        if (!file) noteUnreadable(path);
+        else if (keep(path, file.size)) {
+          out.files.push(file);
+          out.paths.push(`${rootName}/${path}`);
         }
-        if (f.size > limits.maxFileBytes) {
-          if (out.largeFiles.length < MAX_LISTED) out.largeFiles.push({ path, size: f.size });
-          continue;
-        }
-        if (out.files.length >= limits.maxFiles) {
-          out.truncated = { reason: 'files', limit: limits.maxFiles };
-          break;
-        }
-        if (out.bytes + f.size > limits.maxBytes) {
-          out.truncated = { reason: 'bytes', limit: limits.maxBytes };
-          break;
-        }
-        out.files.push(f);
-        out.paths.push(`${rootName}/${path}`);
-        out.bytes += f.size;
-      }
-      opts.onProgress?.({ files: out.files.length, bytes: out.bytes, folders });
-      if (out.truncated) break;
+      });
+      opts.onProgress?.({ files: out.files.length, bytes: out.bytes, folders: head + 1 });
     }
-    if (out.truncated) break;
   }
-  if (unreadableCount > out.unreadable.length) out.unreadable.push(`… and ${unreadableCount - out.unreadable.length} more`);
   return out;
 }
 
@@ -413,7 +403,7 @@ export interface LimitedFileList<T> {
   skippedFiles: number;
   skippedBytes: number;
   skippedDirs: string[];
-  largeFiles: { path: string; size: number }[];
+  leftOut: LeftOutFile[];
   truncated: Truncation | null;
 }
 
@@ -422,42 +412,26 @@ export interface LimitedFileList<T> {
  * (then by path) so that, if the limits cut the list, the most informative files are kept.
  */
 export function limitFileList<T>(items: ListedFile<T>[], limitsIn: Partial<FolderLimits> = {}): LimitedFileList<T> {
-  const limits: FolderLimits = { ...FOLDER_LIMITS, ...limitsIn };
-  const out: LimitedFileList<T> = { kept: [], bytes: 0, skippedFiles: 0, skippedBytes: 0, skippedDirs: [], largeFiles: [], truncated: null };
+  const out: LimitedFileList<T> = { kept: [], bytes: 0, skippedFiles: 0, skippedBytes: 0, skippedDirs: [], leftOut: [], truncated: null };
+  const keep = makeKeeper({ ...FOLDER_LIMITS, ...limitsIn }, out);
   const skippedDirSet = new Set<string>();
-  const candidates: ListedFile<T>[] = [];
-  for (const it of items) {
-    const segs = it.path.split('/');
+  const candidates: { file: ListedFile<T>; segments: string[] }[] = [];
+  for (const file of items) {
+    const segments = file.path.split('/');
     // the first segment is the chosen folder itself and is never skipped
-    const skipAt = segs.slice(1, -1).findIndex((s) => isSkippedDirName(s));
-    if (skipAt >= 0) {
+    const skipAt = segments.slice(1, -1).findIndex((s) => isSkippedDirName(s));
+    if (skipAt < 0) candidates.push({ file, segments });
+    else {
       out.skippedFiles++;
-      out.skippedBytes += it.size;
-      skippedDirSet.add(segs.slice(1, skipAt + 2).join('/'));
-      continue;
+      out.skippedBytes += file.size;
+      skippedDirSet.add(segments.slice(1, skipAt + 2).join('/'));
     }
-    candidates.push(it);
   }
-  const depth = new Map<ListedFile<T>, number>();
-  for (const c of candidates) depth.set(c, c.path.split('/').length);
-  candidates.sort((a, b) => depth.get(a)! - depth.get(b)! || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  for (const it of candidates) {
-    if (it.size > limits.maxFileBytes) {
-      if (out.largeFiles.length < MAX_LISTED) out.largeFiles.push({ path: it.path.split('/').slice(1).join('/') || it.path, size: it.size });
-      continue;
-    }
-    if (out.kept.length >= limits.maxFiles) {
-      out.truncated = { reason: 'files', limit: limits.maxFiles };
-      break;
-    }
-    if (out.bytes + it.size > limits.maxBytes) {
-      out.truncated = { reason: 'bytes', limit: limits.maxBytes };
-      break;
-    }
-    out.kept.push(it);
-    out.bytes += it.size;
+  candidates.sort((a, b) => a.segments.length - b.segments.length || (a.file.path < b.file.path ? -1 : a.file.path > b.file.path ? 1 : 0));
+  for (const { file, segments } of candidates) {
+    if (keep(segments.slice(1).join('/') || file.path, file.size)) out.kept.push(file);
   }
-  out.skippedDirs = [...skippedDirSet].sort().slice(0, MAX_LISTED);
+  out.skippedDirs = [...skippedDirSet].sort();
   return out;
 }
 

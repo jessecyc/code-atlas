@@ -1,5 +1,5 @@
 /**
- * Plain-language text helpers for flow names, step titles and descriptions.
+ * Plain-language text helpers for step titles and descriptions of the drawing.
  *
  * Everything here is pure string manipulation over identifiers and literals
  * taken from the analyzed source (treated as data, never executed).
@@ -29,9 +29,6 @@ const CREATE_VERBS = new Set(['add', 'create', 'insert', 'make', 'build', 'gener
 /** Words that never take an article. */
 const NO_ARTICLE = new Set(['all', 'by', 'from', 'to', 'with', 'for', 'in', 'on', 'of', 'and', 'or', 'into', 'if', 'data', 'info', 'metadata', 'state', 'config', 'settings', 'input', 'output', 'feedback', 'evidence', 'information', 'progress']);
 
-/** Generic handler names that carry no business meaning. */
-const GENERIC_NAMES = new Set(['handler', 'handle', 'index', 'default', 'anonymous', 'callback', 'cb', 'fn', 'func', 'main', 'route', 'controller', 'run', 'execute', 'action', 'listener', 'wrapper', 'inner', 'lambda']);
-
 export function capitalize(s: string): string {
   return s ? s[0].toUpperCase() + s.slice(1) : s;
 }
@@ -48,7 +45,7 @@ export function splitWords(id: string): string[] {
     .map((w) => w.toLowerCase());
 }
 
-export function isPlural(word: string): boolean {
+function isPlural(word: string): boolean {
   const w = word.toLowerCase();
   return w.length > 3 && w.endsWith('s') && !/(ss|us|is|ics)$/.test(w);
 }
@@ -81,30 +78,20 @@ export function isIdentifierName(name: string | null | undefined): name is strin
   return !!name && /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(name);
 }
 
-/** Step title for running a function: identifier -> sentence; synthetic label -> "Run the <label>". */
+/** Step title for running a function: a name that starts with a verb becomes a sentence, every other name stays as it is. */
 export function runTitle(name: string): string {
-  return isIdentifierName(name) ? sentenceFromIdentifier(name.split('.').pop() ?? name) : `Run the ${name}`;
-}
-
-/** True when the identifier is a generic name such as "handler" or "index". */
-export function isGenericName(name: string): boolean {
-  const words = splitWords(name);
-  if (!words.length) return true;
-  return words.every((w) => GENERIC_NAMES.has(w) || w === 'on' || w === 'do');
+  if (!isIdentifierName(name)) return `Run the ${name}`;
+  const own = name.split('.').pop() ?? name;
+  const first = meaningfulWords(own)[0] ?? '';
+  return VERBS.has(first) || /^(to|is|has|can|should)$/.test(first) ? sentenceFromIdentifier(own) : `Run ${code(`${own}()`)}`;
 }
 
 /** Words of the identifier with a leading "handle"/"on"/"do" dropped ("handleSubmit" -> ["submit"]). */
-export function meaningfulWords(name: string): string[] {
+function meaningfulWords(name: string): string[] {
   let words = splitWords(name);
   // "handleSubmit" -> submit, "onCreateTask" -> create task; but "handleServiceError" keeps "handle"
   while (words.length > 1 && (words[0] === 'on' || words[0] === 'do' || (words[0] === 'handle' && VERBS.has(words[1])))) words = words.slice(1);
   return words;
-}
-
-/** True when the identifier starts with a known verb (after dropping handle/on prefixes). */
-export function startsWithVerb(name: string): boolean {
-  const w = meaningfulWords(name);
-  return w.length > 0 && VERBS.has(w[0]);
 }
 
 /**
@@ -193,112 +180,6 @@ export function payloadPhrase(args: string | undefined, status: number | undefin
   if (/^\{\s*(error|message|detail|errors)\b/.test(a)) return 'with an error message';
   if (a.startsWith('{') || a.startsWith('[')) return 'with a JSON body';
   return '';
-}
-
-/** Nouns that look plural but name one thing (a stats summary is read, not listed). */
-const PLURAL_ONLY = new Set(['stats', 'statistics', 'settings', 'metrics', 'analytics', 'news', 'status', 'health', 'details', 'info', 'preferences', 'totals', 'counts', 'summary']);
-
-/** Business-facing name for an HTTP route ("POST /api/tasks" + createTask -> "Create a task"). */
-export function routeFlowName(method: string, route: string, handlerName?: string | null): string {
-  if (handlerName && !isGenericName(handlerName) && startsWithVerb(handlerName)) {
-    const words = splitWords(handlerName);
-    if (words.length > 1) return sentenceFromIdentifier(handlerName);
-    // a bare-verb handler (`user.edit`, `post.list`) says what happens but not to what: take the
-    // object from the route ("PUT /user/:id/edit" + update -> "Update a user", "GET /posts" + list -> "List posts")
-    const fromPath = routeFlowName(method, route, null);
-    if (!/^Handle /.test(fromPath) && fromPath.includes(' ')) {
-      return `${capitalize(words[0])} ${fromPath.slice(fromPath.indexOf(' ') + 1)}`;
-    }
-    return `${sentenceFromIdentifier(handlerName)} (${method.toUpperCase()} ${route})`;
-  }
-  const segs = route.split('/').filter(Boolean);
-  const isParam = (s: string) => /^[:{<[*]/.test(s);
-  const literals = segs.filter((s) => !isParam(s) && !/^(api|v\d+)$/i.test(s));
-  const endsWithParam = segs.length > 0 && isParam(segs[segs.length - 1]);
-  const m = method.toUpperCase();
-  if (!literals.length) return m === 'GET' ? 'Load the home page' : `${capitalize(m.toLowerCase())} the root endpoint`;
-  const last = literals[literals.length - 1];
-  const lastWords = splitWords(last);
-  const resource = lastWords.join(' ');
-  const one = singular(lastWords[lastWords.length - 1] ?? last);
-  const oneFull = [...lastWords.slice(0, -1), one].join(' ');
-  const prev = literals.length > 1 ? literals[literals.length - 2] : null;
-  const prevOne = prev ? singular(humanize(prev).split(' ').pop() ?? prev) : null;
-  if (lastWords.length && VERBS.has(lastWords[0]) && !isPlural(last)) {
-    // e.g. POST /api/search, POST /login; never a bare verb ("Delete" for DELETE /delete)
-    if (lastWords.length > 1) return capitalize(lastWords.join(' '));
-    if (prevOne) return `${capitalize(lastWords[0])} ${articleFor(prevOne)} ${prevOne}`;
-    return `Handle ${m} ${route}`;
-  }
-  if (m === 'GET' && !endsWithParam && PLURAL_ONLY.has(lastWords[lastWords.length - 1] ?? '')) {
-    // GET /api/tasks/stats -> "Get the task stats" (not "List stats")
-    return `Get the ${prevOne ? `${prevOne} ` : ''}${resource}`;
-  }
-  switch (m) {
-    case 'GET':
-      return endsWithParam ? `Get ${articleFor(oneFull)} ${oneFull}` : isPlural(last) ? `List ${resource}` : `Get ${resource}`;
-    case 'POST':
-      return isPlural(last) || endsWithParam ? `Create ${articleFor(oneFull)} ${oneFull}` : `Submit ${resource}`;
-    case 'PUT':
-    case 'PATCH':
-      return `Update ${articleFor(oneFull)} ${oneFull}`;
-    case 'DELETE':
-      return `Delete ${articleFor(oneFull)} ${oneFull}`;
-    default:
-      return `${capitalize(m.toLowerCase())} ${resource}`;
-  }
-}
-
-/** Business-facing name for a UI event ("submit" on "#new-task-form" -> "Submit the new task form"). */
-export function uiFlowName(event: string, element: string | null | undefined, handlerName: string | null | undefined): string {
-  const ev = event.replace(/^on/i, '').toLowerCase();
-  const elWords = element
-    ? splitWords(element.replace(/^[#.]/, '').replace(/\[.*?\]/g, ''))
-        .map((w) => (w === 'btn' ? 'button' : w))
-        .filter((w) => !['el', 'elem', 'element', 'id', 'js'].includes(w))
-    : [];
-  const handlerWords = handlerName ? meaningfulWords(handlerName).filter((w) => w !== ev) : [];
-  switch (ev) {
-    case 'submit': {
-      const words = elWords.length ? elWords : handlerWords;
-      if (!words.length) return 'Submit the form';
-      return words.includes('form') ? `Submit the ${words.join(' ')}` : `Submit the ${words.join(' ')} form`;
-    }
-    case 'click':
-    case 'dblclick': {
-      if (handlerName && startsWithVerb(handlerName) && !isGenericName(handlerName)) return withObject(sentenceFromIdentifier(handlerName), elWords);
-      if (!elWords.length) return 'Click a control';
-      const hasNoun = elWords.some((w) => ['button', 'link', 'item', 'icon', 'tab', 'checkbox', 'toggle', 'menu'].includes(w));
-      return `Click the ${elWords.join(' ')}${hasNoun ? '' : ' button'}`;
-    }
-    case 'change':
-    case 'input':
-      return elWords.length ? `Change the ${elWords.join(' ')}` : handlerName ? withObject(sentenceFromIdentifier(handlerName), elWords) : 'Change an input';
-    case 'load':
-    case 'domcontentloaded':
-      return 'Load the page';
-    case 'keydown':
-    case 'keyup':
-    case 'keypress':
-      return elWords.length ? `Press a key in the ${elWords.join(' ')}` : 'Press a key';
-    default:
-      if (handlerName && startsWithVerb(handlerName) && !isGenericName(handlerName)) return withObject(sentenceFromIdentifier(handlerName), elWords);
-      return `${capitalize(ev || 'interact')}${elWords.length ? ' on the ' + elWords.join(' ') : ''}`;
-  }
-}
-
-/** A flow name is never a bare verb: "Delete" -> "Delete in the task list" (or "... on the page"). */
-function withObject(sentence: string, elWords: string[]): string {
-  if (/\s/.test(sentence.trim())) return sentence;
-  return `${sentence} ${elWords.length ? `in the ${elWords.join(' ')}` : 'on the page'}`;
-}
-
-/** Readable words of a UI element selector ("#task-list" -> ["task", "list"]). */
-export function elementWords(element: string | null | undefined): string[] {
-  if (!element) return [];
-  return splitWords(element.replace(/^[#.]/, '').replace(/\[.*?\]/g, ''))
-    .map((w) => (w === 'btn' ? 'button' : w))
-    .filter((w) => !['el', 'elem', 'element', 'id', 'js', 'document', 'window'].includes(w));
 }
 
 /** "User submits the new task form" style trigger description for UI events. */

@@ -1,8 +1,10 @@
 /**
- * Revision comparison (BRD FR-17, P1) by stable ids. Renames are reported as uncertain
- * candidates only; review flags are filled by the caller from mastery records.
+ * Comparison of two versions (BRD FR-17): files, the parts of the map by stable ids, and the facts a person cares
+ * about (fact-changes.ts). Renames are only candidates; review flags are filled by the caller.
  */
 import type { AnalysisBundle, ArchNode, Flow, RevisionDiff, SymbolInfo } from '@codeatlas/shared';
+import { count } from '@codeatlas/shared';
+import { factChanges } from './fact-changes.js';
 
 function setDiff<T>(from: Map<string, T>, to: Map<string, T>, changed?: (a: T, b: T) => boolean) {
   const added: string[] = [];
@@ -108,34 +110,16 @@ export function diff(from: AnalysisBundle, to: AnalysisBundle, projectId: string
     return true;
   });
 
-  // --- summary -------------------------------------------------------------------------------
-  const toNode = new Map(to.nodes.map((n) => [n.id, n]));
-  const fromNode = new Map(from.nodes.map((n) => [n.id, n]));
-  const nm = (id: string) => toNode.get(id)?.name ?? fromNode.get(id)?.name ?? id;
-  const toFlow = new Map(to.flows.map((f) => [f.id, f]));
-  const fromFlow = new Map(from.flows.map((f) => [f.id, f]));
-  const fn = (id: string) => toFlow.get(id)?.name ?? fromFlow.get(id)?.name ?? id;
-  const tn = (id: string) => to.technologies.find((t) => t.id === id)?.name ?? from.technologies.find((t) => t.id === id)?.name ?? id;
-  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
-  const summary: string[] = [];
-  summary.push(`Files: ${files.added.length} added, ${files.removed.length} removed, ${files.changed.length} changed.`);
-  const bigNodes = (ids: string[], map: Map<string, ArchNode>) => ids.filter((id) => ['A0', 'A1', 'A2'].includes(map.get(id)?.level ?? '') || /^(store|ext):/.test(id));
-  const addedBig = bigNodes(nodes.added, toNode);
-  const removedBig = bigNodes(nodes.removed, fromNode);
-  const changedBig = bigNodes(nodes.changed, toNode);
-  if (addedBig.length) summary.push(`New components/systems: ${addedBig.map(nm).join(', ')}.`);
-  if (removedBig.length) summary.push(`Removed components/systems: ${removedBig.map(nm).join(', ')}.`);
-  if (changedBig.length) summary.push(`Changed components: ${changedBig.map(nm).join(', ')}.`);
-  if (flows.added.length) summary.push(`New flows: ${flows.added.map(fn).join(', ')}.`);
-  if (flows.removed.length) summary.push(`Removed flows: ${flows.removed.map(fn).join(', ')}.`);
-  if (flows.changed.length) summary.push(`Changed flows (steps differ): ${flows.changed.map(fn).join(', ')}.`);
-  if (entryPoints.added.length || entryPoints.removed.length) summary.push(`Entry points: ${entryPoints.added.length} added, ${entryPoints.removed.length} removed.`);
-  if (technologies.added.length) summary.push(`New technologies: ${technologies.added.map(tn).join(', ')}.`);
-  if (technologies.removed.length) summary.push(`Technologies no longer detected: ${technologies.removed.map(tn).join(', ')}.`);
-  if (edges.added.length || edges.removed.length) summary.push(`Relationships: ${edges.added.length} added, ${edges.removed.length} removed.`);
-  if (newConcepts.length) summary.push(`Newly relevant concepts: ${plural(newConcepts.length, 'concept')} (${newConcepts.map((c) => c.replace(/^concept:/, '')).join(', ')}).`);
-  if (possibleRenames.length) summary.push(`Possible renames (uncertain): ${possibleRenames.map((r) => `${r.from} -> ${r.to}`).join(', ')}.`);
-  if (summary.length === 1 && !files.added.length && !files.removed.length && !files.changed.length) summary.push('No differences were found between these revisions.');
+  // --- what changed for a person, then the files --------------------------------------------
+  const facts = from.insight && to.insight ? factChanges(from.insight, to.insight) : undefined;
+  const moved = possibleRenames.filter((r) => r.similarity === 1);
+  const summary = [
+    files.added.length || files.removed.length || files.changed.length
+      ? `${count(files.added.length, 'file is', 'files are')} new, ${count(files.removed.length, 'is', 'are')} gone, ${count(files.changed.length, 'has', 'have')} changed.`
+      : 'No differences were found between these versions.',
+    ...(facts ?? []).map((f) => `${f.text}.`.replace(/\.\.$/, '.')),
+    ...(moved.length ? [`The same content under another name: ${moved.map((r) => `${r.from} is now ${r.to}`).join(', ')}.`] : []),
+  ];
 
   return {
     projectId,
@@ -151,5 +135,6 @@ export function diff(from: AnalysisBundle, to: AnalysisBundle, projectId: string
     reviewFlags: [],
     possibleRenames,
     summary,
+    ...(facts ? { facts } : {}),
   };
 }

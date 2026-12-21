@@ -50,6 +50,10 @@ export class JobRunner {
     return this.current?.jobId ?? null;
   }
 
+  runningProjectId(): string | null {
+    return this.current?.projectId ?? null;
+  }
+
   queuedCount(): number {
     return this.queue.length;
   }

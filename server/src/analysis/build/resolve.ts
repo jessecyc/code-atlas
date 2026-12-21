@@ -16,7 +16,7 @@ const CALLABLE = new Set(['function', 'method', 'class', 'component', 'route-han
 const SUFFIXES = ['routes', 'router', 'route', 'controllers', 'controller', 'handlers', 'handler', 'services', 'service', 'module', 'api', 'blueprint', 'bp', 'views', 'view'];
 
 /** logical module name of an import: "./services/taskService" -> "taskService", "app.services.search" -> "search" */
-export function moduleNameOf(imp: ParsedImport): string {
+function moduleNameOf(imp: ParsedImport): string {
   if (imp.resolvedPath) {
     const b = stem(imp.resolvedPath);
     if (b === 'index' || b === '__init__') return basename(dirname(imp.resolvedPath)) || b;

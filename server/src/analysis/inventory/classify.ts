@@ -51,7 +51,7 @@ const EXT_LANGUAGE: Record<string, string> = {
   md: 'markdown', markdown: 'markdown', mdx: 'markdown',
   rst: 'restructuredtext', adoc: 'asciidoc', txt: 'text',
   dockerfile: 'dockerfile',
-  sh: 'shell', bash: 'shell', zsh: 'shell', ksh: 'shell', fish: 'shell',
+  sh: 'shell', bash: 'shell', zsh: 'shell', ksh: 'shell', fish: 'shell', command: 'shell',
   ps1: 'powershell', psm1: 'powershell', bat: 'batch', cmd: 'batch',
   html: 'html', htm: 'html', xhtml: 'html',
   css: 'css', scss: 'scss', sass: 'scss', less: 'less',
@@ -157,7 +157,21 @@ const ASSET_EXT = new Set([
 const DOC_EXT = new Set(['md', 'markdown', 'mdx', 'rst', 'adoc', 'asciidoc', 'pdf', 'docx', 'doc', 'odt', 'rtf', 'pptx', 'ppt']);
 /** README, LICENSE-MIT, CHANGELOG.txt, ... (never code files such as "security.py" or "authors.js"). */
 const DOC_NAMES = /^(readme|license|licence|copying|changelog|changes|history|news|notice|authors|contributors|contributing|security|code_of_conduct|support|governance|maintainers|codeowners)([.-][a-z0-9.-]+)?$/;
-const CONFIG_EXT = new Set(['json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'properties', 'xml', 'plist', 'env', 'editorconfig', 'tfvars']);
+/** Formats that are only used for settings. */
+const CONFIG_EXT = new Set(['toml', 'ini', 'cfg', 'conf', 'properties', 'plist', 'env', 'editorconfig', 'tfvars']);
+/** Formats that hold settings or data: settings only when the name or the folder says so, see `isConfig`. */
+const STRUCTURED_EXT = new Set(['json', 'jsonc', 'json5', 'yaml', 'yml', 'xml']);
+const CONFIG_DIRS = new Set(['config', 'configs', 'conf', 'settings']);
+/** File names (without extension) that tools read their settings from. */
+const CONFIG_STEMS = new Set([
+  'angular', 'androidmanifest', 'app', 'amplify', 'apphosting', 'biome', 'bower', 'browserslist', 'buf', 'buf.gen', 'codegen',
+  'cog', 'components', 'cspell', 'cypress', 'database.rules', 'dependabot', 'devcontainer', 'dvc', 'electron-builder', 'firebase',
+  'firestore.indexes', 'global', 'import_map', 'importmap', 'jsdoc', 'launch', 'lefthook', 'lerna', 'log4j', 'log4j2', 'logback',
+  'logging', 'manifest', 'markdownlint', 'mkdocs', 'nest-cli', 'netlify', 'nodemon', 'now', 'nx', 'params', 'pnpm-workspace', 'project',
+  'renovate', 'rush', 'storage.rules', 'taskfile', 'tslint', 'turbo', 'typedoc', 'vercel', 'web', 'workspace', 'wrangler',
+]);
+/** "tsconfig.build.json", "model_config.yaml", "app-settings.json", "application-dev.yml" */
+const CONFIG_WORD = /(^|[._-])(?:(?:ts|js)?configs?|configuration|settings|options)([._-]|$)|^(?:appsettings|application)([._-]|$)/;
 
 function isTestName(p: PathParts): boolean {
   const n = p.lower;
@@ -240,12 +254,24 @@ function isDoc(p: PathParts, language: string | null): boolean {
 function isConfig(p: PathParts): boolean {
   const n = p.lower;
   if (CONFIG_EXT.has(p.ext)) return true;
+  if (STRUCTURED_EXT.has(p.ext) && isStructuredConfig(p)) return true;
   if (n.startsWith('.') && !n.includes('.', 1)) return true; // dotfiles: .gitignore, .eslintrc, .nvmrc, .env, ...
   if (n.startsWith('.env.') || /^\.[a-z0-9_-]+rc(\.[a-z]+)?$/.test(n)) return true;
   if (/\.config\.(c|m)?(js|ts)$/.test(n) || /^(babel|jest|vite|webpack|rollup|tailwind|postcss|next|nuxt|svelte|astro|vitest|playwright|karma|metro|eslint|prettier|commitlint|lint-staged)\.config\./.test(n)) return true;
   if (n === 'makefile' || n === 'gnumakefile' || p.ext === 'mk' || p.ext === 'cmake') return true;
   if (n === 'tox.ini' || n === 'manifest.in' || n === '.tool-versions') return true;
   return false;
+}
+
+/** JSON, YAML and XML hold settings when a tool is known to read them by that name, or they lie among settings. */
+function isStructuredConfig(p: PathParts): boolean {
+  const stem = p.lower.slice(0, -(p.ext.length + 1));
+  return p.lower.startsWith('.') || CONFIG_STEMS.has(stem) || CONFIG_WORD.test(stem) || p.dirs.some((d) => CONFIG_DIRS.has(d) || d.startsWith('.'));
+}
+
+/** Tables and files in a data folder (as opposed to a JSON file anywhere else). */
+function isBulkData(p: PathParts): boolean {
+  return DATA_EXT.has(p.ext) || (hasDir(p, DATA_DIRS) && ['json', 'xml', 'yaml', 'yml', 'txt'].includes(p.ext));
 }
 
 /** Classify a path into language + file class (first matching rule wins). */
@@ -256,21 +282,27 @@ export function classifyParts(p: PathParts): { language: string | null; fileClas
   else if (hasDir(p, TEST_DIRS)) fileClass = 'test';
   else if (hasDir(p, SPEC_DIRS) && language !== null && CODE_LANGUAGES.has(language)) fileClass = 'test';
   else if (hasDir(p, EXAMPLE_DIRS) || hasDir(p, FIXTURE_DIRS)) fileClass = 'example';
-  else if (isLockfile(p)) fileClass = 'lockfile';
-  else if (isManifest(p)) fileClass = 'manifest';
-  else if (isCiPath(p)) fileClass = 'ci';
-  else if (isInfraPath(p)) fileClass = 'infra';
-  else if (p.ext === 'ipynb') fileClass = 'notebook';
-  else if (isGeneratedName(p)) fileClass = 'generated';
-  else if (isTestName(p)) fileClass = 'test';
-  else if (isSchema(p)) fileClass = 'schema';
-  else if (DATA_EXT.has(p.ext) || (hasDir(p, DATA_DIRS) && ['json', 'xml', 'yaml', 'yml', 'txt'].includes(p.ext))) fileClass = 'data';
-  else if (ASSET_EXT.has(p.ext)) fileClass = 'asset';
-  else if (isDoc(p, language)) fileClass = 'doc';
-  else if (isConfig(p)) fileClass = 'config';
-  else if (language && CODE_LANGUAGES.has(language)) fileClass = 'source';
-  else fileClass = 'other';
+  else fileClass = classifyName(p, language);
   return { language, fileClass };
+}
+
+/** The class a file has by itself, whatever test, example or vendor folder it lies in. */
+export function classifyName(p: PathParts, language: string | null = languageOf(p)): FileClass {
+  if (isLockfile(p)) return 'lockfile';
+  if (isManifest(p)) return 'manifest';
+  if (isCiPath(p)) return 'ci';
+  if (isInfraPath(p)) return 'infra';
+  if (p.ext === 'ipynb') return 'notebook';
+  if (isGeneratedName(p)) return 'generated';
+  if (isTestName(p)) return 'test';
+  if (isSchema(p)) return 'schema';
+  if (isBulkData(p)) return 'data';
+  if (ASSET_EXT.has(p.ext)) return 'asset';
+  if (isDoc(p, language)) return 'doc';
+  if (isConfig(p)) return 'config';
+  if (STRUCTURED_EXT.has(p.ext)) return 'data';
+  if (language && CODE_LANGUAGES.has(language)) return 'source';
+  return 'other';
 }
 
 export function classifyFilePath(path: string): { language: string | null; fileClass: FileClass } {
@@ -304,7 +336,15 @@ const COMPILED_EXT = new Set(['pyc', 'pyo', 'class', 'o', 'obj', 'tsbuildinfo'])
 const OS_JUNK = new Set(['.ds_store', 'thumbs.db', 'desktop.ini', '.eslintcache']);
 
 /** Data files above this size are excluded as "large-data" (inventory and import time). */
-export const LARGE_DATA_BYTES = 256 * 1024;
+const LARGE_DATA_BYTES = 256 * 1024;
+
+/**
+ * True for data that is left closed because of its size. Only tables and files in data folders: a big JSON
+ * file anywhere else is still read, because it may be part of how the program works.
+ */
+export function isLargeData(p: PathParts, size: number): boolean {
+  return size > LARGE_DATA_BYTES && isBulkData(p) && classifyParts(p).fileClass === 'data';
+}
 
 export interface BuildDirContext {
   /** lower-cased directory paths (e.g. "packages/app", "" for the root) that directly contain a manifest */

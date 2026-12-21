@@ -103,8 +103,6 @@ export function isStatusCode(n: unknown): n is number {
   return typeof n === 'number' && Number.isInteger(n) && n >= 100 && n <= 599;
 }
 
-export const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all'] as const;
-
 /** HTML / SVG element names (DOM intrinsic elements), for telling DOM controls from framework components. */
 export const HTML_TAGS = new Set([
   'a', 'abbr', 'address', 'area', 'article', 'aside', 'audio', 'b', 'bdi', 'bdo', 'blockquote', 'body', 'br', 'button', 'canvas', 'caption',
@@ -240,4 +238,12 @@ export function uniqueQName(taken: Set<string> | Map<string, unknown>, base: str
 export function pushUnique(arr: string[], value: string, cap = Infinity): void {
   if (arr.length >= cap) return;
   if (!arr.includes(value)) arr.push(value);
+}
+
+/** Return type from a recorded signature: `(...) -> "X"`, `-> Optional[X]`, `(...): Promise<X>`. */
+export function returnTypeOf(sig: string): string | null {
+  const py = /->\s*(?:Optional\[)?['"]?([A-Za-z_][\w.]*)['"]?\]?\s*$/.exec(sig);
+  if (py) return py[1];
+  const tsm = /\)\s*:\s*(?:Promise<)?([A-Za-z_$][\w$.]*)>?\s*$/.exec(sig);
+  return tsm ? tsm[1] : null;
 }

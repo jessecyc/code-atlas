@@ -1,30 +1,31 @@
 /**
- * Explanations (FR-15), contextual Q&A with persisted conversations (FR-16) and the concept library (FR-11).
- * Repository content is untrusted: explain/ask modules wrap it as data; this layer validates scope and ids.
+ * Explanations (FR-15), questions in lasting conversations (FR-16) and the library of ideas (FR-11).
+ * Without AI only ideas are explained; everything else answers 409 ai_locked with the reason and the next step.
+ * This layer checks that what is asked about exists; src/explain treats the content of the project as data.
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type {
+  Answer,
   AskRequest,
   AskResponse,
-  Concept,
   ConceptDetailResponse,
   ConceptSummary,
+  ConversationListResponse,
   ConversationSummary,
   ExplainRequest,
   ExplainResponse,
-  PracticeCheck,
 } from '@codeatlas/shared';
-import { AiUnavailableError } from '../ai/index.js';
-import { ask, effectiveDepth, explain } from '../explain/index.js';
+import { getEdgeDetail } from '../analysis/query.js';
+import { ask, effectiveDepth, explain, provenInstance } from '../explain/index.js';
 import { listConcepts, searchConcepts } from '../knowledge/index.js';
+import { publicQuestions } from '../learning/questions.js';
 import type { ConversationRow } from '../db/index.js';
-import { track } from '../services/telemetry.js';
+import { timed, track } from '../services/telemetry.js';
 import type { AppContext } from '../services/types.js';
 import { ApiHttpError, notFound, parse } from './errors.js';
 import {
   conceptSummary,
-  knowledgeContext,
   projectFromParams,
   requireAnalysis,
   requireProject,
@@ -34,76 +35,60 @@ import {
 } from './helpers.js';
 import { askBody, entityId, explainBody, idParam } from './schemas.js';
 
-function aiError(err: unknown): never {
-  if (err instanceof AiUnavailableError) {
-    throw new ApiHttpError(
-      503,
-      `ai_${err.reason}`,
-      err.message || 'The AI provider is unavailable.',
-      'Try again, or switch AI off in Settings to use offline explanations.',
-    );
-  }
-  throw err;
-}
+const missing = (code: string, what: string): ApiHttpError =>
+  new ApiHttpError(404, code, `${what} is not in this version of the project.`, 'It may have been renamed or removed. Open the newest version.');
 
-/** subject / scope ids must exist in this revision (no cross-revision or invented references) */
+/** what is asked about must be in this version of this project */
 function assertSubjectExists(scope: RevisionScope, subject: ExplainRequest['subject'] | AskRequest['scope']): void {
   const { ix, bundle } = scope.entry;
   switch (subject.type) {
     case 'node':
-      if (!ix.nodeById.has(subject.nodeId)) throw new ApiHttpError(404, 'node_not_found', 'Node not found in this revision.');
+      if (!ix.nodeById.has(subject.nodeId)) throw missing('node_not_found', 'This part');
       return;
     case 'edge':
-      if (!ix.edgeById.has(subject.edgeId)) throw new ApiHttpError(404, 'edge_not_found', 'Relationship not found in this revision.');
+      if (!getEdgeDetail(ix, subject.edgeId)) throw missing('edge_not_found', 'This connection');
       return;
     case 'flow-step':
     case 'flow': {
       const f = ix.flowById.get(subject.flowId);
-      if (!f) throw new ApiHttpError(404, 'flow_not_found', 'Flow not found in this revision.');
+      if (!f) throw missing('flow_not_found', 'This');
       const stepId = 'stepId' in subject ? subject.stepId : undefined;
-      if (stepId && !f.steps.some((s) => s.id === stepId)) throw new ApiHttpError(404, 'step_not_found', 'Flow step not found in this revision.');
+      if (stepId && !f.steps.some((s) => s.id === stepId)) throw missing('step_not_found', 'This step');
       return;
     }
     case 'code': {
       const file = bundle.inventory.find((f) => f.path === subject.path);
-      if (!file) throw new ApiHttpError(404, 'file_not_found', 'File not found in this revision.');
+      if (!file) throw missing('file_not_found', 'This file');
       if (subject.startLine !== undefined && subject.endLine !== undefined && subject.endLine < subject.startLine) {
-        throw new ApiHttpError(400, 'invalid_request', 'endLine must be greater than or equal to startLine.');
+        throw new ApiHttpError(400, 'invalid_request', 'The last line must not be before the first one.');
       }
       return;
     }
     case 'concept':
-      if (!safeConcept(subject.conceptId)) throw new ApiHttpError(404, 'concept_not_found', 'Concept not found in the library.');
+      if (!safeConcept(subject.conceptId)) throw new ApiHttpError(404, 'concept_not_found', 'This idea is not in the library.');
       return;
     default:
       return;
   }
 }
 
-function conversationSummary(c: ConversationRow, activeRevisionId: string | null): ConversationSummary {
+/** Answers put together without AI by earlier versions of CodeAtlas were often wrong: they are neither shown nor built upon. */
+const byAi = (a: Answer): boolean => a.mode === 'ai';
+
+function answersOf(ctx: AppContext, c: ConversationRow): Answer[] {
+  return ctx.repos.workspace.listAnswers(c.projectId, c.id).filter(byAi);
+}
+
+function conversationSummary(c: ConversationRow, answers: Answer[], activeRevisionId: string | null): ConversationSummary {
   return {
     id: c.id,
     title: c.title,
     scope: c.scope,
     revisionId: c.revisionId,
-    messageCount: c.messageCount,
+    messageCount: answers.length,
     updatedAt: c.updatedAt,
     stale: c.revisionId !== activeRevisionId,
   };
-}
-
-/** curated concept checks without answers */
-function publicConceptChecks(c: Concept): PracticeCheck[] {
-  return (c.checks ?? []).map((k) => ({
-    id: k.id,
-    kind: 'multiple-choice',
-    prompt: k.prompt,
-    options: [...k.options],
-    hints: [],
-    conceptId: c.id,
-    evaluation: 'deterministic',
-    depth: k.depth,
-  }));
 }
 
 function summaries(ids: string[] | undefined): ConceptSummary[] {
@@ -123,58 +108,40 @@ export function registerKnowledgeRoutes(app: FastifyInstance, ctx: AppContext): 
     const scope = revisionScope(ctx, req);
     const body = parse(explainBody, req.body ?? {}) as ExplainRequest;
     assertSubjectExists(scope, body.subject);
-    const t0 = Date.now();
-    let res: ExplainResponse;
-    try {
-      res = await explain(knowledgeContext(ctx, scope), body);
-    } catch (err) {
-      track(ctx, { name: 'explain', projectId: scope.project.id, durationMs: Date.now() - t0, code: 'error' });
-      aiError(err);
-    }
-    track(ctx, { name: 'explain', projectId: scope.project.id, durationMs: Date.now() - t0, code: res.cached ? 'cache' : res.mode });
+    const res = await timed(ctx, 'explain', scope.project.id, () => explain(ctx, scope, body), (r) => (r.cached ? 'cache' : r.mode));
     if (res.cached) track(ctx, { name: 'explain.cache-hit', projectId: scope.project.id });
     return res;
   });
 
-  // ---------------------------------------------------------------- ask (+ persisted conversations)
+  // ---------------------------------------------------------------- ask (in lasting conversations)
   app.post(`${P}/ask`, async (req): Promise<AskResponse> => {
     const scope = revisionScope(ctx, req);
     const body = parse(askBody, req.body ?? {}) as AskRequest;
     assertSubjectExists(scope, body.scope);
-    let conversation: ConversationRow | null = null;
-    if (body.conversationId) {
-      conversation = ctx.repos.workspace.getConversation(scope.project.id, body.conversationId);
-      if (!conversation) throw notFound('Conversation', 'Start a new conversation.');
-      // never mix evidence from different revisions in one conversation: continue in a new one
-      if (conversation.revisionId !== scope.revision.id) conversation = null;
+    let conversation = body.conversationId ? ctx.repos.workspace.getConversation(scope.project.id, body.conversationId) : null;
+    if (body.conversationId && !conversation) throw notFound('Conversation', 'Start a new conversation.');
+    const earlier = conversation ? answersOf(ctx, conversation) : [];
+    const answer = await timed(ctx, 'ask', scope.project.id, () => ask(ctx, scope, body, earlier));
+    requireProject(ctx, scope.project.id); // it can have been deleted while the model was writing
+    // one conversation is about one version: after the project was read again it goes on in a new one
+    if (conversation?.revisionId !== scope.revision.id) {
+      const title = answer.question.replace(/\s+/g, ' ').slice(0, 80) || 'Question';
+      conversation = ctx.repos.workspace.createConversation({ projectId: scope.project.id, revisionId: scope.revision.id, title, scope: body.scope });
     }
-    const t0 = Date.now();
-    let answer: Awaited<ReturnType<typeof ask>>;
-    try {
-      answer = await ask(knowledgeContext(ctx, scope), body);
-    } catch (err) {
-      track(ctx, { name: 'ask', projectId: scope.project.id, durationMs: Date.now() - t0, code: 'error' });
-      aiError(err);
-    }
-    if (!conversation) {
-      const title = body.question.replace(/\s+/g, ' ').trim().slice(0, 80);
-      conversation = ctx.repos.workspace.createConversation({
-        projectId: scope.project.id,
-        revisionId: scope.revision.id,
-        title: title || 'Question',
-        scope: body.scope,
-      });
-    }
-    ctx.repos.workspace.addAnswer(scope.project.id, conversation.id, answer);
-    track(ctx, { name: 'ask', projectId: scope.project.id, durationMs: Date.now() - t0, code: answer.mode });
-    return { ...answer, conversationId: conversation.id };
+    ctx.repos.workspace.addAnswer(scope.project.id, conversation!.id, answer);
+    return { ...answer, conversationId: conversation!.id };
   });
 
-  app.get('/api/projects/:id/conversations', async (req): Promise<{ conversations: ConversationSummary[] }> => {
+  app.get('/api/projects/:id/conversations', async (req): Promise<ConversationListResponse> => {
     const project = projectFromParams(ctx, req);
-    return {
-      conversations: ctx.repos.workspace.listConversations(project.id).map((c) => conversationSummary(c, project.activeRevisionId)),
-    };
+    let earlierAnswers = 0;
+    const conversations = ctx.repos.workspace.listConversations(project.id).flatMap((c) => {
+      const all = ctx.repos.workspace.listAnswers(c.projectId, c.id);
+      const answers = all.filter(byAi);
+      earlierAnswers += all.length - answers.length;
+      return answers.length ? [conversationSummary(c, answers, project.activeRevisionId)] : [];
+    });
+    return { conversations, earlierAnswers };
   });
 
   app.get('/api/projects/:id/conversations/:cid', async (req) => {
@@ -182,7 +149,8 @@ export function registerKnowledgeRoutes(app: FastifyInstance, ctx: AppContext): 
     const project = requireProject(ctx, p.id);
     const c = ctx.repos.workspace.getConversation(project.id, p.cid);
     if (!c) throw notFound('Conversation');
-    return { conversation: conversationSummary(c, project.activeRevisionId), answers: ctx.repos.workspace.listAnswers(project.id, c.id) };
+    const answers = answersOf(ctx, c);
+    return { conversation: conversationSummary(c, answers, project.activeRevisionId), answers };
   });
 
   // ---------------------------------------------------------------- concept library
@@ -197,7 +165,7 @@ export function registerKnowledgeRoutes(app: FastifyInstance, ctx: AppContext): 
     const { conceptId } = parse(z.object({ conceptId: entityId }), req.params, 'params');
     const q = parse(z.object({ project: idParam.optional(), rev: idParam.optional() }), req.query ?? {}, 'query');
     const concept = safeConcept(conceptId);
-    if (!concept) throw new ApiHttpError(404, 'concept_not_found', 'Concept not found in the library.', 'Search the concept library for related topics.');
+    if (!concept) throw new ApiHttpError(404, 'concept_not_found', 'This idea is not in the library.', 'Search the library for a related one.');
     const profile = ctx.repos.learning.getProfile();
     let projectId = '';
     let instance: ConceptDetailResponse['instance'] = null;
@@ -206,33 +174,21 @@ export function registerKnowledgeRoutes(app: FastifyInstance, ctx: AppContext): 
       projectId = project.id;
       if (project.activeRevisionId || (q.rev && q.rev !== 'active')) {
         const scope = requireAnalysis(ctx, project, q.rev ?? 'active');
-        instance = scope.entry.bundle.conceptInstances.find((c) => c.conceptId === concept.id) ?? null;
+        instance = provenInstance(scope.entry.bundle, concept.id);
       }
     }
-    let eff: ConceptDetailResponse['effectiveDepth'];
-    try {
-      eff = effectiveDepth({ profile, projectId }, concept.id);
-    } catch {
-      eff = { depth: profile.globalDepth, decidedBy: 'global' };
-    }
-    let dependents: ConceptSummary[] = [];
-    try {
-      dependents = listConcepts()
-        .filter((c) => (c.prerequisites ?? []).includes(concept.id))
-        .map(conceptSummary);
-    } catch {
-      dependents = [];
-    }
     return {
-      // curated answer keys stay on the server: the public checks are listed separately without answers
+      // curated answer keys stay on the server: the questions are listed separately without answers
       concept: { ...concept, checks: [] },
       instance,
       mastery: ctx.repos.learning.getMastery(concept.id),
-      effectiveDepth: eff,
+      effectiveDepth: effectiveDepth({ profile, projectId }, concept.id),
       prerequisites: summaries(concept.prerequisites),
-      dependents,
+      dependents: listConcepts()
+        .filter((c) => c.prerequisites.includes(concept.id))
+        .map(conceptSummary),
       related: summaries(concept.related),
-      checks: publicConceptChecks(concept),
+      checks: publicQuestions(concept),
     };
   });
 }

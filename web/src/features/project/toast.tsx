@@ -1,10 +1,11 @@
 /**
- * Minimal toast notifications (polite live region). Used for confirmations such as
- * "Bookmark saved" or "Export downloaded". Errors are shown inline next to the action instead.
+ * Short confirmations at the bottom of the screen ("Saved", "The file was downloaded"), announced politely.
+ * Errors are shown beside the action instead, where they stay until they are solved.
  */
 import { create } from 'zustand';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, Info, X } from 'lucide-react';
+import { Button } from '../../components/Button';
 import './project.css';
 
 export interface Toast {
@@ -20,14 +21,19 @@ interface ToastState {
   dismiss: (id: number) => void;
 }
 
+const MAX_SHOWN = 4;
+/** a message with a link stays longer: it has to be read and then reached */
+const SHOWN_MS = 6000;
+const SHOWN_WITH_LINK_MS = 12_000;
+
 let seq = 0;
 
 export const useToasts = create<ToastState>((set, get) => ({
   toasts: [],
   push: (t) => {
     const id = ++seq;
-    set({ toasts: [...get().toasts.slice(-3), { ...t, id }] });
-    setTimeout(() => get().dismiss(id), 6000);
+    set({ toasts: [...get().toasts.slice(1 - MAX_SHOWN), { ...t, id }] });
+    setTimeout(() => get().dismiss(id), t.link ? SHOWN_WITH_LINK_MS : SHOWN_MS);
   },
   dismiss: (id) => set({ toasts: get().toasts.filter((x) => x.id !== id) }),
 }));
@@ -37,12 +43,11 @@ export function toast(message: string, opts: { tone?: Toast['tone']; link?: Toas
 }
 
 export function ToastRegion() {
-  const toasts = useToasts((s) => s.toasts);
-  const dismiss = useToasts((s) => s.dismiss);
+  const { toasts, dismiss } = useToasts();
   return (
     <div className="ca-toasts" role="status" aria-live="polite">
       {toasts.map((t) => (
-        <div key={t.id} className={`ca-toast ${t.tone}`}>
+        <div key={t.id} className="ca-toast">
           {t.tone === 'ok' ? <CheckCircle2 size={16} aria-hidden /> : <Info size={16} aria-hidden />}
           <span className="grow">{t.message}</span>
           {t.link ? (
@@ -50,9 +55,9 @@ export function ToastRegion() {
               {t.link.label}
             </Link>
           ) : null}
-          <button type="button" className="btn ghost sm icon" aria-label="Dismiss notification" onClick={() => dismiss(t.id)}>
+          <Button variant="ghost" size="sm" icon aria-label="Close this message" onClick={() => dismiss(t.id)}>
             <X size={14} aria-hidden />
-          </button>
+          </Button>
         </div>
       ))}
     </div>

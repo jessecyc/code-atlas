@@ -1,52 +1,33 @@
 /**
- * Datastores, queues, caches (A1 'store:*'), external systems (A0 'ext:*', black boxes)
- * and actors (A0 'actor:*'), plus the edges that connect code to them:
- * reads / writes / uses (data access), publishes / consumes (messaging), invokes-ai,
- * http (absolute-URL calls), interacts (actors -> client/cli) and schedules (scheduler -> jobs).
+ * Everything the code stores in or contacts: databases, files, browser storage, caches and queues (A1 'store:*'),
+ * services on the network (A0 'ext:*'), and the edges that connect code to them: reads / writes / uses (data
+ * access), publishes / consumes (messaging), invokes-ai and http (requests to other hosts).
  *
- * Nodes are only created from evidence: data-access calls, Compose images, schema files,
- * messaging calls, AI calls, absolute URLs and imports of well-known SaaS SDKs.
+ * The proof rule: a node exists only with a line that shows it. That line is a call bound to an import of the
+ * package, a web address that reaches a request (hosts.ts), a connection address (databases.ts) or a Compose image.
+ * Libraries that run inside the program are no services, and tests and helper code never add a store or a service.
  * Edges are created at every architecture level that exists for the call site
  * (A4 symbol, A3 file, A2 component, A1 unit) so each zoom level stays connected.
  */
-import type { EdgeKind, EvidenceStatus, NodeKind, ParsedAiCall, ParsedFile, SourceRef } from '@codeatlas/shared';
+import type { EdgeKind, EvidenceStatus, NodeKind, ParsedAiCall, ParsedCall, ParsedDataAccess, ParsedFile, SourceRef } from '@codeatlas/shared';
 import {
   slug,
   protocolForDataVia,
   protocolForMessaging,
   resourceForAiProvider,
+  resourceForClientPackage,
   resourceForDataAccess,
+  resourceForHost,
   resourceForMessaging,
-  resourceForUrl,
+  resourceForServicePackage,
   type ResourceRef,
 } from '../resources.js';
 import type { BuildContext } from './context.js';
+import { databaseFor, engineOfLibrary, enginesText, namedEngines, type Engine } from './databases.js';
 import { composeStores, type DeploymentScan } from './deployment.js';
-import { plural, truncate } from './util.js';
-
-/** Well-known SaaS / cloud SDK packages -> external system (black box). */
-const SAAS_SDKS: [RegExp, ResourceRef][] = [
-  [/^stripe$/, { id: 'ext:stripe', name: 'Stripe API', kind: 'external' }],
-  [/^twilio$/, { id: 'ext:twilio', name: 'Twilio API', kind: 'external' }],
-  [/^(@sendgrid\/.+|sendgrid)$/, { id: 'ext:sendgrid', name: 'SendGrid API', kind: 'external' }],
-  [/^(@aws-sdk\/.+|aws-sdk|boto3|botocore)$/, { id: 'ext:aws', name: 'Amazon Web Services', kind: 'external' }],
-  [/^(@google-cloud\/.+|google-cloud-.+|google\.cloud)$/, { id: 'ext:google-cloud', name: 'Google Cloud', kind: 'external' }],
-  [/^(firebase|firebase-admin|firebase_admin)$/, { id: 'ext:firebase', name: 'Firebase', kind: 'external' }],
-  [/^(@supabase\/supabase-js|supabase)$/, { id: 'ext:supabase', name: 'Supabase', kind: 'external' }],
-  [/^(@sentry\/.+|sentry-sdk|sentry_sdk)$/, { id: 'ext:sentry', name: 'Sentry', kind: 'external' }],
-  [/^(@slack\/.+|slack-sdk|slack_sdk|slack_bolt)$/, { id: 'ext:slack', name: 'Slack API', kind: 'external' }],
-  [/^(@octokit\/.+|octokit|github|pygithub)$/, { id: 'ext:github-api', name: 'GitHub API', kind: 'external' }],
-  [/^nodemailer$/, { id: 'ext:smtp', name: 'Email (SMTP) server', kind: 'external' }],
-  [/^(@pinecone-database\/pinecone|pinecone|pinecone-client)$/, { id: 'ext:pinecone', name: 'Pinecone', kind: 'external' }],
-];
-
-/** AI SDK packages -> provider name understood by resourceForAiProvider */
-const AI_SDKS: [RegExp, string][] = [
-  [/^(@anthropic-ai\/sdk|anthropic)$/, 'anthropic'],
-  [/^openai$/, 'openai'],
-  [/^(cohere|cohere-ai)$/, 'cohere'],
-  [/^(@google\/generative-ai|@google\/genai|google\.generativeai|google\.genai)$/, 'google'],
-];
+import { findHosts } from './hosts.js';
+import { isTooling } from './tooling.js';
+import { plural } from './util.js';
 
 const KIND_OF: Record<ResourceRef['kind'], NodeKind> = {
   datastore: 'datastore',
@@ -57,7 +38,7 @@ const KIND_OF: Record<ResourceRef['kind'], NodeKind> = {
 };
 
 /** read/write classification of literal SQL */
-export function sqlKind(statement: string | null): 'read' | 'write' | null {
+function sqlKind(statement: string | null): 'read' | 'write' | null {
   if (!statement) return null;
   const s = statement.replace(/^[\s('"`]+/, '').toUpperCase();
   if (/^(SELECT|WITH|PRAGMA|SHOW|EXPLAIN)\b/.test(s)) return 'read';
@@ -68,7 +49,7 @@ export function sqlKind(statement: string | null): 'read' | 'write' | null {
 const SQL_NOISE = new Set(['select', 'where', 'set', 'values', 'if', 'not', 'exists', 'as', 'on', 'the', 'table', 'into', 'from', 'join']);
 
 /** table names mentioned by a literal SQL statement */
-export function tablesFromSql(statement: string | null): string[] {
+function tablesFromSql(statement: string | null): string[] {
   if (!statement) return [];
   const out: string[] = [];
   const re = /\b(?:FROM|JOIN|INTO|UPDATE|TABLE(?:\s+IF\s+(?:NOT\s+)?EXISTS)?)\s+[`"[]?([A-Za-z_][\w.]*)/gi;
@@ -77,11 +58,6 @@ export function tablesFromSql(statement: string | null): string[] {
     if (!SQL_NOISE.has(t.toLowerCase()) && !out.includes(t)) out.push(t);
   }
   return out;
-}
-
-const RELATIONAL_NAMES: Record<string, string> = { 'store:sqlite': 'SQLite database', 'store:postgresql': 'PostgreSQL database', 'store:mysql': 'MySQL database' };
-function resourceNameOf(id: string): string {
-  return RELATIONAL_NAMES[id] ?? 'Database';
 }
 
 function looksLikeSql(statement: string | null): boolean {
@@ -118,7 +94,7 @@ function isTestFile(ctx: BuildContext, path: string): boolean {
 }
 
 /** Create an edge from the call site to the resource at every available level (A4, A3, A2, A1). */
-export function addLeveledEdges(ctx: BuildContext, path: string, fromSymbolId: string | null, targetId: string, spec: ResourceEdge, ref: SourceRef, fineTargetId?: string | null): void {
+function addLeveledEdges(ctx: BuildContext, path: string, fromSymbolId: string | null, targetId: string, spec: ResourceEdge, ref: SourceRef, fineTargetId?: string | null): void {
   const sources: string[] = [];
   if (fromSymbolId && ctx.nodes.has(fromSymbolId)) sources.push(fromSymbolId);
   const fileId = `file:${path}`;
@@ -156,7 +132,7 @@ export function addLeveledEdges(ctx: BuildContext, path: string, fromSymbolId: s
 
 /** Child node for a topic / queue / dataset inside a store (A2, parent = the store). */
 const MAX_CHILDREN_PER_STORE = 12;
-const RESERVED_STORE_IDS = new Set(['store:sqlite', 'store:postgresql', 'store:mysql', 'store:database', 'store:mongodb', 'store:redis', 'store:filesystem', 'store:data-files', 'store:browser-storage', 'store:vector-index', 'store:kafka', 'store:rabbitmq', 'store:sqs', 'store:pubsub', 'store:task-queue', 'store:in-process-events', 'store:job-queue', 'store:elasticsearch', 'store:memcached', 'store:object-storage']);
+const RESERVED_STORE_IDS = new Set(['store:sqlite', 'store:postgresql', 'store:mysql', 'store:database', 'store:mongodb', 'store:redis', 'store:filesystem', 'store:browser-storage', 'store:vector-index', 'store:kafka', 'store:rabbitmq', 'store:sqs', 'store:pubsub', 'store:task-queue', 'store:in-process-events', 'store:job-queue', 'store:elasticsearch', 'store:memcached', 'store:object-storage']);
 
 function channelNoun(storeId: string): string {
   if (storeId === 'store:kafka' || storeId === 'store:pubsub') return 'Topic';
@@ -165,10 +141,14 @@ function channelNoun(storeId: string): string {
   return 'Queue';
 }
 
+/** part of the text is filled in while the program runs */
+const FILLED_IN = /[{$*%<`]/;
+
 /** "data/lake/click_events/date={d}" -> "lake/click_events"; null when not a usable literal path */
-export function datasetKey(target: string): string | null {
+function datasetKey(target: string): string | null {
   let t = target.trim().replace(/^['"`]|['"`]$/g, '');
-  t = t.split(/[{$*%<]/)[0];
+  const cut = t.search(FILLED_IN);
+  if (cut >= 0) t = t.slice(0, Math.max(0, t.lastIndexOf('/', cut)));
   t = t.replace(/^\.\//, '').replace(/\/+$/, '');
   t = t.replace(/\.[a-z0-9]{1,8}$/i, '');
   t = t.replace(/^data\//, '');
@@ -202,323 +182,319 @@ function ensureChild(ctx: BuildContext, parent: ResourceRef, key: string, label:
   return id;
 }
 
-interface StoreAcc {
+/** What is known about one store beside its node. */
+export interface StoreFacts {
   vias: Set<string>;
+  /** files of the app that use it (tests and helper code not counted) */
   files: Set<string>;
   tables: Set<string>;
+  /** databases named by an address or a Compose image, when the library works with several */
+  engines: Engine[];
+}
+
+/** per-build store facts used by summaries and the start map */
+export const storeFacts = new WeakMap<BuildContext, Map<string, StoreFacts>>();
+
+/** creating folders, looking whether a file is there or removing it neither reads nor saves data */
+const FILE_HOUSEKEEPING = /mkdir|rmdir|\brm\b|unlink|stat|exist|access|chmod|chown|watch|rename|remove|readdir|iterdir|glob/i;
+
+const handlesContent = (d: ParsedDataAccess): boolean => !d.deletes && !FILE_HOUSEKEEPING.test(d.statement ?? '');
+
+const DATA_LIBRARY = /^(pandas|numpy|polars|joblib|torch|pyarrow)\b/;
+const DATA_FILE = /\.(csv|tsv|parquet|xlsx?|npz|npy|pkl|joblib|jsonl|ndjson|txt|db|feather|arrow)$/i;
+
+/** reads a table, a list, a text: something the program works on, as opposed to its own settings */
+export function readsData(d: ParsedDataAccess): boolean {
+  return d.kind === 'read' && handlesContent(d) && (DATA_LIBRARY.test(d.via) || DATA_LIBRARY.test(d.statement ?? '') || DATA_FILE.test(d.target ?? ''));
+}
+
+/** Collects the stores and services of one build. */
+class ResourceBuilder {
+  readonly facts = new Map<string, StoreFacts>();
+
+  constructor(private readonly ctx: BuildContext, private readonly product: ReadonlySet<string>) {}
+
+  factsOf(id: string): StoreFacts {
+    const known = this.facts.get(id) ?? { vias: new Set<string>(), files: new Set<string>(), tables: new Set<string>(), engines: [] };
+    this.facts.set(id, known);
+    return known;
+  }
+
+  node(r: ResourceRef, ref: SourceRef, rationale: string): void {
+    const external = r.kind === 'external' || r.kind === 'ai-service';
+    this.ctx.addNode({
+      id: r.id,
+      kind: KIND_OF[r.kind],
+      level: external ? 'A0' : 'A1',
+      name: r.name,
+      parentId: external ? null : this.ctx.sysId,
+      layer: r.kind === 'ai-service' ? 'ai' : external ? 'external' : 'data',
+      summary: '',
+      tags: external ? ['black-box'] : [],
+      evidence: { status: 'source-confirmed', method: 'deterministic', refs: [], rationale },
+      confidence: 1,
+      external,
+    });
+    this.ctx.addNodeRefs(r.id, [ref]);
+  }
+
+  /** `defines`: the line describes the store (a table definition) and does not use it */
+  use(r: ResourceRef, p: ParsedFile, line: number, via: string, rationale: string, defines = false): SourceRef {
+    const ref = this.ctx.ref(p.path, line);
+    this.node(r, ref, rationale);
+    const f = this.factsOf(r.id);
+    f.vias.add(via);
+    if (this.product.has(p.path) && !defines) f.files.add(p.path);
+    return ref;
+  }
+}
+
+/** settings, tables and rights of the database: they show that it is used, but not what for */
+export const isUpkeep = (d: ParsedDataAccess): boolean => /^\W*(PRAGMA|SET|CREATE|ALTER|DROP|GRANT|REVOKE|VACUUM)\b/i.test(d.statement ?? '');
+
+/** packages that open the databases, as the parsers name them */
+const DRIVER = /^((node:|python:)?sqlite3?|better-sqlite3|aiosqlite|pg|postgres|psycopg2?|asyncpg|mysql2?|pymysql|mariadb)$/;
+
+/**
+ * Parts in which a database can be reached: a driver is imported there, or in a part they import. A method that is
+ * called `transaction` or `prepare` somewhere else (the browser's own database has both) is not data access.
+ */
+function unitsWithDriver(ctx: BuildContext): Set<string> {
+  const own = new Set<string>();
+  for (const p of ctx.parsedFiles()) if (p.imports.some((i) => DRIVER.test(i.packageName ?? ''))) own.add(ctx.unitOfFile.get(p.path) ?? '');
+  const reach = new Set(own);
+  for (const p of ctx.parsedFiles()) {
+    if (p.imports.some((i) => i.resolvedPath && !i.typeOnly && own.has(ctx.unitOfFile.get(i.resolvedPath) ?? ''))) reach.add(ctx.unitOfFile.get(p.path) ?? '');
+  }
+  return reach;
+}
+
+/** product code first: tests and helper code connect to what the app uses, they never add to it */
+function filesInOrder(ctx: BuildContext): { file: ParsedFile; product: boolean }[] {
+  const files = ctx
+    .parsedFiles()
+    .filter((p) => ctx.files.get(p.path)?.inv.mappedNodeId)
+    .map((file) => ({ file, product: !isTestFile(ctx, file.path) && !isTooling(ctx, file.path) }));
+  return [...files.filter((f) => f.product), ...files.filter((f) => !f.product)];
 }
 
 export function buildResources(ctx: BuildContext, scan: DeploymentScan): void {
-  const acc = new Map<string, StoreAcc>();
-  const touch = (id: string, via: string, path: string, tables: string[] = []) => {
-    const a = acc.get(id) ?? { vias: new Set(), files: new Set(), tables: new Set() };
-    a.vias.add(via);
-    a.files.add(path);
-    for (const t of tables) a.tables.add(t);
-    acc.set(id, a);
-  };
-  const ensure = (r: ResourceRef, ref: SourceRef, rationale: string, status: EvidenceStatus = 'source-confirmed'): boolean => {
-    if (!ctx.nodes.has(r.id)) {
-      const external = r.kind === 'external' || r.kind === 'ai-service';
-      ctx.addNode({
-        id: r.id,
-        kind: KIND_OF[r.kind],
-        level: external ? 'A0' : 'A1',
-        name: r.name,
-        parentId: external ? null : ctx.sysId,
-        layer: r.kind === 'ai-service' ? 'ai' : external ? 'external' : 'data',
-        summary: '',
-        tags: external ? ['black-box'] : [],
-        evidence: { status, method: status === 'inferred' ? 'heuristic' : 'deterministic', refs: [], rationale },
-        confidence: status === 'inferred' ? 0.6 : 0.9,
-        external,
-      });
-    } else if (status === 'source-confirmed') {
-      const n = ctx.nodes.get(r.id)!;
-      if (n.evidence.status !== 'source-confirmed') {
-        n.evidence.status = 'source-confirmed';
-        n.evidence.method = 'deterministic';
-        n.evidence.rationale = rationale;
-        n.confidence = 0.9;
-      }
-    }
-    ctx.addNodeRefs(r.id, [ref]);
-    return true;
-  };
+  const files = filesInOrder(ctx);
+  const productFiles = new Set(files.filter((f) => f.product).map((f) => f.file.path));
+  const b = new ResourceBuilder(ctx, productFiles);
+  const engines = namedEngines(ctx, scan, (f) => productFiles.has(f.inv.path) && ctx.unitOfFile.has(f.inv.path));
+  const drivers = files.filter((f) => f.product).flatMap((f) => f.file.dataAccess.map((d) => engineOfLibrary(d.via))).filter((r): r is ResourceRef => r !== null);
+  const database = databaseFor(drivers, drivers.length ? [] : engines);
+  const withDriver = unitsWithDriver(ctx);
+  const worksOnFiles = files.some(({ file, product }) => product && file.dataAccess.some((d) => resourceForDataAccess(d.via)?.id === 'store:filesystem' && handlesContent(d) && (d.kind === 'write' || readsData(d))));
 
-  // non-test code first so that test-only usage never invents a store
-  const parsed = ctx.parsedFiles().filter((p) => ctx.files.get(p.path)?.inv.mappedNodeId);
-  const ordered = [...parsed.filter((p) => !isTestFile(ctx, p.path)), ...parsed.filter((p) => isTestFile(ctx, p.path))];
-  const unknownVias = new Map<string, number>();
-  let unmatchedUrls = 0;
-
-  // SQL whose driver the parser could not determine: attribute it to the single relational store
-  // known from other evidence (labelled by rationale), otherwise to a generic "Database" node.
-  const knownRelational = new Set<string>();
-  for (const p of ordered) for (const da of p.dataAccess) {
-    const r = resourceForDataAccess(da.via);
-    if (r && ['store:sqlite', 'store:postgresql', 'store:mysql'].includes(r.id)) knownRelational.add(r.id);
+  for (const { file, product } of files) {
+    const allow = (id: string) => product || ctx.nodes.has(id);
+    addDataAccess(ctx, b, file, { allow, database, worksOnFiles, hasDriver: withDriver.size === 0 || withDriver.has(ctx.unitOfFile.get(file.path) ?? '') });
+    addClients(ctx, b, file, allow);
+    addMessaging(ctx, b, file, allow);
+    addAiCalls(ctx, b, file, allow);
+    addServicePackages(ctx, b, file, allow);
   }
-  for (const { resource } of composeStores(scan)) if (resource && ['store:postgresql', 'store:mysql'].includes(resource.id)) knownRelational.add(resource.id);
-  const single = knownRelational.size === 1 ? [...knownRelational][0] : null;
-  const genericSqlStore: ResourceRef = single
-    ? { id: single, name: resourceNameOf(single), kind: 'datastore' }
-    : { id: 'store:database', name: 'Database', kind: 'datastore' };
-
-  // The local filesystem is only a datastore when code persists data to it; reading a config or
-  // schema file, creating directories or checking existence is not shown as a store.
-  const fsAccesses = ordered.flatMap((p) => p.dataAccess.filter((d) => resourceForDataAccess(d.via)?.id === 'store:filesystem'));
-  const fsIsStore = fsAccesses.some((d) => d.kind === 'write' && !/mkdir|rmdir|\brm\b|unlink|stat|exist|access|chmod|chown|watch/i.test(d.statement ?? ''));
-  if (fsAccesses.length > 0 && !fsIsStore) {
-    ctx.uncertain(`${plural(fsAccesses.length, 'file-system operation')} (reading configuration/schema files, creating directories) ${fsAccesses.length === 1 ? 'is' : 'are'} not shown as a datastore because no data is persisted to files.`);
+  addDrivers(ctx, b, files.filter((f) => f.product).map((f) => f.file));
+  addContactedHosts(ctx, b, productFiles);
+  addComposeStores(ctx, b, scan, database);
+  addSchemaFiles(ctx, b);
+  if (ctx.nodes.has(database.id) && !drivers.length) {
+    b.factsOf(database.id).engines = engines;
+    if (engines.length > 1) ctx.nodes.get(database.id)!.evidence.rationale = `${enginesText(engines)}.`;
+    ctx.addNodeRefs(database.id, engines.map((e) => ctx.ref(e.proof.path, e.proof.line)));
   }
 
-  for (const p of ordered) {
-    const test = isTestFile(ctx, p.path);
-    const allow = (id: string) => !test || ctx.nodes.has(id);
-
-    for (const da of p.dataAccess) {
-      const res = resourceForDataAccess(da.via) ?? (da.via.toLowerCase() === 'sql' || looksLikeSql(da.statement) ? genericSqlStore : null);
-      if (!res) {
-        unknownVias.set(da.via, (unknownVias.get(da.via) ?? 0) + 1);
-        continue;
-      }
-      if (res.id === 'store:filesystem' && !fsIsStore) continue;
-      if (!allow(res.id)) continue;
-      const ref = ctx.ref(p.path, da.line);
-      ensure(res, ref, `Accessed from code via ${da.via}.`);
-      const kind = da.kind === 'unknown' ? (sqlKind(da.statement) ?? 'unknown') : da.kind;
-      const tables = da.target ? [da.target] : tablesFromSql(da.statement);
-      touch(res.id, da.via, p.path, tables);
-      let edgeKind: EdgeKind = kind === 'read' ? 'reads' : kind === 'write' ? 'writes' : 'uses';
-      let verb = edgeKind === 'reads' ? 'reads' : edgeKind === 'writes' ? 'writes' : 'accesses';
-      // schema DDL in a schema file defines the store's structure rather than writing data
-      const fileClass = ctx.files.get(p.path)?.inv.fileClass;
-      if ((fileClass === 'schema' || /\.sql$/i.test(p.path)) && /^\s*(CREATE|ALTER|DROP)\b/i.test(da.statement ?? '')) {
-        edgeKind = 'configures';
-        verb = 'defines';
-      }
-      const fileStore = res.id === 'store:filesystem' || res.id === 'store:data-files';
-      const dsKey = fileStore && da.target ? datasetKey(da.target) : null;
-      const fine = dsKey ? ensureChild(ctx, res, dsKey, `Dataset ${dsKey}`, ref, 'datastore') : null;
-      for (const t of tables.length ? tables : [null]) {
-        addLeveledEdges(ctx, p.path, da.fromSymbolId, res.id, {
-          kind: edgeKind,
-          label: t ? `${verb} ${t}` : verb,
-          data: t ?? undefined,
-          protocol: protocolForDataVia(da.via) ?? (da.via.toLowerCase() === 'sql' ? 'SQL' : da.via),
-          rationale: edgeKind === 'configures' ? 'Schema definition (DDL) for this store.' : kind === 'unknown' ? 'Direction (read/write) could not be determined statically.' : undefined,
-        }, ref, fine);
-      }
-    }
-
-    for (const m of p.messaging) {
-      const res = resourceForMessaging(m.via);
-      if (!allow(res.id)) continue;
-      const ref = ctx.ref(p.path, m.line);
-      ensure(res, ref, `${m.kind === 'publish' ? 'Published to' : 'Consumed from'} via ${m.via}.`);
-      touch(res.id, m.via, p.path, m.channel ? [m.channel] : []);
-      const topic = m.channel ? ensureChild(ctx, res, m.channel, `${channelNoun(res.id)} ${m.channel}`, ref, 'queue') : null;
-      addLeveledEdges(ctx, p.path, m.fromSymbolId, res.id, {
-        kind: m.kind === 'publish' ? 'publishes' : 'consumes',
-        label: `${m.kind === 'publish' ? 'publishes to' : 'consumes'} ${m.channel ?? 'messages'}`,
-        data: m.channel ?? undefined,
-        protocol: protocolForMessaging(m.via),
-        async: true,
-      }, ref, topic);
-    }
-
-    for (const a of p.aiCalls) {
-      const res = resourceForAiProvider(a.provider);
-      if (!allow(res.id)) continue;
-      const ref = ctx.ref(p.path, a.line);
-      ensure(res, ref, `Called via the ${a.provider} SDK/API.`);
-      touch(res.id, a.provider, p.path);
-      // the operation (e.g. messages.create) names the API method; the data crossing the boundary
-      // is described only from request fields visible in the call's arguments, otherwise left unknown
-      const fields = aiRequestFields(p, a);
-      addLeveledEdges(ctx, p.path, a.fromSymbolId, res.id, {
-        kind: 'invokes-ai',
-        label: a.operation ?? 'model call',
-        data: fields.length ? `request fields ${fields.join(', ')}` : undefined,
-        protocol: `${a.provider} API`,
-      }, ref);
-    }
-
-    for (const h of p.httpCalls) {
-      const res = resourceForUrl(h.url);
-      if (!res) continue;
-      if (!allow(res.id)) continue;
-      const ref = ctx.ref(p.path, h.line);
-      ensure(res, ref, `Called over HTTP from code (${h.via}).`);
-      touch(res.id, h.via, p.path);
-      const pathPart = (h.url ?? '').replace(/^['"`]?https?:\/\/[^/'"`]+/i, '').replace(/['"`]$/, '') || '/';
-      addLeveledEdges(ctx, p.path, h.fromSymbolId, res.id, {
-        kind: 'http',
-        label: `${h.method ?? 'HTTP'} ${truncate(pathPart, 60)}`,
-        protocol: 'HTTP',
-      }, ref);
-    }
-    if (!test) unmatchedUrls += p.httpCalls.filter((h) => !h.url).length;
-  }
-
-  // SaaS / AI SDK imports (black boxes) when no explicit call evidence exists for them
-  for (const p of ordered) {
-    if (isTestFile(ctx, p.path)) continue;
-    for (const imp of p.imports) {
-      if (!imp.isExternal || !imp.packageName) continue;
-      const name = imp.packageName;
-      const saas = SAAS_SDKS.find(([re]) => re.test(name))?.[1];
-      const aiProvider = AI_SDKS.find(([re]) => re.test(name))?.[1];
-      const res = saas ?? (aiProvider ? resourceForAiProvider(aiProvider) : null);
-      if (!res) continue;
-      if (aiProvider && acc.has(res.id)) continue; // explicit AI call evidence already exists
-      const ref = ctx.ref(p.path, imp.line);
-      ensure(res, ref, `SDK '${name}' is imported; the service itself is outside the snapshot.`, 'inferred');
-      touch(res.id, name, p.path);
-      addLeveledEdges(ctx, p.path, null, res.id, {
-        kind: 'uses',
-        label: `uses ${name} SDK`,
-        protocol: 'SDK (HTTPS)',
-        status: 'inferred',
-        rationale: `Inferred from the import of '${name}'; individual calls were not resolved.`,
-      }, ref);
-    }
-  }
-
-  // Compose services with well-known data images
-  for (const { service, resource } of composeStores(scan)) {
-    if (!resource) continue;
-    const ref = ctx.ref(service.path, service.line ?? undefined, undefined, { configKey: `services.${service.name}.image` });
-    ensure(resource, ref, `Declared as Compose service '${service.name}' (image ${service.image}); configuration only.`);
-    touch(resource.id, `compose:${service.image}`, service.path);
-  }
-
-  // schema files: attach to the relational store, or record a schema-only database
-  const schemaFiles = ctx.eligibleFiles().filter((f) => f.inv.fileClass === 'schema' || /\.(sql|prisma)$/i.test(f.inv.path));
-  if (schemaFiles.length > 0) {
-    const relational = ['store:sqlite', 'store:postgresql', 'store:mysql', 'store:database'].find((id) => ctx.nodes.has(id));
-    const refs = schemaFiles.slice(0, 5).map((f) => ctx.fileRef(f.inv.path));
-    if (relational) {
-      ctx.addNodeRefs(relational, refs);
-      const node = ctx.nodes.get(relational)!;
-      for (const f of schemaFiles) if (!node.files.includes(f.inv.path)) node.files.push(f.inv.path);
-    }
-    else if (schemaFiles.some((f) => /\.prisma$/i.test(f.inv.path) || /CREATE\s+TABLE/i.test(f.content ?? ''))) {
-      ensure({ id: 'store:database', name: 'Relational database (schema only)', kind: 'datastore' }, refs[0], 'Table definitions (DDL) exist but no data-access code was detected; the database engine is not confirmed.', 'inferred');
-      ctx.addNodeRefs('store:database', refs);
-      ctx.nodes.get('store:database')!.files.push(...schemaFiles.map((f) => f.inv.path));
-      for (const f of schemaFiles) touch('store:database', 'schema', f.inv.path);
-    }
-  }
-
-  for (const [via, n] of unknownVias) {
-    ctx.uncertain(`${plural(n, 'data-access call')} via '${via}' could not be attributed to a known datastore.`);
-  }
-  if (unmatchedUrls > 0) ctx.uncertain(`${plural(unmatchedUrls, 'HTTP call')} use a computed URL that could not be resolved statically.`);
-
-  // remember per-store facts for summaries
-  storeFacts.set(ctx, acc);
+  const computed = files.filter((f) => f.product).reduce((n, f) => n + f.file.httpCalls.filter((h) => !h.url).length, 0);
+  if (computed > 0) ctx.uncertain(`${plural(computed, 'request')} ${computed === 1 ? 'goes' : 'go'} to an address that is put together while the app runs.`);
+  storeFacts.set(ctx, b.facts);
 }
 
-/** per-build store facts (vias, files, tables) used by summaries */
-export const storeFacts = new WeakMap<BuildContext, Map<string, StoreAcc>>();
+interface DataRules {
+  allow: (id: string) => boolean;
+  /** where code that does not say which database it uses goes */
+  database: ResourceRef;
+  /** the app saves something to files or reads data from them; reading its own settings is not a store */
+  worksOnFiles: boolean;
+  /** see unitsWithDriver; true everywhere when no driver was recognised at all */
+  hasDriver: boolean;
+}
 
-/** Actors (user / operator / scheduler) and their interacts / schedules edges. */
-export function buildActors(ctx: BuildContext, scan: DeploymentScan): void {
-  const units = ctx.units;
-  const parsed = ctx.parsedFiles().filter((p) => ctx.files.get(p.path)?.inv.mappedNodeId && !isTestFile(ctx, p.path));
-  const refsOf = (pred: (p: ParsedFile) => { line: number }[]) =>
-    parsed.flatMap((p) => pred(p).slice(0, 2).map((x) => ctx.ref(p.path, x.line))).slice(0, 6);
-
-  // user
-  const clients = units.filter((u) => u.kind === 'client');
-  const servers = units.filter((u) => u.tags.includes('http-api'));
-  const routeRefs = refsOf((p) => p.routes);
-  if (routeRefs.length === 0) for (const u of servers) routeRefs.push(...(ctx.nodes.get(u.id)?.evidence.refs.slice(0, 2) ?? []));
-  const uiRefs = refsOf((p) => p.uiHandlers);
-  if (clients.length > 0 || routeRefs.length > 0 || servers.length > 0) {
-    ctx.addNode({
-      id: 'actor:user',
-      kind: 'actor',
-      level: 'A0',
-      name: 'User',
-      parentId: null,
-      layer: 'actor',
-      summary: clients.length > 0 ? 'A person using the application through its user interface.' : 'A client or person calling the HTTP API.',
-      evidence: {
-        status: 'inferred',
-        method: 'heuristic',
-        refs: [...uiRefs, ...routeRefs].slice(0, 6),
-        rationale: clients.length > 0 ? 'Inferred from UI code (event handlers/components).' : 'Inferred from HTTP routes exposed by the system.',
-      },
-      confidence: 0.7,
-    });
-    if (clients.length > 0) {
-      for (const u of clients) {
-        ctx.addEdge({ kind: 'interacts', source: 'actor:user', target: u.id, label: 'uses the UI', protocol: 'browser UI', refs: uiRefs.length ? uiRefs : ctx.nodes.get(u.id)!.evidence.refs.slice(0, 3), status: 'inferred', method: 'heuristic', rationale: 'Users interact with the client unit.' });
-      }
-    } else {
-      for (const u of units.filter((x) => x.tags.includes('http-api'))) {
-        ctx.addEdge({ kind: 'interacts', source: 'actor:user', target: u.id, label: 'calls the HTTP API', protocol: 'HTTP', refs: routeRefs, status: 'inferred', method: 'heuristic', rationale: 'No client code in the snapshot; callers of the API are outside it.' });
-      }
+function addDataAccess(ctx: BuildContext, b: ResourceBuilder, p: ParsedFile, rules: DataRules): void {
+  for (const d of p.dataAccess) {
+    const found = resourceForDataAccess(d.via);
+    const general = found?.id === 'store:database' || (!found && (d.via.toLowerCase() === 'sql' || looksLikeSql(d.statement)));
+    const res = general ? rules.database : found;
+    if (!res || (DRIVER.test(d.via) && !rules.hasDriver) || !rules.allow(res.id) || (res.id === 'store:filesystem' && !(rules.worksOnFiles && handlesContent(d)))) continue;
+    const spec = dataEdge(d, /\.sql$/i.test(p.path) || ctx.files.get(p.path)?.inv.fileClass === 'schema');
+    const ref = b.use(res, p, d.line, d.via, `Used from the code through ${d.via}.`, spec.kind === 'configures');
+    const target = d.target && !FILLED_IN.test(d.target) && !SQL_NOISE.has(d.target.toLowerCase()) ? d.target : null;
+    const tables = target ? [target] : tablesFromSql(d.statement).filter((t) => !FILLED_IN.test(t));
+    for (const t of tables) b.factsOf(res.id).tables.add(t);
+    const dataset = res.id === 'store:filesystem' && target ? datasetKey(target) : null;
+    const fine = dataset ? ensureChild(ctx, res, dataset, dataset, ref, 'datastore') : null;
+    for (const t of tables.length ? tables : [null]) {
+      addLeveledEdges(ctx, p.path, d.fromSymbolId, res.id, { ...spec, label: t ? `${spec.label} ${t}` : spec.label, data: t ?? undefined, protocol: protocolForDataVia(d.via) ?? d.via }, ref, fine);
     }
   }
+}
 
-  // operator: CLI units, CLI commands, runnable scripts
-  const cliUnits = units.filter((u) => u.kind === 'cli');
-  const cliRefs = refsOf((p) => p.cliCommands);
-  if (cliUnits.length > 0 || cliRefs.length > 0) {
-    ctx.addNode({
-      id: 'actor:operator',
-      kind: 'actor',
-      level: 'A0',
-      name: 'Operator',
-      parentId: null,
-      layer: 'actor',
-      summary: 'A developer or operator running command-line tools and scripts.',
-      evidence: { status: 'inferred', method: 'heuristic', refs: cliRefs, rationale: 'Inferred from command-line entry points.' },
-      confidence: 0.7,
-    });
-    const targets = new Set(cliUnits.map((u) => u.id));
-    for (const p of parsed) if (p.cliCommands.length > 0) {
-      const u = ctx.unitOfFile.get(p.path);
-      if (u) targets.add(u);
-    }
-    for (const t of targets) {
-      ctx.addEdge({ kind: 'interacts', source: 'actor:operator', target: t, label: 'runs commands', protocol: 'command line', refs: cliRefs.length ? cliRefs : ctx.nodes.get(t)!.evidence.refs.slice(0, 3), status: 'inferred', method: 'heuristic', rationale: 'Operators run the command-line entry points.' });
+/** table definitions in a schema file describe the store, they do not write to it */
+function dataEdge(d: ParsedDataAccess, isSchema: boolean): { kind: EdgeKind; label: string } {
+  if (isSchema && /^\s*(CREATE|ALTER|DROP)\b/i.test(d.statement ?? '')) return { kind: 'configures', label: 'defines' };
+  const kind = d.kind === 'unknown' ? sqlKind(d.statement) : d.kind;
+  if (kind === 'read') return { kind: 'reads', label: 'reads' };
+  return kind === 'write' ? { kind: 'writes', label: 'writes' } : { kind: 'uses', label: 'accesses' };
+}
+
+/** The file that opens the database uses it too, also when the reading and saving is done elsewhere. */
+function addDrivers(ctx: BuildContext, b: ResourceBuilder, files: ParsedFile[]): void {
+  const recognised = ['store:database', ...RELATIONAL].some((id) => ctx.nodes.has(id));
+  for (const p of files) {
+    for (const i of p.imports) {
+      const res = !i.typeOnly && DRIVER.test(i.packageName ?? '') ? engineOfLibrary(i.packageName!) : null;
+      if (!res || (recognised && !ctx.nodes.has(res.id)) || b.factsOf(res.id).files.has(p.path)) continue;
+      const ref = b.use(res, p, i.line, i.packageName!, `The code uses the ${i.packageName} package.`);
+      addLeveledEdges(ctx, p.path, functionOf(ctx, p.path, i.line), res.id, { kind: 'uses', label: `uses the ${i.packageName} package` }, ref);
     }
   }
+}
 
-  // scheduler: jobs / DAGs / CI cron schedules
-  const jobFiles = parsed.filter((p) => p.jobs.length > 0);
-  const pipelineUnits = units.filter((u) => u.kind === 'pipeline');
-  if (jobFiles.length > 0 || scan.ciSchedules.length > 0 || pipelineUnits.length > 0) {
-    const refs = [...refsOf((p) => p.jobs), ...scan.ciSchedules.map((s) => ctx.ref(s.path, s.line ?? undefined))].slice(0, 6);
-    ctx.addNode({
-      id: 'actor:scheduler',
-      kind: 'actor',
-      level: 'A0',
-      name: 'Scheduler',
-      parentId: null,
-      layer: 'actor',
-      summary: 'A scheduler or orchestrator that triggers jobs and pipelines (configuration, not observed runs).',
-      evidence: { status: 'inferred', method: 'heuristic', refs, rationale: 'Inferred from job/DAG definitions and schedules.' },
-      confidence: 0.7,
-    });
-    for (const p of jobFiles) {
-      for (const j of p.jobs) {
-        const ref = ctx.ref(p.path, j.line);
-        const data = j.schedule ?? undefined;
-        for (const target of [ctx.unitOfFile.get(p.path), ctx.componentOfFile.get(p.path)]) {
-          if (!target || !ctx.nodes.has(target)) continue;
-          ctx.addEdge({ kind: 'schedules', source: 'actor:scheduler', target, label: j.schedule ? `schedule ${j.schedule}` : `triggers ${j.name}`, data, protocol: j.framework, async: true, refs: [ref], rationale: j.schedule ? undefined : 'Trigger configuration not literal; schedule unknown.' });
-        }
-      }
-    }
-    for (const u of pipelineUnits) {
-      if (jobFiles.some((p) => ctx.unitOfFile.get(p.path) === u.id)) continue;
-      ctx.addEdge({ kind: 'schedules', source: 'actor:scheduler', target: u.id, label: 'runs pipeline', async: true, refs: ctx.nodes.get(u.id)!.evidence.refs.slice(0, 3), status: 'inferred', method: 'heuristic', rationale: 'Pipeline unit without a literal schedule definition.' });
-    }
+/** an import of a client package shows the connection when no single read or write was recognised */
+function addClients(ctx: BuildContext, b: ResourceBuilder, p: ParsedFile, allow: (id: string) => boolean): void {
+  for (const i of p.imports) {
+    const res = i.isExternal && !i.typeOnly && i.packageName ? resourceForClientPackage(i.packageName) : null;
+    if (!res || !allow(res.id) || p.dataAccess.some((d) => resourceForDataAccess(d.via)?.id === res.id) || p.messaging.some((m) => resourceForMessaging(m.via).id === res.id)) continue;
+    const ref = b.use(res, p, i.line, i.packageName!, `The code uses the ${i.packageName} package.`);
+    addLeveledEdges(ctx, p.path, functionOf(ctx, p.path, i.line), res.id, { kind: 'uses', label: `uses the ${i.packageName} package` }, ref);
+  }
+}
+
+/** function a line lies in, for facts that do not record it (imports inside a function) */
+function functionOf(ctx: BuildContext, path: string, line: number): string | null {
+  const around = (ctx.symbolsByFile.get(path) ?? []).filter((s) => s.startLine < line && s.endLine >= line && s.kind !== 'class');
+  return around.sort((x, y) => x.endLine - x.startLine - (y.endLine - y.startLine))[0]?.id ?? null;
+}
+
+function addMessaging(ctx: BuildContext, b: ResourceBuilder, p: ParsedFile, allow: (id: string) => boolean): void {
+  for (const m of p.messaging) {
+    const res = resourceForMessaging(m.via);
+    if (!allow(res.id)) continue;
+    const ref = b.use(res, p, m.line, m.via, `${m.kind === 'publish' ? 'Published to' : 'Consumed from'} via ${m.via}.`);
+    if (m.channel) b.factsOf(res.id).tables.add(m.channel);
+    const topic = m.channel ? ensureChild(ctx, res, m.channel, `${channelNoun(res.id)} ${m.channel}`, ref, 'queue') : null;
+    addLeveledEdges(ctx, p.path, m.fromSymbolId, res.id, {
+      kind: m.kind === 'publish' ? 'publishes' : 'consumes',
+      label: `${m.kind === 'publish' ? 'publishes to' : 'consumes'} ${m.channel ?? 'messages'}`,
+      data: m.channel ?? undefined,
+      protocol: protocolForMessaging(m.via),
+      async: true,
+    }, ref, topic);
+  }
+}
+
+function addAiCalls(ctx: BuildContext, b: ResourceBuilder, p: ParsedFile, allow: (id: string) => boolean): void {
+  for (const a of p.aiCalls) {
+    const res = a.runsLocally ? null : resourceForAiProvider(a.provider);
+    if (!res || res.kind !== 'ai-service' || !allow(res.id)) continue;
+    const ref = b.use(res, p, a.line, a.provider, `Called through the ${a.provider} library.`);
+    // the operation (e.g. messages.create) names the method; what is sent is described only from request fields
+    // visible in the call's arguments, otherwise left unknown
+    const fields = aiRequestFields(p, a);
+    addLeveledEdges(ctx, p.path, a.fromSymbolId, res.id, {
+      kind: 'invokes-ai',
+      label: a.operation ?? 'model call',
+      data: fields.length ? `request fields ${fields.join(', ')}` : undefined,
+      protocol: `${a.provider} API`,
+    }, ref);
+  }
+  for (const c of p.calls) {
+    if (!downloadsFromHub(ctx, p, c)) continue;
+    const res = resourceForAiProvider('huggingface')!;
+    if (!allow(res.id)) continue;
+    const ref = b.use(res, p, c.line, 'huggingface', 'Models or data are downloaded from it.');
+    addLeveledEdges(ctx, p.path, c.fromSymbolId, res.id, { kind: 'http', label: 'downloads', protocol: 'HTTP' }, ref);
+  }
+}
+
+const HUB_PACKAGE = /^(huggingface_hub|datasets|transformers|sentence_transformers|diffusers|@huggingface\/transformers)$/;
+const ALWAYS_DOWNLOADS = /^(snapshot_download|hf_hub_download)$/;
+const LOADS_BY_NAME = /^(load_dataset|from_pretrained|SentenceTransformer|pipeline)$/;
+/** the name of something on the hub: "owner/name" */
+const HUB_NAME = /^\s*(?:[a-z_]+\s*=\s*)?\\?["']([\w.-]+\/[\w.-]+)\\?["']/;
+
+/**
+ * A call that fetches a model or a dataset: either its only purpose is to download, or it is given the name of
+ * something on the hub. A path that is put together elsewhere may as well be a folder on this computer.
+ */
+function downloadsFromHub(ctx: BuildContext, p: ParsedFile, c: ParsedCall): boolean {
+  const name = c.callee.split('.').pop() ?? '';
+  const root = c.callee.replace(/^new\s+/, '').split('.')[0];
+  if (!ALWAYS_DOWNLOADS.test(name) && !LOADS_BY_NAME.test(name)) return false;
+  if (!p.imports.some((i) => HUB_PACKAGE.test(i.packageName ?? '') && (i.names.includes(root) || i.names.includes('*')))) return false;
+  if (ALWAYS_DOWNLOADS.test(name)) return true;
+  if (HUB_NAME.test(c.argsPreview ?? '')) return true;
+  const constant = /^\s*([A-Z][A-Z0-9_]*)\b/.exec(c.argsPreview ?? '')?.[1];
+  const value = constant ? new RegExp(`(?:^|["\\s])${constant}\\s*=\\s*(.+)$`, 'm').exec(ctx.files.get(p.path)?.content ?? '')?.[1] : undefined;
+  return value !== undefined && HUB_NAME.test(value);
+}
+
+/** packages made to talk to one service (Stripe, AWS ...); requests through them are not listed one by one */
+function addServicePackages(ctx: BuildContext, b: ResourceBuilder, p: ParsedFile, allow: (id: string) => boolean): void {
+  for (const i of p.imports) {
+    const res = i.isExternal && !i.typeOnly && i.packageName ? resourceForServicePackage(i.packageName) : null;
+    if (!res || !allow(res.id) || p.aiCalls.some((a) => resourceForAiProvider(a.provider)?.id === res.id)) continue;
+    const ref = b.use(res, p, i.line, i.packageName!, `The code uses the ${i.packageName} package, which is made to talk to it.`);
+    addLeveledEdges(ctx, p.path, functionOf(ctx, p.path, i.line), res.id, { kind: 'uses', label: `uses the ${i.packageName} package` }, ref);
+  }
+}
+
+function addContactedHosts(ctx: BuildContext, b: ResourceBuilder, productFiles: ReadonlySet<string>): void {
+  for (const h of findHosts(ctx)) {
+    const res = h.use === 'contacted' ? resourceForHost(h.host) : null;
+    const p = ctx.parsedByPath.get(h.path);
+    if (!res || !p || !ctx.files.get(h.path)?.inv.mappedNodeId || !(productFiles.has(h.path) || ctx.nodes.has(res.id))) continue;
+    const ref = b.use(res, p, h.line, h.host, 'A request of the code goes to this address.');
+    b.factsOf(res.id).tables.add(h.host);
+    const sender = h.sentAt && h.sentAt.path !== h.path ? h.sentAt : null;
+    const request = p.httpCalls.find((x) => x.line === h.sentAt?.line);
+    const spec = { kind: 'http' as const, label: h.host, data: request?.method ?? undefined, protocol: 'HTTP' };
+    addLeveledEdges(ctx, h.path, h.fromSymbolId, res.id, spec, ref);
+    if (h.sentAt) addLeveledEdges(ctx, h.sentAt.path, functionOf(ctx, h.sentAt.path, h.sentAt.line), res.id, spec, ctx.ref(h.sentAt.path, h.sentAt.line));
+    if (sender) ctx.addNodeRefs(res.id, [ctx.ref(sender.path, sender.line)]);
+  }
+}
+
+const RELATIONAL = new Set(['store:sqlite', 'store:postgresql', 'store:mysql']);
+
+/** Databases, caches and queues a Compose file starts beside the app. */
+function addComposeStores(ctx: BuildContext, b: ResourceBuilder, scan: DeploymentScan, database: ResourceRef): void {
+  for (const { service, resource } of composeStores(scan)) {
+    if (!resource) continue;
+    // the database the code reaches through a general library may be this one, so it gets no node of its own
+    const target = database.id === 'store:database' && ctx.nodes.has(database.id) && RELATIONAL.has(resource.id) ? database : resource;
+    const ref = ctx.ref(service.path, service.line ?? undefined, undefined, { configKey: `services.${service.name}.image` });
+    if (ctx.nodes.has(target.id)) ctx.addNodeRefs(target.id, [ref]);
+    else b.node(target, ref, `Set up as '${service.name}' in ${service.path}.`);
+    b.factsOf(target.id).vias.add(`compose:${service.image}`);
+  }
+}
+
+/** schema files belong to the database the code uses; without such code they show that there is one */
+function addSchemaFiles(ctx: BuildContext, b: ResourceBuilder): void {
+  const schemaFiles = ctx.eligibleFiles().filter((f) => f.inv.fileClass === 'schema' || /\.(sql|prisma)$/i.test(f.inv.path));
+  if (schemaFiles.length === 0) return;
+  const refs = schemaFiles.slice(0, 5).map((f) => ctx.fileRef(f.inv.path));
+  const known = ['store:sqlite', 'store:postgresql', 'store:mysql', 'store:database'].find((id) => ctx.nodes.has(id));
+  const defines = schemaFiles.some((f) => /\.prisma$/i.test(f.inv.path) || /CREATE\s+TABLE/i.test(f.content ?? ''));
+  if (!known && !defines) return;
+  const id = known ?? 'store:database';
+  if (!known) b.node({ id, name: 'Database', kind: 'datastore' }, refs[0], 'The project defines database tables.');
+  ctx.addNodeRefs(id, refs);
+  const node = ctx.nodes.get(id)!;
+  for (const f of schemaFiles) {
+    if (!node.files.includes(f.inv.path)) node.files.push(f.inv.path);
+    if (defines) b.factsOf(id).vias.add('schema');
   }
 }

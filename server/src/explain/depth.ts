@@ -1,55 +1,34 @@
 /**
- * Explanation depth (FR-10, FR-12): independent of architecture level.
- * Effective default: concept override > project override > domain override (concept category) > global.
- * A per-request depth (or a simpler/deeper variant) always wins over these defaults.
+ * Which of the three text levels an explanation is written for. The profile and the API still speak of depths 0 to 5;
+ * a level covers two of them. Precedence: what was asked for > idea > project > field of knowledge > general choice.
  */
-import type { Depth, ExplainVariant } from '@codeatlas/shared';
-import { DEPTH_LABELS } from '@codeatlas/shared';
-import type { KnowledgeContext } from './types.js';
-import { lib } from './safe.js';
+import type { Depth, ExplainVariant, LearnerProfile, TextLevel } from '@codeatlas/shared';
+import { levelOfDepth } from '@codeatlas/shared';
+import { getConcept } from '../knowledge/index.js';
 
-export type DepthDecision = 'concept-override' | 'project-override' | 'domain-override' | 'global';
+type DepthDecision = 'concept-override' | 'project-override' | 'domain-override' | 'global';
 
-export function clampDepth(n: number | null | undefined, fallback: Depth = 1): Depth {
-  if (n == null || !Number.isFinite(n)) return fallback;
-  return Math.min(5, Math.max(0, Math.round(n))) as Depth;
+interface Reader {
+  profile: LearnerProfile;
+  projectId: string;
 }
 
-export function computeEffectiveDepth(
-  ctx: Pick<KnowledgeContext, 'profile' | 'projectId'>,
-  conceptId: string | null,
-): { depth: Depth; decidedBy: DepthDecision } {
-  const p = ctx.profile;
-  if (conceptId && p.conceptDepth && p.conceptDepth[conceptId] != null) {
-    return { depth: clampDepth(p.conceptDepth[conceptId]), decidedBy: 'concept-override' };
-  }
-  if (p.projectDepth && p.projectDepth[ctx.projectId] != null) {
-    return { depth: clampDepth(p.projectDepth[ctx.projectId]), decidedBy: 'project-override' };
-  }
-  if (conceptId && p.domainDepth) {
-    const c = lib.concept(conceptId);
-    const d = c ? p.domainDepth[c.category] : undefined;
-    if (d != null) return { depth: clampDepth(d), decidedBy: 'domain-override' };
-  }
-  return { depth: clampDepth(p.globalDepth, 1), decidedBy: 'global' };
+export function effectiveDepth({ profile, projectId }: Reader, conceptId: string | null): { depth: Depth; decidedBy: DepthDecision } {
+  const category = conceptId ? getConcept(conceptId)?.category : undefined;
+  const choices: [DepthDecision, Depth | undefined][] = [
+    ['concept-override', conceptId ? profile.conceptDepth[conceptId] : undefined],
+    ['project-override', profile.projectDepth[projectId]],
+    ['domain-override', category && profile.domainDepth[category]],
+  ];
+  const chosen = choices.find(([, depth]) => depth !== undefined);
+  return chosen ? { depth: chosen[1]!, decidedBy: chosen[0] } : { depth: profile.globalDepth, decidedBy: 'global' };
 }
 
-/** Apply a variant's depth shift to a base depth. */
-export function applyVariant(depth: Depth, variant: ExplainVariant): Depth {
-  if (variant === 'simpler') return clampDepth(depth - 1);
-  if (variant === 'deeper') return clampDepth(depth + 1);
-  return depth;
-}
+const LEVELS: TextLevel[] = ['plain', 'works', 'deep'];
 
-export function depthLabel(d: Depth): string {
-  return DEPTH_LABELS[d];
+/** "Simpler" and "deeper" are one level down and up, as far as there is one. */
+export function requestedLevel(reader: Reader, asked: { depth?: Depth; variant?: ExplainVariant }, conceptId: string | null): TextLevel {
+  const level = LEVELS.indexOf(levelOfDepth(asked.depth ?? effectiveDepth(reader, conceptId).depth));
+  const step = asked.variant === 'simpler' ? -1 : asked.variant === 'deeper' ? 1 : 0;
+  return LEVELS[Math.min(LEVELS.length - 1, Math.max(0, level + step))];
 }
-
-export const DEPTH_OBJECTIVE: Record<Depth, string> = {
-  0: 'plain-language intuition for someone with no relevant experience: a relatable role, no jargon',
-  1: 'its role in this project and how it fits into features',
-  2: 'practical implementation: files, APIs, configuration, data types and code behaviour',
-  3: 'mechanism: internal steps, state, control flow, branches and error handling',
-  4: 'foundations: the underlying concepts, prerequisites, algorithms and theory',
-  5: 'expert trade-offs: constraints, failure modes, alternatives and impact of change, with evidence',
-};

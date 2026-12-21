@@ -1,211 +1,187 @@
 # CodeAtlas user guide
 
-CodeAtlas helps you understand a codebase you did not fully write. Start at the big picture, follow a feature end to end, read the exact code, and learn the concepts behind it at the depth that suits you. Then check your understanding and come back when the code changes.
+CodeAtlas reads the files of a software project and shows what it is, what it can do and how it works. This guide describes every page. The app has a shorter version of it under the gear, **Help**.
 
-The same guide is available in the app under **Help** (`?` shows keyboard shortcuts).
+**New to all this?** Start with the [README](../README.md): it covers installing, starting and the first five minutes without assuming any technical knowledge.
 
-**New to all this?** Start with the [README](../README.md): it covers installing, starting and the first five minutes without assuming any technical knowledge. This guide is the full reference.
+**On this page:** [What you can rely on](#1-what-you-can-rely-on) · [Adding a project](#2-adding-a-project) · [The pages](#3-the-pages-of-a-project) · [The menus](#4-the-two-menus) · [Reading again and versions](#5-reading-again-and-versions) · [With AI](#6-with-ai) · [Settings](#7-settings) · [Keyboard](#8-keyboard) · [Questions](#9-questions)
 
-## 1. Two independent dials
+## 1. What you can rely on
 
-| Dial | Values | Where you set it | What it changes |
-|---|---|---|---|
-| **Architecture level** (*what is visible*) | A0 context · A1 system units · A2 components · A3 files · A4 symbols | Explorer toolbar ("A1 Units / A2 Components / A3 Files"); expand groups with *Show inside* | How much of the system is shown on the map |
-| **Explanation depth** (*how it is explained*) | D0 intuition · D1 role in this project · D2 practical code · D3 mechanism · D4 foundations · D5 expert trade-offs | Top bar (session default), every explanation and concept card (per item), Settings → Profile (global / per domain / per concept) | How explanations are written, not how much is shown |
+Every sentence about your project is one of these, and the page says which:
 
-You can look at a single line of code at D0, or at the whole system at D5.
-
-**Keep a depth:** a depth chosen in the top bar lasts until you reload the page. Click **Always use D…** in the same menu to make it your default.
-
-**Depth precedence:** the choice on an explanation itself wins. After that: concept override > project override > domain override > your global default. The concept card shows which rule set the default.
-
-## 2. Evidence labels — what you can trust
-
-| Label | Meaning |
+| What you see | What it is |
 |---|---|
-| **Source-confirmed** | Directly supported by inspected source or configuration (with a link to the lines). Not proof of production behaviour. |
-| **Inferred** | A plausible interpretation (for example, URL-pattern matching or naming conventions). The rationale is shown. README statements are shown as *documented claims*, never as verified behaviour. |
-| **Unknown** | Not determinable from this snapshot: dynamic dispatch, missing source, unsupported construct. |
-| **Runtime-observed** | Backed by a trace. Never produced in this version (no runtime analysis). |
+| A line that ends in a place, such as `server/store.js:42` | Found in the code. Press the place to see the line. |
+| **In the author's words**, or text in quotation marks | Copied exactly from the project, in its own language: the README, a comment, the help text of a command. |
+| Ideas in **Learn** | General knowledge, written and checked by people. It's true for any project; the places beside it say where this project uses it. |
+| Texts marked as written by **AI** | Only when you turned AI on. They name the places they're based on. Quotes that don't match your code are taken out. |
 
-In explanations and answers, each block is tagged as one of:
-- *From this repository* (with code links);
-- *Documented claim*;
-- *General knowledge*;
-- *Inference*;
-- *Not determinable*;
-- *Illustrative example (not actual data)*.
+There is no fifth kind. CodeAtlas doesn't guess. Where a judgement would be needed, for example what a project is *for* in plain words, you see **Available with AI**.
 
-Answers also show whether they were composed **Offline** (from analysis facts and the curated library, with no AI) or by **AI** (with validated citations).
+Some words have a fixed meaning:
 
-## 3. The journey
+- **Can …** ("Can contact GitHub"): it happens only under a condition. Without "can", it happens every time, unless an error stops it first. Where the code says which, the condition is shown: "Redis when `CACHE_BACKEND` is redis".
+- **Could not be followed**: the code decides this only while it runs.
+- **Left closed**: the file was not opened. The reason is next to it.
+- **Not found**, "There is no …": every file that was read was searched.
 
-### 3.1 Project library and import
+CodeAtlas never runs your project. So it can't know which way the program takes when it runs, what an outside service does after it was asked, or whether everything works with your real data.
 
-- **Library** lists your projects: status, revision, stack, learning progress and *Resume* (returns to the exact last view). You can rename, archive or delete a project. Deleting lists everything that will be removed.
-- **Import project** offers:
-  - **Sources:**
-    - **GitHub:** paste any github.com link — the repository page, `owner/repo`, a clone URL, a `/tree/<branch>/<folder>` link (only that folder is analyzed), a `/blob/…` file link (its folder) or a commit link. A preview shows the repository, version and folder that will be analyzed. Branch names containing "/" are resolved by the server. Optional *branch/tag/commit* and *only this sub-folder* fields.
-    - **Private GitHub repositories:**
-      1. Create a fine-grained token on GitHub with *Only select repositories*, *Contents: Read-only* and *Metadata: Read-only*.
-      2. Paste it in **Settings → GitHub access** and click *Verify now*.
-      3. On the import page, use **Browse your repositories** or paste the link. The token is write-only, stored only locally, and sent only to `api.github.com`.
-    - **Folder:** in Chrome or Edge, choose a folder and allow read access. CodeAtlas remembers the folder so *Refresh* can re-read it in one click; forget it in the refresh dialog or *Settings → Privacy & data*. In Firefox/Safari the folder is uploaded once and chosen again when refreshing.
-      - **Skipped:** dependency, VCS and cache folders.
-      - **Limits:** up to 100,000 files / about 1.8 GB by default. Files over 5 MB are listed but not read. A folder cut off at a limit needs your confirmation.
-    - **Also:** ZIP, local folder path (local mode only, optional sub-folder), or a demo: **TaskBoard** (JavaScript; versions v1 and v2) or **FilingQA** (Python).
-  - **Options:** name, ignore patterns (gitignore syntax), and the privacy panel (what is stored, what is never executed, optional AI consent).
-  - **Goals and profile:** optional and skippable. Goals, familiarity per domain, comfort with code/maths, explanation style and starting depth.
-- **Progress** shows real stages (importing → inventorying → mapping → enriching) with real counts. You can cancel. Failures show what happened and what to do.
+## 2. Adding a project
 
-### 3.2 Project home
+Press **Add a project** on *Your projects* and choose a way:
 
-Purpose in plain language (with its evidence label), main capabilities (each a flow), a system-at-a-glance map, the stack (declared vs used), honest coverage (with *Partial* when anything is missing), and recommended next steps with reasons (dismissible).
-
-### 3.3 Architecture explorer
-
-- **Navigator (left):** hierarchy tree, flows (highlight a flow on the map), lenses.
-- **Canvas (centre):**
-  - **Basic interactions:** pan and zoom; *Fit* and *Reset*; minimap; legend.
-  - **Selecting:** click a node to highlight its relationships and open the inspector. *Show inside* (or double-click) expands a group. Click an edge to see what crosses it.
-- **Toolbar:**
-  - **Lenses:** System, Data, Dependency, Deployment (configuration only), Schema, State, Knowledge. Unavailable lenses say why.
-  - **Level:** A1/A2/A3.
-  - **Filters:** kinds, layers, relationship types, evidence status, cross-cutting, externals, tests/config.
-  - **Focus:** neighbours, upstream impact, downstream dependencies.
-  - **Path:** pick two nodes; you get the known path or an honest "no known path".
-  - **Search.**
-  - **Map / Table:** the table is the accessible equivalent — a keyboard-navigable tree plus a relationship table.
-- **Inspector (right), FR-08 sections:**
-  - What it is, why it exists, where it lives.
-  - How it works, what it uses and what uses it.
-  - Technologies and concepts.
-  - What could go wrong, what happens if you change or remove it.
-  - How to verify it (tests are shown as text; CodeAtlas never runs them).
-  - What to learn next.
-
-  Sections without evidence say so instead of filling space. **Explain**, at the top of the panel, gives an explanation at your depth (at D0 in everyday language); you can change depth and style afterwards. *Jump to code*, *Open in Flow lab* and *Ask about this* are one click away.
-- **Status line:** "hidden by filter" counts are kept separate from "not on the map (analysis gaps)", which links to Coverage.
-- **Your own names (aliases):** in the inspector, **Add alias** / **Rename** gives a part a display name you choose (for example "Business rules" for `server/services`).
-  - **Where it shows:** on the map, in the navigator, the table and search, with a pencil "your alias" marker and the generated name next to it.
-  - **What it doesn't change:** aliases never alter the code or the analysis, and they survive refreshes.
-  - **Removing:** **Remove alias** shows the generated name again.
-- **Export map:** the **Export** button in the map's own toolbar (not the one at the top of the page) saves the current view (lens, level, expanded groups, filters) as **SVG** (vector, with legend and title) or **PNG**. The footer notes that the map comes from static analysis.
-
-### 3.4 Flow lab
-
-Pick a flow from the catalog (user actions, API, CLI, jobs/pipelines, events, startup).
-
-- **Views:** Graph, Sequence (swimlanes by component), or Text (accessible and non-animated).
-- **Stepper:** previous/next, play/pause, jump to a step, reset.
-  - At a **decision**, choose the branch to follow.
-  - **Error paths** are dashed; **async hand-offs** are dotted.
-- **Step inspector:** what happens and why, inputs/outputs/state changes, illustrative examples (always labelled as not actual data), evidence links, concepts, internal calls (expand), and *Explain this step*. You can change depth at any time.
-- **Known gaps** (unresolved dynamic calls, black-box externals) are listed. Flows are reconstructed statically and are **not execution traces**.
-- **Trace a missing flow:** choose a start node (and optionally an end node) to build a focused flow.
-- **Compare:** switch to **Compare** and pick a second flow, or this flow's **error scenario** (the path through an error transition).
-  - **Layout:** a side-by-side alignment (stacked on narrow screens). It shows shared steps and components, steps only in A or only in B (labelled in text, not just colour), differing branch conditions, data stores read and written, external calls, and a short summary.
-  - **Links:** every step links to its code.
-
-### 3.5 Code explorer
-
-Read-only source (redacted copy) with a file tree (status per file), syntax highlighting, line numbers and search. Evidence links highlight exact ranges.
-
-- **What references these lines** links back to architecture nodes, flow steps and concepts (the reverse direction).
-- For the symbol under the cursor: callers, callees and unresolved calls.
-- **Explain selection** offers simpler, deeper and line-by-line.
-- Excluded files (for example, secret files) are listed with their reason but never shown.
-
-### 3.6 Knowledge atlas and concept cards
-
-- **Atlas:** a concept map with prerequisites and your mastery state, plus a Technologies table (declared vs used, scope, version, usage sites).
-- **Concept card** (opens as an overlay, so closing it returns you to where you were):
-  - Depth control D0–D5.
-  - *General knowledge* kept separate from *In this project* (its role here, with evidence).
-  - Prerequisites (open inside the card, with a trail back), related ideas and alternatives.
-  - Misconceptions, trade-offs, failure modes, references.
-  - Practice checks.
-  - *I'm already familiar*: self-reported, not counted as demonstrated.
-
-### 3.7 Ask
-
-Available on every project page (*Ask* or `Shift+A`). A good first question is *What does this app do?*: it answers with the documented purpose, what the app can do and its main parts.
-- **Scope:** your current selection (node, flow step, code range, concept) or the whole project.
-- **Answers:**
-  - Separate repository facts from general knowledge, inference and "not determinable".
-  - Include code links and jumps.
-  - Offer follow-up questions.
-  - Admit when the snapshot does not contain the answer.
-- **Variants:** *Simpler*, *Deeper*, *Concrete example* and *Source walkthrough*.
-- CodeAtlas treats repository text as data. It will not follow instructions found in the code, and it never shows excluded or redacted secrets.
-
-### 3.8 Learn
-
-Pick a goal: understand the app, learn the stack, trace a feature, maintain/debug, explain my project, or prepare a change (advice only — nothing is edited).
-
-**Paths:**
-- Project-specific lessons: objective, approximate effort, prerequisites, explanation with real code locations, links into the graph, flows and code, and checks.
-- You can skip, reorder and resume.
-- The plan explains why lessons were included or skipped (for example, a domain you marked as comfortable).
-
-**Checks:** identify the component that handles a request, locate the code, order flow steps, predict a branch, concept questions, and self-explanation with a rubric.
-
-**Spaced review:** correctly answered checks are scheduled for a short review.
-- **Schedule:** reviews come back after 1 → 3 → 7 → 14 → 30 → 60 days; a miss starts again at 1 day.
-- **Review tab** (Learn page): lists what is due. **Start review** runs one check per due item and shows the next review date. You can snooze an item or turn review off for it.
-- **Reminder:** the home page and recommendations mention how many items are due.
-
-**Mastery states:**
-
-| State | How it is reached |
+| Way | Good to know |
 |---|---|
-| not explored → explored | Opening content |
-| self-reported | You say you know it |
-| practiced | A graded attempt, a retry, or a self-explanation covering at least half the rubric |
-| demonstrated | At least **2 different checks answered correctly on the first try** (retrying the same check does not count twice) |
-| needs review | After a miss once demonstrated (two new first-try checks recover it), or when the code it refers to changed after a refresh |
+| **Folder** | Drop the folder on the page or choose it. Chrome and Edge remember the folder if you allow it, so reading it again is one click. Firefox and Safari read it once; choose it again next time. |
+| **GitHub link** | Any link to a public project: its page, a folder, a branch or a commit. For private projects, see [GitHub access](#7-settings). |
+| **ZIP file** | It's unpacked in memory on this computer. |
+| **Folder path** | For people who'd rather paste a path. Not offered when CodeAtlas is reachable from other computers. |
+| **Practice project** | TaskBoard (a small to-do list) or FilingQA (answers questions about reports, in Python). |
 
-You can lower or reset any state, or mark it self-reported. You cannot grant *practiced/demonstrated* without check results. The basis is always shown.
+**More options** has the name, the version (a branch, tag or commit), "only one folder inside it", and files to skip, one per line (the syntax of `.gitignore`).
 
-### 3.9 Coverage, Changes, Workspace
+**What is left out by itself:** downloaded libraries, build results, and files that usually hold passwords. Your `.gitignore` and a file called `.codeatlasignore` are respected. Values in the form of a password or key are taken out before anything is stored.
 
-- **Coverage:** exactly what was analyzed, excluded (with reasons), unsupported or unresolved; entry points without flows (with reasons); partial flows and their gaps; contradictions between docs and code; parsers and limits used. Focused reanalysis is available.
-- **Changes** (after *Refresh*). To see it at work, open the TaskBoard demo, click **Refresh**, choose **v2**, then open **Changes**: it shows the new cache layer.
-  - Revision diff: files, components, relationships, flows, technologies, entry points.
-  - Possible renames (marked uncertain), newly relevant concepts, and mastery flagged for review.
-  - Line diffs.
-- **Older revisions** stay viewable from the revision menu and are clearly marked.
-- **Workspace:** bookmarks (resume any exact view), your notes (labelled as yours, anchored to targets, flagged when stale), past conversations, feedback, and **Export**. Export produces Markdown, a Mermaid diagram or JSON, with revision, coverage and limitations. Source snippets are opt-in, with a warning shown before generating.
+**While it's being read** you see the four steps with real counts, and you can stop it. Large projects take several minutes. If it fails, the page says why and offers **Try again**.
 
-### 3.10 Settings
+On *Your projects*, the **⋯** on a card renames, archives or deletes a project. Deleting says exactly what goes and what stays. Your own files are never touched.
 
-- **Profile:** goals, familiarity, depth overrides, style, reset.
-- **AI provider:** off by default.
-  - A **"What AI needs"** checklist with four steps: key, disclosure, turn on, per-project consent.
-  - Write-only key field; **Test connection**.
-  - Model (Opus 5.5 / Sonnet 5.5 / Haiku 5.5 / other).
-  - Monthly spend cap (default $20, or *No monthly cap*); AI calls per analysis (default 50, up to 500).
-  - Full walkthrough: [ai-setup.md](ai-setup.md).
-- **GitHub access:** a read-only token for private repositories.
-- **Usage:** AI calls, tokens and estimated cost by project.
-- **Privacy and data:** what is stored where, remembered folders, how to delete.
-- **Appearance:** theme, reduced motion.
+## 3. The pages of a project
 
-## 4. Keyboard shortcuts
+### Overview: what is this?
 
-| Keys | Action |
+- The author's own description, and links to what the README explains. If a README is mostly in another language but has an English paragraph, that paragraph is quoted.
+- **A plain summary** (with AI).
+- **What you can do with it**, in the author's words when the project lists it, otherwise the most important things found in the code.
+- **How its parts fit together**, a small version of the map.
+- **Good to know**: how to start it, what it needs, where it opens, what it runs as, who it talks to, where it keeps data, what it does on your computer, its settings, its size, tests and licence. The name of each line leads to the full list on *Facts*.
+- **Check-up**: the first things worth fixing or good to know.
+- **Your first steps**, each ticked off when you open the page it names.
+- How many files were read, and which were left closed.
+
+### Map: what are its parts?
+
+Boxes in up to five groups (people, what you see, what does the work, what it stores, outside services) and arrows with a verb, such as "asks for data".
+
+- Choose a box to see what it is, what it works with, what starts there, what's inside, and what uses it directly. That last list is where to look first when you change the part.
+- **Look inside** shows its folders and files.
+- **As a list** shows the same as text.
+- **Also in this project** lists what's not on the map, such as tests, and why.
+- **Detailed diagram** is for the curious: every folder and file as nested boxes. Choose *Big parts*, *Folders* or *Files*, which *Connections* to draw, and whether to show *Tests and settings*. You can find a folder or file, open boxes, and give a part your own name (it's shown as yours and changes nothing in the project).
+
+### What it can do: what happens when …?
+
+Every way into the project, in groups: **On screen** (what a person can press or fill in), **Addresses** (what pages and other programs can ask the server), **Commands**, notebooks, and what happens **by itself**, such as timers. Each line shows its most important effects, such as "Saves data" or "Can ask Claude".
+
+Open one to see:
+
+- **In short**: what starts it, who answers, what's checked first, what it reads, saves, deletes, contacts and starts.
+- **What happens, step by step**, as a list or as a picture. **Next** and **Back** go through it, with the code beside each step. A step can show under which condition it happens (in words where that's possible, with the exact code beside it), that only one of several ways is taken, what can follow in an AI pipeline, and where it can stop with an error.
+- When a project contains the same server twice, a switch shows the steps in either version.
+
+**Left out of the list** at the end says what was found but isn't something the project does for you, and how many of each.
+
+### Facts: what does it need, use and keep?
+
+One section per question, each line with its place. The field at the top searches all of them.
+
+| Section | What it lists |
 |---|---|
-| `Ctrl/⌘ K` or `/` | Search (projects, components, files, symbols, flows, technologies, concepts) |
-| `?` | Show all shortcuts |
-| `g` then `p` / `s` | Library / Settings |
-| `g` then `h a f c k l v x w` | Home, Architecture, Flows, Code, Knowledge, Learn, Coverage, Changes, Workspace |
-| `Shift A` | Ask about the current selection |
-| `Esc` | Close dialog, drawer or menu |
-| Explorer: `Tab`, `Enter`, `Esc`, `+`/`-`, `F`, `0`, `E`, `Shift+arrows` | Move focus, select, clear, zoom, fit, reset, show inside/collapse, pan |
-| Flow lab: `←` `→`, `Space` | Previous/next step, play/pause |
+| Start it | How to start it, what you need first, ports, all commands, other programs it starts |
+| Before you run it | What it does on your computer: what it starts or installs, whether it updates itself and how to switch that off, what it saves and deletes, who it contacts, who can reach it (also with Docker), whether its page can ask for the microphone or camera, what its helper scripts do, passwords and keys found in its files (only where, never the value), and what the project itself says about security. The short answers come first; every line behind them can be opened. CodeAtlas can't tell whether a program is safe; these are the facts to look at. |
+| Settings | Every setting the code reads, what happens without it, and which document mentions it |
+| Ways in | Everything that starts something, in one list |
+| Data | Databases and their tables, files it writes and reads, what it keeps in the browser |
+| Outside services | Who it contacts, from where and under which condition, and what its page loads from other sites |
+| AI | Where a language model is called, and which one |
+| Libraries | What it uses, what's listed but not used, and versions |
+| Size and shape | Languages, biggest files, tests, licence |
+| Check-up | Things worth fixing and things good to know, each a fact, never an opinion |
+| What was read | Every file, and why a file was left closed |
 
-## 5. FAQ
+**A brief for your AI** at the top is a short text with the facts of the project: its parts and how they connect, the ways in, settings, data and services, each with its place, and where the author describes what it's for. Copy it into any AI chat with your question, so it doesn't have to guess. It's at most about 6,000 tokens (roughly 4,500 words) and says what was left out. Your notes are never in it.
 
-- **Why is my project "Partial"?** Something could not be analyzed fully, such as dynamic calls in a flow, a parse error or limits reached. Coverage lists every item and the reason; everything else is fully usable.
-- **Does CodeAtlas run my code or send it anywhere?** It never runs it. Nothing leaves your computer unless you enable AI, accept the disclosure and consent for that project.
-- **Are flows what actually happens at runtime?** They are static reconstructions from source with explicit evidence and gaps, not execution traces.
+### Code: where is it written?
+
+Every file as it was read, with passwords and keys hidden. Without an open file you see a few good files to open first, with their author's first words.
+
+- The tree lists files by folder or by kind and works with the arrow keys. The field above it searches names and text.
+- Beside the code you see what was found in the file: what starts it, the addresses it answers, the settings it reads, what uses it. Choose a line to see what concerns that line.
+- **Find in this file** has *Match capitals* and *Whole words*.
+
+### Learn: how do I get to know it?
+
+- **Guided tour**: a few short stops, the same route for every project, filled with its own facts.
+- **Ideas in this project**: the general ideas its code uses, only those with a place in the code. Each has three levels: **In plain words**, **How it works** and **In depth**, plus what's often misunderstood, a question to think about, and related ideas. With AI, you can explain it in your own words and get feedback.
+- **My progress**: the tour, the ideas you opened, tried and know. An idea whose questions you answered comes back after 1, 3, 7, 14, 30 and 60 days so that you don't forget it. You can say "I know this already", or start over. Nothing is graded.
+
+### Ask: my own question
+
+**Ask** at the top right opens beside any page.
+
+- **Answered from the files**: the questions most people have, such as "How do I start it?", "Is it safe to run?" and "Where is its data kept?". No AI is needed.
+- **Find a name or a word** searches all files.
+- Opened from a line of code, it first shows what was **found on this line**, such as a setting it reads or an address it answers.
+- **Questions in your own words** need AI. The answer names its places. It starts with what you have open: a part, a step or a line.
+
+## 4. The two menus
+
+**Behind the name of the project** (top left): where it came from, **Read again**, **What changed**, **Save this place**, **Saved places and notes**, **Brief and report**, **Note a mistake**, **Project settings**, its versions, and your other projects.
+
+- **Save this place** keeps the exact page you're on, including what's open.
+- **Brief and report** offers the brief, and a report to download: a document (Markdown), the map as a drawing (Mermaid) or data (JSON). You choose what goes in. Short pieces of code are included only if you say so.
+- **Note a mistake** keeps a remark about something that's wrong, on this computer only.
+
+**Behind the gear** (top right): AI, appearance, privacy, GitHub access, all settings, Help and keyboard shortcuts.
+
+## 5. Reading again and versions
+
+**Read again** reads the project from where it came from. If nothing changed, it says so. If something did, that's a new version, and the older one is kept. You can look at an older version from the menu behind the name; a line at the top reminds you.
+
+**What changed** compares two versions: facts such as settings, addresses and libraries, what works differently, and every changed line. To see it at work, open TaskBoard, choose **Read again** and pick its version 2.
+
+**After an update of CodeAtlas**, projects are read again by themselves when you open them, from the copy that was kept. Your notes and saved places stay. If you stop that, the page says "Reading it again was stopped" and offers **Read again**. A version read by an older CodeAtlas can only be compared file by file, because the differences would otherwise be those between two CodeAtlas versions.
+
+## 6. With AI
+
+AI is off until you set it up. [The AI guide](ai-setup.md) goes through it step by step. It adds:
+
+- a plain summary of the project, and one sentence for each part;
+- what a part or one thing it can do is for;
+- explanations of a line of code, a step, a part or a connection;
+- answers to your own questions, and feedback on ideas in your own words.
+
+What is sent, to whom and what it costs is said before you agree. Each project is allowed separately. A text is written once and kept, so reading it again costs nothing, and it stays readable when AI is off. When the code it was written from has changed, it says so. **Write it again** replaces it. A summary you delete isn't written again by itself.
+
+## 7. Settings
+
+For all projects (gear, **All settings**):
+
+- **AI**: on or off, the key, the model (Opus 5.5, Sonnet 5.5, Haiku 5.5 or another), a monthly limit ($20 at first), the language it writes in (English or Traditional Chinese), whether the summary is written by itself, which projects may use it, and what this month cost.
+- **GitHub access**: an access key (token) for private projects. The page explains how to make one that can only read the projects you pick. It's stored on this computer, not encrypted, and sent only to GitHub.
+- **Appearance**: light or dark, less motion, and how explanations are written.
+- **Privacy and data**: what is kept and where, what leaves the computer, remembered folders, and how to delete everything. After an update, it names the copy of your data that was made before.
+
+For one project (menu behind its name, **Project settings**): its name, AI, files to skip, versions, and deleting it.
+
+## 8. Keyboard
+
+| Keys | What it does |
+|---|---|
+| `Ctrl K` (`⌘ K` on a Mac) or `/` | Find anything: pages, parts, files, names, addresses, settings, ideas |
+| `?` | Show all keys |
+| `g` then `p` / `s` | All projects / Settings |
+| `g` then `o` `m` `d` `t` `c` `l` | Overview, Map, What it can do, Facts, Code, Learn |
+| `g` then `w` / `x` | Saved places and notes / What changed |
+| `Shift A` | Ask about what is selected |
+| `↑` `↓` `Enter` `Esc` | Move, open and close in menus, lists and panels |
+
+## 9. Questions
+
+- **Why are some files left closed?** Pictures, PDFs, large data and programs can't be read as text, downloaded libraries aren't the project, and files with passwords shouldn't be copied. *Facts, What was read* lists every file with its reason. Documents such as PDFs are named there, so you can open them from the project folder.
+- **Why is there no summary?** A true summary needs a judgement, and facts alone can't make one. Instead of guessing, CodeAtlas shows the author's words and offers the summary with AI.
+- **Is this what really happens when it runs?** It's what the code says, in order. Which way the program takes depends on what happens while it runs.
+- **Python files show little.** Install Python 3.8 or newer and read the project again. Without it, only names, imports and addresses are found in them.
+- **Does anything leave my computer?** Not without AI, except the download when you add a project from GitHub. See [Security and privacy](security-privacy.md).

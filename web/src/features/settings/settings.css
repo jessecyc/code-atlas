@@ -1,0 +1,218 @@
+/* Settings of the app and of one project. */
+.setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-2) var(--s-6);
+  padding: var(--s-4);
+}
+.setting + .setting {
+  border-top: 1px solid var(--border);
+}
+.setting-text > :is(h3, label) {
+  display: block;
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.setting-note {
+  max-width: 62ch;
+  margin-top: 2px;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.setting-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s-2);
+  max-width: 420px;
+}
+.setting-body {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--s-3);
+}
+.setting-body:empty {
+  display: none;
+}
+.setting-ok {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ok);
+}
+.setting-error {
+  color: var(--danger);
+}
+.setting-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--text-sm);
+}
+.setting-form .input {
+  flex: 1 1 220px;
+  max-width: 380px;
+}
+.setting-form > span {
+  flex: 1 1 100%;
+}
+.setting-steps {
+  margin: var(--s-2) 0;
+  padding-left: 1.4em;
+}
+.setting-steps li + li {
+  margin-top: var(--s-1);
+}
+.settings-problem {
+  margin-bottom: var(--s-4);
+}
+.settings-part {
+  margin-top: var(--s-6);
+}
+.settings-part > h3 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+.settings-part > p {
+  max-width: var(--read-w);
+  margin: 2px 0 var(--s-3);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.settings-part > .ui-meter {
+  max-width: 420px;
+  margin-bottom: var(--s-4);
+}
+.settings-part .setting {
+  padding-block: var(--s-3);
+}
+.settings-details {
+  margin-top: var(--s-4);
+  font-size: var(--text-sm);
+}
+.settings-details .markdown {
+  max-width: var(--read-w);
+  margin-top: var(--s-3);
+  font-size: var(--text-sm);
+}
+.settings-details .markdown h2 {
+  margin-top: var(--s-5);
+  font-size: var(--text-md);
+}
+/* folder paths are long and have no spaces */
+.settings-details .markdown code {
+  overflow-wrap: anywhere;
+}
+.model-choice {
+  display: grid;
+  gap: var(--s-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.model-choice .choice {
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.model-choice strong {
+  font-weight: 600;
+  color: var(--text);
+}
+.limit-form {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.limit-form label {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+.limit-form .input {
+  width: 84px;
+  text-align: right;
+}
+/* a question in the place of the button that was pressed */
+.confirm {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s-2);
+  font-size: var(--text-sm);
+  color: var(--text);
+}
+@media (max-width: 640px) {
+  .setting:not(.has-switch) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .setting:not(.has-switch) > .setting-control {
+    justify-content: flex-start;
+  }
+}
+
+/* ---------- one project ---------- */
+.skip-form {
+  display: grid;
+  gap: var(--s-2);
+}
+.skip-form label {
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.skip-form-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.settings-after {
+  margin: var(--s-3) 0 0;
+}
+.delete-project {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-4);
+}
+.delete-project dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--s-2) var(--s-5);
+  max-width: var(--read-w);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.delete-project dt {
+  font-weight: 600;
+}
+.delete-project dd {
+  margin: 0;
+  color: var(--text-2);
+}
+@media (max-width: 480px) {
+  .delete-project dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .delete-project dd + dt {
+    margin-top: var(--s-2);
+  }
+}
+
+/* a section reached from the contents list takes the keyboard along, without a frame around it */
+.ui-section[tabindex="-1"]:focus {
+  outline: none;
+}

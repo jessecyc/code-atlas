@@ -199,6 +199,12 @@ function providerErrorType(e: InstanceType<typeof Anthropic.APIError>): string |
   return typeof t === 'string' ? t : null;
 }
 
+/** HTTP 429 also means "the monthly limit set in the Claude Console is reached": waiting a minute does not help then. */
+function isSpendLimit(e: InstanceType<typeof Anthropic.APIError>): boolean {
+  const body = e.error as { error?: { details?: { error_code?: unknown } } } | undefined;
+  return body?.error?.details?.error_code === 'enforced_spend_limit_reached';
+}
+
 /**
  * Map SDK / network failures to AiUnavailableError with a plain-language message (what happened + what
  * to do) and a machine-readable detail. Messages never echo prompt text or keys.
@@ -248,7 +254,7 @@ export function mapProviderError(e: unknown, ctx: { model?: string } = {}): AiUn
         'Replace the key in Settings > AI provider and use Test connection.',
       );
     }
-    if (status === 402 || type === 'billing_error' || (pm && /credit balance|billing|payment/i.test(pm))) {
+    if (status === 402 || type === 'billing_error' || isSpendLimit(e) || (pm && /credit balance|billing|payment/i.test(pm))) {
       return fail(
         'provider-error',
         {
@@ -303,7 +309,7 @@ export function mapProviderError(e: unknown, ctx: { model?: string } = {}): AiUn
           code: 'overloaded',
           status: status ?? 529,
           summary: `Anthropic is temporarily overloaded (HTTP ${status ?? 529}).`,
-          recovery: 'Try again in a few minutes. Offline explanations keep working meanwhile.',
+          recovery: 'Try again in a few minutes.',
         },
         'Try again in a few minutes.',
       );
@@ -516,7 +522,7 @@ export function stopReasonError(msg: Pick<BetaMessage, 'stop_reason' | 'stop_det
       {
         code: 'refusal',
         summary: `The AI model declined this request${category ? ` (category: ${category})` : ''}.`,
-        recovery: 'Rephrase the question or ask about a different part of the code. Offline explanations are unaffected.',
+        recovery: 'Rephrase the question or ask about a different part of the code.',
       },
       'Rephrase the question or ask about a different part of the code.',
     );

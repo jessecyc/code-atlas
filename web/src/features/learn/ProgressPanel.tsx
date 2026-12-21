@@ -1,309 +1,127 @@
-/**
- * Progress (BRD FR-12/FR-14, AC-09): counts per mastery state, every record with its state,
- * assessment basis and next spaced-review date, user correction and reset, recommendations with
- * reasons (dismissible) and the "needs review" list. Spaced review itself lives in ReviewPanel.
- */
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, History, Lightbulb, Pencil, RotateCcw, X } from 'lucide-react';
-import type { MasteryRecord, MasteryState, ProgressResponse, ProgressUpdateRequest } from '@codeatlas/shared';
-import { api, errorMessage, getJson, postJson } from '../../lib/api';
-import { Button, EmptyState, ErrorState, LoadingState } from '../../components/ui';
-import { useTargetHref } from '../concept/links';
-import { MASTERY, MasteryBadge } from './mastery';
-import { correctionOptions, subjectTarget } from './learnModel';
-import { isReviewable, reviewWhenText } from './reviewModel';
-import { useSubjectLabel } from './useSubjectLabel';
+/** My progress: how far the tour is, which ideas were opened, tried and shown, and which ones come back now. */
+import { useSearchParams } from 'react-router-dom';
+import { BellOff, BellRing, CalendarClock, Ellipsis, Eraser, RotateCcw, UserCheck, type LucideIcon } from 'lucide-react';
+import type { MasteryRecord } from '@codeatlas/shared';
+import { EmptyState, ErrorState, List, ListSkeleton, Row, Section } from '../../components/ui';
+import { errorMessage } from '../../lib/api';
+import { useProjectParams } from '../../lib/hooks';
+import { useConceptHref, useConceptNames } from '../concept/links';
+import { Popover } from '../project/Popover';
+import { isProven } from '../concept/ideaModel';
+import { ProgressSummary } from './ProgressSummary';
+import { comesBack, earlierProgressText, groupProgress, isIdea, isKnown, progressNote } from './progressModel';
+import { useProgress, useProjectIdeas, useReviewChoice, useUpdateProgress } from './progressData';
+import { useTour } from './tourData';
 
-export function ProgressPanel({ projectId }: { projectId: string }) {
-  const qc = useQueryClient();
-  const targetHref = useTargetHref(projectId);
-  const progress = useQuery({
-    queryKey: ['project', projectId, 'progress'],
-    queryFn: ({ signal }) => getJson<ProgressResponse>(api.progress(projectId), signal),
-  });
-  const label = useSubjectLabel(projectId);
+const LATER_DAYS = 7;
 
-  const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ['project', projectId, 'progress'] });
-    qc.invalidateQueries({ queryKey: ['concept'] });
-    qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === 'rev' && q.queryKey[1] === projectId && q.queryKey[3] === 'concepts' });
-  };
-  const update = useMutation({
-    mutationFn: ({ subjectId, body }: { subjectId: string; body: ProgressUpdateRequest }) =>
-      postJson<MasteryRecord>(api.progressSubject(projectId, subjectId), body),
-    onSuccess: invalidate,
-  });
-  const dismiss = useMutation({
-    mutationFn: (recId: string) => postJson<{ ok: true }>(api.dismissRecommendation(recId)),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['project', projectId, 'progress'] }),
-  });
+export function ProgressPanel() {
+  const { projectId, rev } = useProjectParams();
+  const progress = useProgress(projectId);
+  const ideas = useProjectIdeas(projectId, rev);
+  const tour = useTour(projectId);
+  const nameOf = useConceptNames();
+  if (progress.isPending) return <ListSkeleton rows={4} label="Loading your progress" />;
+  if (!progress.data) return <ErrorState title="Your progress could not be loaded" {...errorMessage(progress.error)} onRetry={() => void progress.refetch()} />;
 
-  if (progress.isPending) return <LoadingState label="Loading your progress" />;
-  if (progress.isError)
-    return (
-      <ErrorState
-        title="Progress could not be loaded"
-        message={errorMessage(progress.error).message}
-        recovery={errorMessage(progress.error).recovery}
-        onRetry={() => progress.refetch()}
-      />
-    );
-  const { mastery, recommendations, summary } = progress.data;
-  const needsReview = mastery.filter((m) => m.state === 'needs-review');
-  const sorted = [...mastery].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-
+  const { mastery, dueForReview } = progress.data;
+  const groups = groupProgress(mastery, dueForReview);
+  const here = (ideas.data?.concepts ?? []).filter((c) => isProven(c.instance)).map((c) => c.concept.id);
+  const opened = new Set(mastery.filter(isIdea).map((r) => r.subjectId));
   return (
-    <div className="progress-panel">
-      <section aria-labelledby="pp-summary">
-        <h2 id="pp-summary" className="learn-h2">
-          Where you stand
-        </h2>
-        <ul className="progress-tiles">
-          <Tile label="Tracked" value={summary.tracked} help="Subjects with any recorded progress" />
-          <Tile label={MASTERY.explored.label} value={summary.explored} state="explored" />
-          <Tile label={MASTERY.practiced.label} value={summary.practiced} state="practiced" />
-          <Tile label={MASTERY.demonstrated.label} value={summary.demonstrated} state="demonstrated" />
-          <Tile label={MASTERY['needs-review'].label} value={summary.needsReview} state="needs-review" />
-        </ul>
-        <p className="xs subtle">
-          Opening a page records “Explored” only. “Practiced” and “Demonstrated” come from practice checks, and each record shows its basis:
-          “Demonstrated” needs first-try correct answers on at least two different checks, so retrying the same check does not count twice. You
-          can lower, flag or reset any record.
+    <div className="learn-progress">
+      <ProgressSummary
+        stops={tour.data ? { done: tour.data.stops.filter((s) => s.done).length, total: tour.data.stops.length } : null}
+        ideas={ideas.data ? { done: here.filter((id) => opened.has(id)).length, total: here.length } : null}
+      />
+      <Records title="Look again" note="A short look now helps you keep what you know." records={groups.due} />
+      {groups.next ? (
+        <p className="learn-lede">
+          Nothing to look at again right now. {nameOf(groups.next.subjectId)} comes back {comesBack(groups.next.nextReviewAt!)}.
         </p>
-      </section>
-
-      {recommendations.length ? (
-        <section aria-labelledby="pp-recs">
-          <h2 id="pp-recs" className="learn-h2">
-            <Lightbulb size={16} aria-hidden /> Suggested next
-          </h2>
-          <ul className="ca-list rec-list">
-            {recommendations.map((r) => (
-              <li key={r.id} className="rec-item">
-                <div className="grow">
-                  <Link to={targetHref(r.target)} className="rec-label">
-                    {r.label} <ArrowRight size={13} aria-hidden />
-                  </Link>
-                  <div className="small muted">Why: {r.reason}</div>
-                </div>
-                {r.dismissible ? (
-                  <button
-                    type="button"
-                    className="btn ghost sm icon"
-                    aria-label={`Dismiss suggestion: ${r.label}`}
-                    title="Dismiss"
-                    onClick={() => dismiss.mutate(r.id)}
-                    disabled={dismiss.isPending}
-                  >
-                    <X size={14} aria-hidden />
-                  </button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-          {dismiss.isError ? (
-            <p className="xs" style={{ color: 'var(--danger)' }}>
-              Could not dismiss: {errorMessage(dismiss.error).message}
-            </p>
-          ) : null}
-        </section>
       ) : null}
-
-      {needsReview.length ? (
-        <section aria-labelledby="pp-review">
-          <h2 id="pp-review" className="learn-h2">
-            <History size={16} aria-hidden /> Needs review
-          </h2>
-          <p className="small muted">
-            The project changed in a newer revision in ways that touch these, or you missed a check after demonstrating them. Revisit them to refresh
-            your understanding.
-          </p>
-          <ul className="ca-list">
-            {needsReview.map((m) => {
-              const t = subjectTarget(m.subjectId, projectId);
-              return (
-                <li key={m.subjectId} className="row wrap" style={{ gap: 8 }}>
-                  {t ? <Link to={targetHref(t)}>{label(m.subjectId)}</Link> : <span>{label(m.subjectId)}</span>}
-                  <span className="xs subtle">{m.basis}</span>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ) : null}
-
-      <section aria-labelledby="pp-all">
-        <h2 id="pp-all" className="learn-h2">
-          All records
-        </h2>
-        {update.isError ? (
-          <ErrorState title="That change was not saved" message={errorMessage(update.error).message} recovery={errorMessage(update.error).recovery} />
-        ) : null}
-        {sorted.length === 0 ? (
-          <EmptyState title="Nothing recorded yet">
-            Open concepts, walk through flows and try practice checks — your progress will appear here.
-          </EmptyState>
-        ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table className="table">
-              <caption className="sr-only">Progress records with state and basis</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Subject</th>
-                  <th scope="col">State</th>
-                  <th scope="col">Basis</th>
-                  <th scope="col">Answers</th>
-                  <th scope="col">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sorted.map((m) => (
-                  <RecordRow
-                    key={m.subjectId}
-                    m={m}
-                    label={label(m.subjectId)}
-                    projectId={projectId}
-                    busy={update.isPending}
-                    onUpdate={(body) => update.mutate({ subjectId: m.subjectId, body })}
-                  />
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+      <Records title="What you know" records={groups.known} />
+      <Records title="Tried" records={groups.tried} />
+      <Records title="Opened" records={groups.opened} />
+      {opened.size ? (
+        <p className="learn-lede">This is kept on this computer only. What you know about an idea counts in all your projects.</p>
+      ) : (
+        <NothingYet />
+      )}
+      {progress.data.earlier ? <p className="learn-lede">{earlierProgressText(progress.data.earlier)}</p> : null}
     </div>
   );
 }
 
-function Tile({ label, value, state, help }: { label: string; value: number; state?: MasteryState; help?: string }) {
-  const m = state ? MASTERY[state] : null;
+function NothingYet() {
   return (
-    <li className="progress-tile" title={help ?? m?.help}>
-      <span className="progress-tile-label" style={{ color: m?.tone }}>
-        {m ? <m.Icon size={13} aria-hidden /> : null} {label}
-      </span>
-      <span className="progress-tile-value">{value}</span>
-    </li>
+    <EmptyState title="You have not opened an idea yet">
+      Open one from the tour or from the ideas in this project, and it is kept here, on this computer only. Once you have thought through its questions, it comes back now and then so that you do not forget it.
+    </EmptyState>
   );
 }
 
-function RecordRow({
-  m,
-  label,
-  projectId,
-  busy,
-  onUpdate,
-}: {
-  m: MasteryRecord;
-  label: string;
-  projectId: string;
-  busy: boolean;
-  onUpdate: (body: ProgressUpdateRequest) => void;
-}) {
-  const targetHref = useTargetHref(projectId);
-  const [mode, setMode] = useState<'idle' | 'correct' | 'reset'>('idle');
-  const [state, setState] = useState<MasteryState>(m.state);
-  const [note, setNote] = useState('');
-  const t = subjectTarget(m.subjectId, projectId);
+function Records({ title, note, records }: { title: string; note?: string; records: MasteryRecord[] }) {
+  const nameOf = useConceptNames();
+  const href = useConceptHref();
+  const [sp] = useSearchParams();
+  if (!records.length) return null;
   return (
-    <tr>
-      <td style={{ minWidth: 180 }}>
-        {t ? <Link to={targetHref(t)}>{label}</Link> : label}
-        <div className="xs subtle">Updated {new Date(m.updatedAt).toLocaleDateString()}</div>
-        {isReviewable(m.state) ? <div className="xs subtle">Review: {reviewWhenText(m.nextReviewAt)}</div> : null}
-      </td>
-      <td>
-        <MasteryBadge state={m.state} basis={m.basis} />
-      </td>
-      <td className="small" style={{ maxWidth: 320 }}>
-        {m.basis}
-      </td>
-      <td className="small">{m.attempts ? `${m.correct} of ${m.attempts} answers correct` : '—'}</td>
-      <td style={{ minWidth: 200 }}>
-        {mode === 'idle' ? (
-          <div className="row" style={{ gap: 4 }}>
-            <Button size="sm" variant="ghost" onClick={() => setMode('correct')} aria-label={`Correct the state of ${label}`}>
-              <Pencil size={12} aria-hidden /> Correct
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setMode('reset')} aria-label={`Reset progress for ${label}`}>
-              <RotateCcw size={12} aria-hidden /> Reset
-            </Button>
-          </div>
-        ) : mode === 'reset' ? (
-          <div className="col" style={{ gap: 4 }}>
-            <span className="xs">Reset “{label}” to not explored?</span>
-            <div className="row" style={{ gap: 4 }}>
-              <Button
-                size="sm"
-                variant="danger"
-                disabled={busy}
-                onClick={() => {
-                  onUpdate({ action: 'reset' });
-                  setMode('idle');
-                }}
-              >
-                Reset
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setMode('idle')}>
-                Cancel
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <form
-            className="col"
-            style={{ gap: 4 }}
-            onSubmit={(e) => {
-              e.preventDefault();
-              onUpdate({ action: 'correct', state, note: note.trim() || undefined });
-              setMode('idle');
-            }}
-          >
-            <label className="sr-only" htmlFor={`st-${m.subjectId}`}>
-              Correct state
-            </label>
-            <select
-              id={`st-${m.subjectId}`}
-              className="select"
-              value={state}
-              onChange={(e) => setState(e.target.value as MasteryState)}
-              aria-describedby={`st-help-${m.subjectId}`}
-            >
-              {correctionOptions(m.state).map((o) => (
-                <option key={o.state} value={o.state} disabled={o.disabled}>
-                  {MASTERY[o.state].label}
-                  {o.disabled ? ` (${o.reason})` : ''}
-                </option>
-              ))}
-            </select>
-            <span id={`st-help-${m.subjectId}`} className="xs subtle">
-              You can lower a state, mark it self-reported or flag it for review. Practiced and demonstrated come from check results only.
-            </span>
-            <label className="sr-only" htmlFor={`note-${m.subjectId}`}>
-              Reason (optional)
-            </label>
-            <input
-              id={`note-${m.subjectId}`}
-              className="input"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Why? (optional)"
-              maxLength={200}
-            />
-            <div className="row" style={{ gap: 4 }}>
-              <Button size="sm" type="submit" variant="primary" disabled={busy}>
-                Save
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setMode('idle')}>
-                Cancel
-              </Button>
-            </div>
-          </form>
-        )}
-      </td>
-    </tr>
+    <Section title={title} note={note}>
+      <List label={title}>
+        {records.map((r) => (
+          <Row
+            key={r.subjectId}
+            title={nameOf(r.subjectId)}
+            note={progressNote(r)}
+            to={href(r.subjectId)}
+            current={sp.get('concept') === r.subjectId}
+            end={<RecordMenu record={r} name={nameOf(r.subjectId)} />}
+          />
+        ))}
+      </List>
+    </Section>
+  );
+}
+
+/** Everything one can change about an entry: what the reader knows, and when it comes back. */
+function RecordMenu({ record, name }: { record: MasteryRecord; name: string }) {
+  const { projectId } = useProjectParams();
+  const update = useUpdateProgress(projectId);
+  const review = useReviewChoice(projectId);
+  const ideaId = record.subjectId;
+  const error = update.error ?? review.error;
+  const comesAgain = Boolean(record.nextReviewAt);
+  const wasTried = ['practiced', 'demonstrated', 'needs-review'].includes(record.state);
+  return (
+    <Popover triggerClassName="btn ghost sm icon" trigger={<Ellipsis size={16} aria-hidden />} triggerLabel={`Change your progress for ${name}`} align="end" width={250} hasPopup="menu">
+      {(close) => (
+        <>
+          <ul className="menu-list">
+            {isKnown(record.state) ? null : <MenuItem Icon={UserCheck} label="I know this already" onClick={() => update.mutate({ ideaId, action: 'correct', state: 'self-reported' }, { onSuccess: close })} />}
+            {comesAgain ? <MenuItem Icon={CalendarClock} label="Show it again in a week" onClick={() => review.mutate({ ideaId, action: 'snooze', days: LATER_DAYS }, { onSuccess: close })} /> : null}
+            {comesAgain ? <MenuItem Icon={BellOff} label="Do not bring it back" onClick={() => review.mutate({ ideaId, action: 'off' }, { onSuccess: close })} /> : null}
+            {wasTried && !comesAgain ? <MenuItem Icon={BellRing} label="Bring it back now" onClick={() => review.mutate({ ideaId, action: 'on' }, { onSuccess: close })} /> : null}
+            {record.state === 'explored' ? null : <MenuItem Icon={RotateCcw} label="I only opened it" onClick={() => update.mutate({ ideaId, action: 'correct', state: 'explored' }, { onSuccess: close })} />}
+            <MenuItem Icon={Eraser} label="Forget this entry" onClick={() => update.mutate({ ideaId, action: 'reset' }, { onSuccess: close })} />
+          </ul>
+          {error ? (
+            <p className="learn-error" role="alert">
+              That was not saved. {errorMessage(error).message}
+            </p>
+          ) : null}
+        </>
+      )}
+    </Popover>
+  );
+}
+
+function MenuItem({ Icon, label, onClick }: { Icon: LucideIcon; label: string; onClick: () => void }) {
+  return (
+    <li>
+      <button type="button" className="menu-item" onClick={onClick}>
+        <Icon size={15} aria-hidden /> {label}
+      </button>
+    </li>
   );
 }

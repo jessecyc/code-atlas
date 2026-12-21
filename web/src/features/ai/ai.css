@@ -1,0 +1,67 @@
+/* The "Set up AI" dialog. Slots and texts are shared patterns (styles/ui.css). */
+.ai-setup {
+  display: grid;
+  gap: var(--s-4);
+}
+.ai-setup-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--s-2) var(--s-4);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.ai-setup-facts dt {
+  font-weight: 600;
+}
+.ai-setup-facts dd {
+  margin: 0;
+  color: var(--text-2);
+}
+.ai-setup-key {
+  display: grid;
+  gap: var(--s-1);
+}
+.ai-setup-key label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.ai-setup-key ol {
+  margin: var(--s-2) 0 0;
+  padding-left: 1.4em;
+}
+.ai-setup-key li + li {
+  margin-top: 4px;
+}
+.ai-setup-key details {
+  margin-top: var(--s-1);
+}
+.ai-setup-hint {
+  font-size: var(--text-xs);
+  color: var(--text-2);
+}
+.ai-setup-hint.error {
+  color: var(--danger);
+}
+/* the one button stays in sight while the rest scrolls */
+.ai-setup-end {
+  position: sticky;
+  bottom: calc(-1 * var(--s-5));
+  margin: 0 calc(-1 * var(--s-5)) calc(-1 * var(--s-5));
+  background: var(--surface);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2) var(--s-4);
+  padding: var(--s-3) var(--s-5);
+  border-top: 1px solid var(--border);
+}
+@media (max-width: 480px) {
+  .ai-setup-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .ai-setup-facts dd + dt {
+    margin-top: var(--s-2);
+  }
+}

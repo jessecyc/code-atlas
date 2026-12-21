@@ -1,0 +1,322 @@
+/* What it can do (pages/DoorsPage.tsx): the list and one entry. Only layout; the patterns are in styles/ui.css.
+   List, facts and steps share one measure: a narrow column that says where or what, and the content beside it. */
+
+.doors-areas,
+.door {
+  --side: 148px;
+}
+
+/* copied from the code: addresses, commands, files, functions */
+.door-literal {
+  font-family: var(--font-mono);
+  font-size: 0.93em;
+  font-variant-ligatures: none;
+}
+/* between the screen texts of one entry, and "and 3 more" */
+.door-name-join {
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+/* ---------- search and what to show ---------- */
+.doors-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+  margin-bottom: var(--s-8);
+}
+.doors-search {
+  position: relative;
+  flex: 1 1 280px;
+}
+.doors-search svg {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-2);
+  pointer-events: none;
+}
+.doors-search .input {
+  width: 100%;
+  height: calc(var(--ctl) + 4px);
+  padding-left: 34px;
+}
+.doors-count {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- entries, by area ---------- */
+.doors-areas {
+  container-type: inline-size;
+}
+.doors-area {
+  display: grid;
+  grid-template-columns: var(--side) minmax(0, 1fr);
+}
+.doors-area + .doors-area {
+  border-top: 1px solid var(--border);
+}
+.doors-area > h3 {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  margin: 0;
+  padding: 13px 0 13px var(--s-4);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.doors-area > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.doors-area .ui-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 356px);
+  min-height: 44px;
+  padding-block: 10px;
+}
+.doors-area:first-child .ui-row:first-child {
+  border-top-right-radius: calc(var(--radius-lg) - 1px);
+}
+.doors-area:last-child .ui-row:last-child {
+  border-bottom-right-radius: calc(var(--radius-lg) - 1px);
+}
+.doors-area .ui-row:has(a.ui-row-title:hover) {
+  background: var(--surface-hover);
+}
+.door-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s-4);
+}
+.door-effects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--s-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  line-height: 1.45;
+}
+.door-effects li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.door-effects svg {
+  flex: none;
+}
+.doors-more {
+  margin-top: var(--s-3);
+}
+/* "nothing here" stands where the sections would; what was left out follows at the distance of a section */
+.doors-list > .ui-empty + .ui-section {
+  margin-top: var(--s-10);
+}
+
+/* ---------- two servers for the same addresses ---------- */
+.doors-twins {
+  display: grid;
+  gap: var(--s-3);
+  margin-bottom: var(--s-3);
+  padding: var(--s-4);
+  border-radius: var(--radius-lg);
+  background: var(--bg-sunken);
+  font-size: var(--text-sm);
+}
+.doors-twins > h3 {
+  margin: 0 0 calc(-1 * var(--s-2));
+  font-size: var(--text-md);
+}
+.doors-twins > p {
+  margin: 0;
+  color: var(--text-2);
+}
+.doors-twin-servers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: var(--s-2) var(--s-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.doors-twin-servers strong {
+  margin-right: var(--s-1);
+  font-weight: 600;
+}
+.doors-only {
+  margin: var(--s-1) 0 0;
+  padding: 0 0 0 var(--s-4);
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- left out ---------- */
+.doors-left-out {
+  display: grid;
+  gap: var(--s-1);
+}
+.doors-left-out > details > summary {
+  padding-block: 5px;
+}
+.doors-left-out .doors-areas {
+  margin: var(--s-2) 0 var(--s-5);
+}
+
+/* ---------- one entry ---------- */
+.door-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 0 var(--s-4) -4px;
+}
+.door-head {
+  margin-bottom: var(--s-5);
+}
+.door-head h1 {
+  margin: 0;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.door-head p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--s-3);
+  margin: var(--s-2) 0 0;
+  color: var(--text-2);
+}
+.door-head code {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.door-head .door-quote {
+  color: var(--text);
+}
+.door-version {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+  margin-bottom: var(--s-5);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.door .ui-section {
+  margin-top: var(--s-8);
+}
+.door-text {
+  display: grid;
+  gap: var(--s-3);
+}
+.door-text h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+.door-text ol {
+  display: grid;
+  gap: var(--s-2);
+  max-width: var(--read-w);
+  margin: 0;
+  padding-left: var(--s-6);
+}
+
+/* a plain line between the facts */
+.door-quiet {
+  margin: 0 0 var(--s-6);
+  color: var(--text-2);
+}
+
+/* ---------- facts of an entry ---------- */
+.door-fact-row {
+  display: grid;
+  grid-template-columns: var(--side) minmax(0, 1fr);
+  padding: 5px 0;
+  border-top: 1px solid var(--border);
+}
+.door-fact-row:last-child {
+  border-bottom: 1px solid var(--border);
+}
+.door-fact-row > h3 {
+  margin: 0;
+  padding: 7px var(--s-3) 7px 0;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.door-fact-row .ui-fact {
+  padding-block: 6px;
+}
+.door-fact-row .ui-fact-what {
+  font-weight: 400;
+}
+.door-fact-row .ui-fact-what a {
+  font-weight: 600;
+  text-decoration: none;
+}
+.door-fact-row .ui-fact-what a:hover {
+  text-decoration: underline;
+}
+.door-fact-row .ui-fact-what .ui-link {
+  margin-left: var(--s-2);
+}
+.door-fact-row > div > .ui-link {
+  margin-bottom: var(--s-1);
+}
+.door-more {
+  display: grid;
+  gap: var(--s-1);
+  margin: var(--s-1) 0 var(--s-2);
+  padding-left: var(--s-5);
+}
+
+/* ---------- less room: what it does goes below the name, then the area above its entries ---------- */
+@container (max-width: 880px) {
+  .doors-area .ui-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-1);
+  }
+}
+@container (max-width: 560px) {
+  .doors-area {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .doors-area > h3 {
+    position: static;
+    padding: var(--s-3) var(--s-4) 0;
+  }
+  .doors-area .ui-row:first-child {
+    padding-top: var(--s-1);
+  }
+}
+
+/* ---------- smaller screens: the side column moves above ---------- */
+@media (max-width: 760px) {
+  .doors-tools {
+    flex-direction: column;
+    margin-bottom: var(--s-6);
+  }
+  .doors-search {
+    flex: none;
+  }
+  .door-fact-row {
+    grid-template-columns: minmax(0, 1fr);
+    padding-block: var(--s-2);
+  }
+  .door-fact-row > h3 {
+    padding-block: 2px 0;
+  }
+  .door-fact-row .ui-fact {
+    border-bottom: 0;
+  }
+}

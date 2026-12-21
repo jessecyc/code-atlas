@@ -2,7 +2,9 @@
  * multipart/form-data intake for ZIP and folder uploads (import + refresh).
  *   fields: kind ("zip" | "folder"), name?, ignorePatterns? (newline separated), aiConsent? ("true"),
  *           grantedFolder? ("true" | "false"; folder only: the files were read from a directory the user granted
- *           the browser access to, which keeps the handle so a refresh can re-read it. Informational only.)
+ *           the browser access to, which keeps the handle so a refresh can re-read it. Informational only.),
+ *           leftOut? (folder only: JSON list of { path, size, reason } for files the browser did not send. They are
+ *           listed with the project, so it can say what is missing. Paths start with the folder name, like file names.)
  *   zip:    one file field "archive"
  *   folder: many file fields "files" whose filename is the relative path (webkitRelativePath)
  * Payloads are streamed to <dataDir>/uploads/<projectId>/<jobId>/ (bounded by multipart limits) and kept
@@ -17,8 +19,10 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import { FOLDER_MANIFEST, ZIP_FILE, normalizeRelativePath, removeDir, type FolderManifestEntry } from '../jobs/uploads.js';
 import { pathParts } from '../analysis/inventory/classify.js';
+import { LEFT_OUT_AT_IMPORT } from '../analysis/inventory/closed.js';
 import { formatBytes } from '../import/collector.js';
 import { secretFileRule } from '../analysis/inventory/secret-files.js';
 import type { AppContext } from '../services/types.js';
@@ -40,6 +44,41 @@ export interface UploadResult {
 }
 
 const MAX_FIELD_CHARS = 32_000;
+/** room for the list of left-out files of a large folder; no other field may be this long */
+export const MAX_LEFT_OUT_CHARS = 16_000_000;
+/** every field an upload may have (see the header); the parser refuses more than this many */
+export const UPLOAD_FIELDS: ReadonlySet<string> = new Set(['kind', 'name', 'ignorePatterns', 'aiConsent', 'grantedFolder', 'leftOut']);
+
+/** why the browser did not send a file -> the reason it is listed with */
+const LEFT_OUT_REASONS = { 'too-large': 'too-large', unreadable: 'unreadable', limit: LEFT_OUT_AT_IMPORT } as const;
+const leftOutList = z.array(
+  z.object({ path: z.string(), size: z.number().nonnegative(), reason: z.enum(Object.keys(LEFT_OUT_REASONS) as (keyof typeof LEFT_OUT_REASONS)[]) }),
+);
+
+function unsafePath(): ApiHttpError {
+  return new ApiHttpError(
+    400,
+    'invalid_path',
+    'The upload contains a file with an unsafe or empty relative path.',
+    'Upload the folder again from the folder picker, or upload a ZIP archive instead.',
+  );
+}
+
+function parseLeftOut(field: string): FolderManifestEntry[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(field);
+  } catch {
+    raw = null;
+  }
+  const list = leftOutList.safeParse(raw);
+  if (!list.success) throw new ApiHttpError(400, 'invalid_request', 'Field "leftOut" must be a JSON list of { path, size, reason }.');
+  return list.data.map((f) => {
+    const relativePath = normalizeRelativePath(f.path);
+    if (!relativePath) throw unsafePath();
+    return { relativePath, blob: null, size: f.size, excluded: LEFT_OUT_REASONS[f.reason] };
+  });
+}
 
 function tooLarge(maxUploadBytes: number): ApiHttpError {
   return new ApiHttpError(
@@ -90,8 +129,11 @@ export async function receiveUpload(app: AppContext, req: FastifyRequest, absDir
   try {
     for await (const part of req.parts({ preservePath: true })) {
       if (part.type === 'field') {
+        if (!UPLOAD_FIELDS.has(part.fieldname) || Object.hasOwn(fields, part.fieldname)) {
+          throw new ApiHttpError(400, 'invalid_request', `Unexpected field "${part.fieldname.slice(0, 40)}".`, `An upload has each of these fields at most once: ${[...UPLOAD_FIELDS].join(', ')}.`);
+        }
         const v = typeof part.value === 'string' ? part.value : String(part.value ?? '');
-        if (v.length > MAX_FIELD_CHARS) throw new ApiHttpError(400, 'invalid_request', `Field "${part.fieldname}" is too long.`);
+        if (v.length > (part.fieldname === 'leftOut' ? MAX_LEFT_OUT_CHARS : MAX_FIELD_CHARS)) throw new ApiHttpError(400, 'invalid_request', `Field "${part.fieldname}" is too long.`);
         fields[part.fieldname] = v;
         continue;
       }
@@ -111,12 +153,7 @@ export async function receiveUpload(app: AppContext, req: FastifyRequest, absDir
         const rel = normalizeRelativePath(part.filename || '');
         if (!rel) {
           part.file.resume();
-          throw new ApiHttpError(
-            400,
-            'invalid_path',
-            'The upload contains a file with an unsafe or empty relative path.',
-            'Upload the folder again from the folder picker, or upload a ZIP archive instead.',
-          );
+          throw unsafePath();
         }
         if (isSecretUploadPath(rel)) {
           // never written: the inventory excludes these files by name anyway
@@ -158,7 +195,8 @@ export async function receiveUpload(app: AppContext, req: FastifyRequest, absDir
       throw new ApiHttpError(400, 'invalid_request', 'A folder upload must not include an archive.', 'Upload either a ZIP archive or a folder.');
     }
     if (kind === 'folder') {
-      await fsp.writeFile(path.join(absDir, FOLDER_MANIFEST), JSON.stringify(manifest));
+      const leftOut = fields.leftOut === undefined ? [] : parseLeftOut(fields.leftOut);
+      await fsp.writeFile(path.join(absDir, FOLDER_MANIFEST), JSON.stringify([...manifest, ...leftOut]));
     }
 
     let name: string | null = null;

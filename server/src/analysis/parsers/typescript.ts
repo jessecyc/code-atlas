@@ -5,13 +5,17 @@
  * Produces a ParsedFile (imports, exports, symbols, calls, branches, error
  * handling, dynamic constructs, module doc, main-module detection) and the
  * FileLink side information the cross-file post-pass needs. Framework-specific
- * call patterns (routes, HTTP, data access, messaging, AI, jobs, CLI, UI) are
- * recognised by JsPatterns in tsPatterns.ts.
+ * call patterns (routes, HTTP, data access, messaging, AI, jobs, CLI) are
+ * recognised by JsPatterns in tsPatterns.ts, controls on the page by jsControls.ts,
+ * answers and started programs by jsAnswers.ts.
  */
 import ts from 'typescript';
-import type { ParsedConditional, ParsedConditionalArm, ParsedFile, ParsedImport, SymbolInfo, SymbolKind } from '@codeatlas/shared';
+import type { ParsedCall, ParsedConditional, ParsedConditionalArm, ParsedFile, ParsedImport, SymbolInfo, SymbolKind } from '@codeatlas/shared';
 import { PARSER, basename, collapse, emptyParsed, fileId, firstParagraph, newSymbol, uniqueQName } from './common.js';
-import { newFileLink, type CallMeta, type FileLink, type ParseUnit } from './linkTypes.js';
+import { JsAnswers } from './jsAnswers.js';
+import { JsControls } from './jsControls.js';
+import { JsValues } from './jsValues.js';
+import { newFileLink, type CallMeta, type FileLink, type MutationTarget, type ParseUnit } from './linkTypes.js';
 import { resolveJsSpecifier, type ResolverContext } from './resolve.js';
 import { parseSqlTables, type SqlTable } from './sql.js';
 import { JsPatterns } from './tsPatterns.js';
@@ -20,10 +24,14 @@ import {
   containsJsx,
   exprPath,
   hasModifier,
+  innerFunction,
   isAsyncFn,
   isAwaited,
+  isFunctionLike,
+  isFunctionWrapper,
   literalText,
   moduleScope,
+  objProp,
   propName,
   rootIdent,
   simpleTypeName,
@@ -31,6 +39,7 @@ import {
   argsPreview,
   type Scope,
 } from './tsUtil.js';
+import { UNKNOWN } from './values.js';
 
 export interface JsExtractOptions {
   /** language id reported in ParsedFile.language */
@@ -50,6 +59,13 @@ export function scriptKindFor(path: string): ts.ScriptKind {
 }
 
 const MAX_CALLS_PER_FILE = 20_000;
+const MAX_FOLLOWED_ARGS = 6;
+const MAX_FOLLOWED_RETURNS = 3;
+
+/** Hooks that wrap a request in an object: the request runs on `save.mutate()` / `trigger()`. */
+const MUTATION_HOOK = /^(useMutation|useSWRMutation|createMutation)$/;
+const MUTATION_PACKAGE = /^(@tanstack\/(react|vue|solid|svelte)-query|react-query|swr)$/;
+const MUTATION_CALL = /^(mutate|mutateAsync|trigger)$/;
 
 const LOGICAL_OPS = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken]);
 
@@ -62,6 +78,8 @@ type ArmExit = ParsedConditionalArm['exits'];
  */
 function initType(e: ts.Expression): string | null {
   const u = unwrap(e);
+  if (ts.isConditionalExpression(u)) return initType(u.whenTrue) ?? initType(u.whenFalse);
+  if (ts.isBinaryExpression(u) && LOGICAL_OPS.has(u.operatorToken.kind)) return initType(u.right);
   if (ts.isNewExpression(u)) return exprPath(u.expression);
   if (ts.isCallExpression(u)) {
     const c = exprPath(u.expression);
@@ -109,7 +127,13 @@ export class JsExtractor {
   private readonly requireNames = new Map<ts.CallExpression, string[]>();
   /** SQL tables found in embedded CREATE TABLE strings */
   readonly tables: SqlTable[] = [];
+  /** named functions and inline handlers by their syntax node */
+  readonly functionSymbols = new Map<ts.Node, SymbolInfo>();
+  readonly values: JsValues;
+  readonly answers: JsAnswers;
+  readonly controls: JsControls;
   readonly patterns: JsPatterns;
+  private runsWhenStarted = false;
   private callCount = 0;
   truncated = false;
 
@@ -122,7 +146,10 @@ export class JsExtractor {
     this.sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, opts.scriptKind ?? scriptKindFor(path));
     this.pf = emptyParsed(path, opts.language, opts.parser ?? PARSER.ts);
     this.link = newFileLink(path, 'js');
+    this.values = new JsValues(this);
+    this.answers = new JsAnswers(this);
     this.patterns = new JsPatterns(this);
+    this.controls = new JsControls(this, (path) => this.patterns.originOf(path));
   }
 
   // -------------------------------------------------------------------------
@@ -405,6 +432,7 @@ export class JsExtractor {
             this.link.moduleVars.add(n);
             if (exported) this.markExported(n, n);
           }
+          if (ts.isIdentifier(d.name) && d.initializer && st.declarationList.flags & ts.NodeFlags.Const) this.link.values.set(d.name.text, this.values.read(d.initializer, null));
         }
       } else if (ts.isExpressionStatement(st) && ts.isBinaryExpression(st.expression) && st.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
         this.handleCjsAssignment(st.expression);
@@ -464,6 +492,8 @@ export class JsExtractor {
       this.link.defaultLocal = e.name?.text ?? 'default';
     } else if (ts.isArrowFunction(e)) {
       this.link.defaultLocal = 'default';
+    } else if (ts.isCallExpression(e) && isFunctionWrapper(e) && ts.isIdentifier(unwrap(e.arguments[0]))) {
+      this.link.defaultLocal = exprPath(e.arguments[0]); // export default memo(Panel)
     }
   }
 
@@ -555,8 +585,9 @@ export class JsExtractor {
     else if (ts.isThrowStatement(node)) this.onThrow(node, scope);
     else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) this.patterns.onMemberAccess(node, scope);
     else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) this.onAssignment(node, scope);
-    else if (ts.isJsxAttribute(node)) this.patterns.onJsxAttribute(node, scope);
+    else if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) this.controls.onJsxElement(node, scope);
     else if (ts.isTaggedTemplateExpression(node)) this.patterns.onTaggedTemplate(node, scope);
+    else if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) this.controls.onMarkup(node, scope);
     else if (ts.isPropertyAssignment(node) && ts.isObjectLiteralExpression(unwrap(node.initializer)) && ts.isObjectLiteralExpression(node.parent)) {
       // nested object literal inside a symbolised object: members become owner.prop.member
       const owner = this.objectOwners.get(node.parent);
@@ -599,7 +630,7 @@ export class JsExtractor {
     }
     // arrow functions / function expressions: named by their syntactic position
     let e: ts.Node = fn;
-    while (e.parent && (ts.isParenthesizedExpression(e.parent) || ts.isAsExpression(e.parent) || ts.isSatisfiesExpression(e.parent))) e = e.parent;
+    while (e.parent && (ts.isParenthesizedExpression(e.parent) || ts.isAsExpression(e.parent) || ts.isSatisfiesExpression(e.parent) || (ts.isCallExpression(e.parent) && e.parent.arguments[0] === e && isFunctionWrapper(e.parent)))) e = e.parent;
     const pp = e.parent;
     if (!pp) return null;
     const fnName = ts.isFunctionExpression(fn) && fn.name ? fn.name.text : null;
@@ -659,6 +690,7 @@ export class JsExtractor {
         if (/^[A-Z]/.test(info.name) && info.kind === 'function' && containsJsx(fn)) sym.kind = 'component';
       }
     }
+    if (sym) this.functionSymbols.set(fn, sym);
     const own: string[] = [];
     const types = new Map<string, string>();
     for (const p of fn.parameters) {
@@ -690,7 +722,61 @@ export class JsExtractor {
       inFunction: true,
       parent: scope,
     };
+    if (sym) this.onFunction(fn, sym, inner);
     ts.forEachChild(fn, (c) => this.visit(c, inner));
+  }
+
+  /** What a named function hands back, and whether it creates elements for its callers. */
+  private onFunction(fn: ts.FunctionLikeDeclaration, sym: SymbolInfo, scope: Scope): void {
+    this.controls.recordElementHelper(fn);
+    const returned = returnedExpressions(fn);
+    if (!returned.length) return;
+    const [first] = returned;
+    if (returned.length === 1 && this.isMutationHook(first)) this.link.mutationHooks.set(sym, this.mutationTarget(first as ts.CallExpression, 'request', scope));
+    this.link.returned.set(sym, returned.map((e) => initType(e) ?? exprPath(e)));
+    const object = unwrap(first);
+    if (returned.length === 1 && ts.isObjectLiteralExpression(object)) this.link.returnedMembers.set(sym, new Map(functionNames(object, 0).map((m) => [m.name ?? '', m.expr])));
+    if (returned.length > MAX_FOLLOWED_RETURNS) return;
+    const options = returned.map((e) => this.values.read(e, sym));
+    if (options.every((o) => o.k === 'unknown')) return;
+    this.link.results.set(sym, options.length === 1 ? options[0] : { k: 'either', options, decided: 'running' });
+  }
+
+  // -------------------------------------------------------------------------
+  // mutations: const save = useMutation({ mutationFn: (body) => postJson(...) }); ... save.mutate(body)
+  // -------------------------------------------------------------------------
+
+  private isMutationHook(e: ts.Expression): boolean {
+    const u = unwrap(e);
+    if (!ts.isCallExpression(u)) return false;
+    const callee = exprPath(u.expression);
+    return MUTATION_HOOK.test(callee.split('.').pop() ?? '') && MUTATION_PACKAGE.test(this.pkgOf(callee.split('.')[0]) ?? '');
+  }
+
+  private mutationTarget(call: ts.CallExpression, name: string, scope: Scope): MutationTarget {
+    const options = call.arguments.map((a) => unwrap(a)).find((a) => ts.isObjectLiteralExpression(a));
+    const request = objProp(options, 'mutationFn') ?? call.arguments.map((a) => unwrap(a)).find((a) => isFunctionLike(a)) ?? call.arguments[call.arguments.length - 1];
+    const fn = request ? innerFunction(request) : null;
+    return fn ? { symbol: this.syntheticFor(fn, name, 'function', scope, true) } : { expr: request ? exprPath(request) : '' };
+  }
+
+  private onMutation(decl: ts.VariableDeclaration, scope: Scope): void {
+    const init = decl.initializer ? unwrap(decl.initializer) : undefined;
+    if (!init || !ts.isCallExpression(init)) return;
+    const isHook = this.isMutationHook(init);
+    const names = new Map<string, MutationTarget>();
+    if (ts.isIdentifier(decl.name) && isHook) {
+      const target = this.mutationTarget(init, decl.name.text, scope);
+      for (const call of ['mutate', 'mutateAsync', 'trigger']) names.set(`${decl.name.text}.${call}`, target);
+    } else if (ts.isObjectBindingPattern(decl.name)) {
+      const run = decl.name.elements.find((e) => ts.isIdentifier(e.name) && MUTATION_CALL.test((e.propertyName && propName(e.propertyName)) ?? e.name.text));
+      const local = run ? exprPath(run.name as ts.Identifier) : null;
+      if (local) names.set(local, isHook ? this.mutationTarget(init, local, scope) : { hook: exprPath(init.expression) });
+    }
+    if (!names.size) return;
+    const known = this.link.mutations.get(scope.sym) ?? new Map<string, MutationTarget>();
+    for (const [name, target] of names) known.set(name, target);
+    this.link.mutations.set(scope.sym, known);
   }
 
   instancesFor(sym: SymbolInfo | null): Map<string, string> {
@@ -737,6 +823,7 @@ export class JsExtractor {
         const t = simpleTypeName(m.type);
         if (t) fields.set(fname, t);
         if (m.initializer) {
+          this.setFieldValue(sym, fname, m.initializer);
           const it = initType(unwrap(m.initializer));
           if (it && (!t || ts.isNewExpression(unwrap(m.initializer)))) fields.set(fname, it);
         }
@@ -752,9 +839,26 @@ export class JsExtractor {
     ts.forEachChild(node, (c) => this.visit(c, inner));
   }
 
+  /** `const { save, open: show } = useActions()` */
+  private recordTakenOut(pattern: ts.ObjectBindingPattern, callee: string, scope: Scope): void {
+    const names = this.link.takenOut.get(scope.sym) ?? new Map<string, { callee: string; key: string }>();
+    for (const e of pattern.elements) {
+      const key = (e.propertyName && propName(e.propertyName)) ?? (ts.isIdentifier(e.name) ? e.name.text : null);
+      if (key && ts.isIdentifier(e.name) && !e.dotDotDotToken) names.set(e.name.text, { callee, key });
+    }
+    this.link.takenOut.set(scope.sym, names);
+  }
+
+  /** A field that is set in two places has no single value. */
+  private setFieldValue(cls: SymbolInfo, field: string, value: ts.Expression): void {
+    const key = `${cls.qualifiedName}.${field}`;
+    this.link.values.set(key, this.link.values.has(key) ? UNKNOWN : this.values.read(value, null));
+  }
+
   private onVariableDeclaration(decl: ts.VariableDeclaration, scope: Scope): void {
     if (!decl.initializer) return;
     const init = unwrap(decl.initializer);
+    this.onMutation(decl, scope);
     const moduleLevel = !scope.inFunction && !scope.sym;
     // require / dynamic import bindings
     let reqCall: ts.CallExpression | null = null;
@@ -789,6 +893,7 @@ export class JsExtractor {
     if (scope.inFunction && !reqCall && !ts.isIdentifier(decl.name) && ts.isCallExpression(init)) {
       for (const n of bindingNames(decl.name)) scope.params.add(n);
     }
+    if (!reqCall && ts.isObjectBindingPattern(decl.name) && ts.isCallExpression(init)) this.recordTakenOut(decl.name, exprPath(init.expression), scope);
     // const { A, B } = process.env
     if (ts.isObjectBindingPattern(decl.name) && exprPath(init) === 'process.env') {
       for (const el of decl.name.elements) {
@@ -815,7 +920,7 @@ export class JsExtractor {
       const doc = this.docOf(decl);
       if (doc) sym.doc = doc;
       this.objectOwners.set(init, { prefix: sym.qualifiedName, exported, parent: sym });
-    } else if (moduleLevel && !ts.isArrowFunction(init) && !ts.isFunctionExpression(init) && !ts.isClassExpression(init)) {
+    } else if (moduleLevel && !innerFunction(init) && !ts.isClassExpression(init)) {
       // router/app variables and exported constants become symbols
       if (this.patterns.isRouterVar(name)) {
         if (!this.byQName.has(name)) this.addSymbol(name, name, 'variable', decl, null, this.exportedLocals.has(name));
@@ -826,6 +931,7 @@ export class JsExtractor {
         if (doc) sym.doc = doc;
       }
     }
+    this.answers.onVariable(name, init);
     this.patterns.onVariable(decl, name, init, scope);
   }
 
@@ -864,7 +970,9 @@ export class JsExtractor {
       return;
     }
     const callee = exprPath(node.expression);
+    this.controls.onElementCall(node, scope);
     const meta = this.recordCall(node, callee, scope);
+    this.answers.onCall(node, callee, scope);
     const before = this.factCount();
     this.patterns.onCall(node, callee, scope);
     // calls recognised as an effect (data access, HTTP, messaging, AI, registrations) are not "unresolved code"
@@ -874,6 +982,7 @@ export class JsExtractor {
   private onNew(node: ts.NewExpression, scope: Scope): void {
     const callee = `new ${exprPath(node.expression)}`;
     const meta = this.recordCall(node, callee, scope);
+    this.answers.onNew(node, exprPath(node.expression), scope);
     const before = this.factCount();
     this.patterns.onNew(node, exprPath(node.expression), scope);
     if (meta && this.factCount() !== before) meta.external = true;
@@ -890,7 +999,7 @@ export class JsExtractor {
       return null;
     }
     this.callCount++;
-    const call = {
+    const call: ParsedCall = {
       fromSymbolId: scope.sym?.id ?? null,
       callee,
       line: this.lineOf(node),
@@ -901,10 +1010,25 @@ export class JsExtractor {
     this.pf.calls.push(call);
     const root = rootIdent(node.expression);
     const paramRoot = !!root && root !== 'this' && scope.params.has(root) && !scope.paramTypes.has(root);
-    const argMeta = this.patterns.callArgsMeta(node);
-    const meta: CallMeta = { call, scope: scope.sym, paramRoot, ...argMeta };
+    const meta: CallMeta = { call, scope: scope.sym, paramRoot };
+    if (paramRoot) {
+      const handedIn = this.values.read(node.expression, scope.sym);
+      if (handedIn.k === 'param') call.calleeParam = { index: handedIn.index, name: handedIn.path[handedIn.path.length - 1] ?? handedIn.name };
+    }
+    const args = [...(node.arguments ?? [])].slice(0, MAX_FOLLOWED_ARGS);
+    if (args.length && this.mayBeProject(root, scope)) meta.args = args.map((a) => (ts.isSpreadElement(a) ? UNKNOWN : this.values.read(a, scope.sym)));
+    const references = args.flatMap((a, index) => functionNames(a, index));
+    if (references.length) meta.references = references;
     this.link.calls.push(meta);
     return meta;
+  }
+
+  /** The callee can be a function of the project: anything but a package, a builtin or a parameter. */
+  private mayBeProject(root: string | null, scope: Scope): boolean {
+    if (!root || this.localPkg.has(root)) return false;
+    if (root === 'this' || this.link.moduleVars.has(root)) return true;
+    const binding = this.link.bindings.get(root);
+    return binding ? binding.resolvedPath !== null : !!scope.sym && !scope.params.has(root);
   }
 
   // -------------------------------------------------------------------------
@@ -940,6 +1064,11 @@ export class JsExtractor {
     if (ts.isContinueStatement(st)) return 'continue';
     if (ts.isBreakStatement(st)) return switchArm && !st.label ? null : 'break';
     if (this.isExitCall(st)) return 'return'; // process.exit(): nothing after it runs
+    if (ts.isTryStatement(st)) {
+      // both the block and the handler leave, or there is no handler
+      const own = this.exitOf(st.tryBlock, switchArm);
+      return st.finallyBlock && this.exitOf(st.finallyBlock) ? 'return' : own && st.catchClause ? (this.exitOf(st.catchClause.block, switchArm) ? own : null) : own;
+    }
     if (ts.isIfStatement(st) && st.elseStatement) {
       const a = this.exitOf(st.thenStatement, switchArm);
       const b = this.exitOf(st.elseStatement, switchArm);
@@ -1008,6 +1137,7 @@ export class JsExtractor {
   }
 
   private onTernary(node: ts.ConditionalExpression, scope: Scope): void {
+    this.patterns.manualChoice(node, scope);
     if (!hasCall(node.whenTrue) && !hasCall(node.whenFalse)) return; // value selection only
     this.pushConditional(scope, 'ternary', this.lineOf(node), this.textOf(node.condition, 120), [
       { label: 'then', startLine: this.lineOf(node.whenTrue), endLine: this.endLineOf(node.whenTrue), exits: null },
@@ -1027,6 +1157,7 @@ export class JsExtractor {
 
   private onIf(node: ts.IfStatement, scope: Scope): void {
     this.conditionalChain(node, scope);
+    if (!scope.inFunction && asksWhetherStarted(node.expression)) this.runsWhenStarted = true;
     if (!scope.inFunction) return;
     this.patterns.manualRoute(node, scope);
     const then = node.thenStatement;
@@ -1116,13 +1247,15 @@ export class JsExtractor {
     // this.repo = new Repo() / this.repo = repo (typed constructor param)
     const m = /^this\.([\w$]+)$/.exec(left);
     if (m && scope.cls) {
+      this.setFieldValue(scope.cls, m[1], right);
       const fields = this.classFieldsFor(scope.cls);
-      const t = initType(right);
+      const t = initType(right) ?? (ts.isIdentifier(right) ? this.instancesFor(scope.sym).get(right.text) : undefined);
       if (t) fields.set(m[1], t);
       else if (ts.isIdentifier(right) && scope.paramTypes.has(right.text)) fields.set(m[1], scope.paramTypes.get(right.text) as string);
     }
-    // module-level `x = new Foo()` reassignments
-    if (ts.isIdentifier(node.left) && ts.isNewExpression(right)) this.instancesFor(scope.inFunction ? scope.sym : null).set(node.left.text, exprPath(right.expression));
+    // `client = ref ? new Client(a) : new Client(b)`, also for a module variable that is set inside a function
+    const created = ts.isIdentifier(node.left) ? initType(right) : null;
+    if (created && !/^(Array|Object)$/.test(created)) this.instancesFor(scope.inFunction && !this.link.moduleVars.has(left) ? scope.sym : null).set(left, created);
     this.patterns.onAssignment(node, left, right, scope);
   }
 
@@ -1132,10 +1265,45 @@ export class JsExtractor {
       this.pf.isMainModule = true;
       this.pf.cliCommands.unshift({ name: base, framework: 'bin', handlerSymbolId: null, line: 1 });
     }
-    if (/require\.main\s*===?\s*module|module\s*===?\s*require\.main/.test(this.text)) this.pf.isMainModule = true;
-    if (/import\.meta\.main\b/.test(this.text) || (/import\.meta\.url/.test(this.text) && /process\.argv\[1\]/.test(this.text))) this.pf.isMainModule = true;
-    if (this.patterns.listensAtModuleLevel()) this.pf.isMainModule = true;
+    if (this.runsWhenStarted || this.patterns.listensAtModuleLevel()) this.pf.isMainModule = true;
   }
+}
+
+/** `if (require.main === module)`, `if (import.meta.main)`, `if (import.meta.url === pathToFileURL(process.argv[1]).href)` */
+function asksWhetherStarted(test: ts.Expression): boolean {
+  const names = new Set<string>();
+  const visit = (n: ts.Node): void => {
+    if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) names.add(exprPath(n).replace('[…]', ''));
+    ts.forEachChild(n, visit);
+  };
+  visit(test);
+  return names.has('require.main') || names.has('import.meta.main') || (names.has('process.argv') && (names.has('import.meta.url') || names.has('import.meta.filename')));
+}
+
+/** Expressions a function returns itself, not those of functions inside it. */
+function returnedExpressions(fn: ts.FunctionLikeDeclaration): ts.Expression[] {
+  if (!fn.body) return [];
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const out: ts.Expression[] = [];
+  const visit = (n: ts.Node): void => {
+    if (ts.isReturnStatement(n)) {
+      if (n.expression) out.push(n.expression);
+    } else if (!ts.isFunctionLike(n) && !ts.isClassLike(n)) ts.forEachChild(n, visit);
+  };
+  visit(fn.body);
+  return out;
+}
+
+/** Names in an argument that may stand for functions: `save`, `this.save`, `{ onDone: finish }`. */
+function functionNames(arg: ts.Expression, index: number): NonNullable<CallMeta['references']> {
+  const u = unwrap(arg);
+  if (ts.isIdentifier(u) || ts.isPropertyAccessExpression(u)) return [{ index, name: null, expr: exprPath(u) }];
+  if (!ts.isObjectLiteralExpression(u)) return [];
+  return u.properties.flatMap((p) => {
+    const value = ts.isPropertyAssignment(p) ? unwrap(p.initializer) : ts.isShorthandPropertyAssignment(p) ? p.name : undefined;
+    const name = p.name ? propName(p.name) : null;
+    return value && name && (ts.isIdentifier(value) || ts.isPropertyAccessExpression(value)) ? [{ index, name, expr: exprPath(value) }] : [];
+  });
 }
 
 /** Parse one JS/TS file. Never throws: syntax problems are reported via parseError. */

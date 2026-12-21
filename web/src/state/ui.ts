@@ -1,28 +1,26 @@
 /**
  * Cross-feature UI state (zustand). Server data lives in TanStack Query, not here.
- * Persisted bits (theme, panel sizes) are stored in localStorage.
+ * Persisted bits (theme, reduced motion) are stored in localStorage.
  */
 import { create } from 'zustand';
-import type { AskScope, Depth } from '@codeatlas/shared';
+import type { AskScope } from '@codeatlas/shared';
+
+/** dialogs of the project menu; any page can open one (layout/ProjectDialogs.tsx shows it) */
+export type ProjectDialog = 'read-again' | 'save' | 'download' | 'mistake';
 
 export interface UiState {
   theme: 'system' | 'light' | 'dark';
   reducedMotion: boolean;
-  /** explanation depth chosen in the top bar for this session (null = use profile defaults) */
-  sessionDepth: Depth | null;
   /** scope the Ask drawer will use; pages set it from their current selection */
   askScope: AskScope;
   askScopeLabel: string;
   askOpen: boolean;
-  navigatorCollapsed: boolean;
-  inspectorCollapsed: boolean;
+  projectDialog: ProjectDialog | null;
   setTheme: (t: UiState['theme']) => void;
   setReducedMotion: (v: boolean) => void;
-  setSessionDepth: (d: Depth | null) => void;
   setAskScope: (scope: AskScope, label: string) => void;
   setAskOpen: (open: boolean) => void;
-  toggleNavigator: () => void;
-  toggleInspector: () => void;
+  setProjectDialog: (dialog: ProjectDialog | null) => void;
 }
 
 const stored = (() => {
@@ -45,12 +43,10 @@ function persist(s: Partial<UiState>) {
 export const useUi = create<UiState>((set) => ({
   theme: stored.theme ?? 'system',
   reducedMotion: stored.reducedMotion ?? false,
-  sessionDepth: null,
   askScope: { type: 'project' },
   askScopeLabel: 'Whole project',
   askOpen: false,
-  navigatorCollapsed: stored.navigatorCollapsed ?? false,
-  inspectorCollapsed: stored.inspectorCollapsed ?? false,
+  projectDialog: null,
   setTheme: (theme) => {
     persist({ theme });
     set({ theme });
@@ -59,17 +55,7 @@ export const useUi = create<UiState>((set) => ({
     persist({ reducedMotion });
     set({ reducedMotion });
   },
-  setSessionDepth: (sessionDepth) => set({ sessionDepth }),
   setAskScope: (askScope, askScopeLabel) => set({ askScope, askScopeLabel }),
   setAskOpen: (askOpen) => set({ askOpen }),
-  toggleNavigator: () =>
-    set((s) => {
-      persist({ navigatorCollapsed: !s.navigatorCollapsed });
-      return { navigatorCollapsed: !s.navigatorCollapsed };
-    }),
-  toggleInspector: () =>
-    set((s) => {
-      persist({ inspectorCollapsed: !s.inspectorCollapsed });
-      return { inspectorCollapsed: !s.inspectorCollapsed };
-    }),
+  setProjectDialog: (projectDialog) => set({ projectDialog }),
 }));

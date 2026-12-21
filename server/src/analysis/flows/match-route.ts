@@ -70,7 +70,8 @@ function replacePlaceholders(s: string): string {
           if (depth === 0) break;
         }
       }
-      out += DYN;
+      // `/update${force ? "?force=1" : ""}`: what is added behind the address is not part of it
+      if (!/["'`][?&]/.test(s.slice(i, j))) out += DYN;
       i = j;
       continue;
     }
@@ -164,6 +165,8 @@ function scoreAligned(url: Seg[], route: Seg[]): number {
       return 0;
     }
     n++;
+    // `files-${id}`: the written beginning has to fit too
+    if (u.dynamic && !r.dynamic && !r.text.startsWith(u.text.slice(0, u.text.indexOf(DYN)))) return 0;
     if (!u.dynamic && !r.dynamic) {
       if (u.text !== r.text) return 0;
       sum += 1;

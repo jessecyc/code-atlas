@@ -1,18 +1,29 @@
 /**
- * Project and revision deletion (BRD section 17): remove ALL derived data and report honestly what was
+ * Deletion of projects and versions (BRD section 17): remove ALL derived data and report honestly what was
  * removed and what could not be (data sent to an AI provider, downloaded exports, backups).
  */
+import fs from 'node:fs';
 import type { DeleteResponse, Project } from '@codeatlas/shared';
+import { stopAiRuns } from '../ai/runs.js';
 import { removeProjectUploads } from '../jobs/uploads.js';
-import type { RevisionRow } from '../db/index.js';
+import { upgradeCopies, type RevisionRow } from '../db/index.js';
 import type { AppContext } from './types.js';
 
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+function madeAfter(file: string, iso: string): boolean {
+  try {
+    return fs.statSync(file).mtimeMs >= Date.parse(iso);
+  } catch {
+    return false;
+  }
+}
+
 export async function deleteProject(app: AppContext, project: Project): Promise<DeleteResponse> {
-  // stop queued/running analysis for this project first so nothing writes after deletion
+  // stop everything that still works on this project first, so nothing writes after deletion
+  stopAiRuns(app, project.id);
   await app.runner.cancelProject(project.id);
   const { db } = app.repos;
   const pid = project.id;
@@ -22,25 +33,27 @@ export async function deleteProject(app: AppContext, project: Project): Promise<
     files: c('SELECT COUNT(*) AS n FROM files WHERE project_id = ?'),
     analyses: c('SELECT COUNT(*) AS n FROM analyses WHERE project_id = ?'),
     jobs: c('SELECT COUNT(*) AS n FROM jobs WHERE project_id = ?'),
-    cache: c('SELECT COUNT(*) AS n FROM explanation_cache WHERE project_id = ?'),
     conversations: c('SELECT COUNT(*) AS n FROM conversations WHERE project_id = ?'),
     answers: c('SELECT COUNT(*) AS n FROM answers WHERE project_id = ?'),
     notes: c('SELECT COUNT(*) AS n FROM notes WHERE project_id = ?'),
     bookmarks: c('SELECT COUNT(*) AS n FROM bookmarks WHERE project_id = ?'),
     feedback: c('SELECT COUNT(*) AS n FROM feedback WHERE project_id = ?'),
-    paths: c('SELECT COUNT(*) AS n FROM learning_paths WHERE project_id = ?'),
-    lessonProgress: c('SELECT COUNT(*) AS n FROM lesson_progress WHERE project_id = ?'),
+    // the guided tour keeps its ticks as the lessons of a path called 'tour' (routes/learning.ts)
+    tourTicks: c("SELECT COUNT(*) AS n FROM lesson_progress WHERE project_id = ? AND path_id = 'tour' AND status = 'completed'"),
+    olderLessons: c("SELECT COUNT(*) AS n FROM lesson_progress WHERE project_id = ? AND path_id <> 'tour'"),
     mastery: c('SELECT COUNT(*) AS n FROM mastery WHERE project_id = ?'),
     attempts: c('SELECT COUNT(*) AS n FROM attempts WHERE project_id = ?'),
-    dismissed: c('SELECT COUNT(*) AS n FROM dismissed_recommendations WHERE project_id = ?'),
     aliases: c('SELECT COUNT(*) AS n FROM node_aliases WHERE project_id = ?'),
+    aiTexts: c('SELECT COUNT(*) AS n FROM ai_content WHERE project_id = ?'),
   };
   const aiUsageRows = app.repos.system.countUsage(pid);
+  for (const version of app.repos.projects.listRevisions(pid)) await app.repos.projects.deleteContent(version.id);
   let events = 0;
   db.tx(() => {
     // explicit deletes (FK cascades would cover most, explicit is clearer and order-safe)
     for (const t of [
-      'explanation_cache',
+      'ai_content',
+      'ai_runs',
       'answers',
       'conversations',
       'notes',
@@ -51,9 +64,6 @@ export async function deleteProject(app: AppContext, project: Project): Promise<
       'learning_paths',
       'attempts',
       'mastery',
-      'dismissed_recommendations',
-      'files',
-      'analyses',
       'jobs',
       'revisions',
     ]) {
@@ -69,59 +79,59 @@ export async function deleteProject(app: AppContext, project: Project): Promise<
 
   const removed = [
     `Project "${project.name}" and its settings`,
-    `${plural(counts.revisions, 'revision')} with ${plural(counts.analyses, 'analysis result')}`,
-    `${plural(counts.files, 'stored (redacted) source file copy', 'stored (redacted) source file copies')}`,
-    `${plural(counts.jobs, 'analysis job')} and their logs`,
-    `${plural(counts.cache, 'cached explanation')}`,
+    `${plural(counts.revisions, 'version')} with ${plural(counts.analyses, 'stored result')}`,
+    `${plural(counts.files, 'stored copy of a file', 'stored copies of files')} (passwords were hidden before saving)`,
+    `${plural(counts.jobs, 'record')} of when the project was read`,
     `${plural(counts.conversations, 'conversation')} (${plural(counts.answers, 'answer')})`,
-    `${plural(counts.notes, 'note')}, ${plural(counts.bookmarks, 'bookmark')} and ${plural(counts.feedback, 'feedback item')}`,
-    `${plural(counts.paths, 'learning path')} and ${plural(counts.lessonProgress, 'lesson progress record')}`,
-    `${plural(counts.mastery, 'project-specific mastery record')} and ${plural(counts.attempts, 'check attempt')}`,
-    `${plural(events, 'telemetry event')}`,
+    `${plural(counts.notes, 'note')}, ${plural(counts.bookmarks, 'saved place')} and ${plural(counts.feedback, 'report')}`,
+    `${plural(counts.tourTicks, 'tick')} on the guided tour`,
+    `${plural(counts.mastery, 'learned topic')} of this project and ${plural(counts.attempts, 'answered question')}`,
+    `${plural(events, 'usage record')} on this computer`,
   ];
-  if (counts.aliases) removed.push(plural(counts.aliases, 'user alias', 'user aliases'));
-  if (counts.dismissed) removed.push(plural(counts.dismissed, 'dismissed recommendation'));
-  if (uploadsRemoved) removed.push('Stored copies of uploaded ZIP archives / folders');
+  if (counts.aiTexts) removed.push(plural(counts.aiTexts, 'text written by AI', 'texts written by AI'));
+  if (counts.aliases) removed.push(plural(counts.aliases, 'name you chose', 'names you chose'));
+  if (counts.olderLessons) removed.push(`Progress in ${plural(counts.olderLessons, 'lesson')} of an earlier CodeAtlas`);
+  if (uploadsRemoved) removed.push('Stored copies of uploaded ZIP files and folders');
 
   const limitations = [
-    'General concept progress (not specific to this project) stays in your learner profile; reset it from Learn or Settings if you want it gone.',
-    'AI usage totals for this month are kept without a link to this project so the monthly spend cap stays accurate.',
-    'Exports you downloaded and any backups or copies of the data directory are not tracked by CodeAtlas and were not removed.',
+    'What you learned about general topics stays in your profile. You can reset it in Settings.',
+    'What AI cost this month stays counted, without a link to this project, so that the monthly limit stays right.',
+    'Files you downloaded from CodeAtlas and copies of its data folder are not removed, because CodeAtlas does not know about them.',
   ];
+  // a copy made before the project was added does not hold it
+  const copies = upgradeCopies(app.opts.dataDir).filter((file) => madeAfter(file, project.createdAt));
+  if (copies.length) {
+    limitations.push(
+      `${copies.length === 1 ? 'The copy' : 'The copies'} of the database made before an upgrade still ${copies.length === 1 ? 'holds' : 'hold'} this project as it was then: ${copies.join(', ')}. Delete ${copies.length === 1 ? 'that file' : 'those files'} to remove it there too.`,
+    );
+  }
   if (aiUsageRows > 0 || project.aiConsent) {
     limitations.unshift(
-      'Source excerpts or analysis facts previously sent to the AI provider (Anthropic) cannot be recalled by CodeAtlas; the provider’s retention policy applies.',
+      'Parts of the code that were sent to the AI provider (Anthropic) cannot be called back. How long they are kept there is up to Anthropic.',
     );
   }
   return { deleted: true, removed, limitations };
 }
 
-export function deleteRevision(app: AppContext, project: Project, revision: RevisionRow): DeleteResponse {
+export async function deleteRevision(app: AppContext, project: Project, revision: RevisionRow): Promise<DeleteResponse> {
   const { db } = app.repos;
   const pid = project.id;
   const files = db.count('SELECT COUNT(*) AS n FROM files WHERE project_id = ? AND revision_id = ?', pid, revision.id);
-  const cache = db.count('SELECT COUNT(*) AS n FROM explanation_cache WHERE project_id = ? AND revision_id = ?', pid, revision.id);
   const hadAnalysis = app.repos.projects.hasAnalysis(pid, revision.id);
-  db.tx(() => {
-    db.run('DELETE FROM explanation_cache WHERE project_id = ? AND revision_id = ?', pid, revision.id);
-    db.run('DELETE FROM files WHERE project_id = ? AND revision_id = ?', pid, revision.id);
-    db.run('DELETE FROM analyses WHERE project_id = ? AND revision_id = ?', pid, revision.id);
-    app.repos.jobs.clearRevision(pid, revision.id);
-    app.repos.projects.deleteRevisionRow(pid, revision.id);
-  });
-  db.checkpoint();
   app.bundles.invalidate(pid, revision.id);
+  app.repos.jobs.clearRevision(pid, revision.id);
+  await app.repos.projects.deleteRevision(pid, revision.id);
+  db.checkpoint();
   return {
     deleted: true,
     removed: [
-      `Revision ${revision.number} (${revision.label})`,
-      hadAnalysis ? 'Its analysis result' : 'No analysis result was stored',
-      `${plural(files, 'stored (redacted) source file copy', 'stored (redacted) source file copies')}`,
-      `${plural(cache, 'cached explanation')}`,
+      `Version ${revision.number} (${revision.label})`,
+      hadAnalysis ? 'Its stored result' : 'No result was stored',
+      `${plural(files, 'stored copy of a file', 'stored copies of files')}`,
     ],
     limitations: [
-      'Notes, bookmarks, aliases, conversations and learning paths created while this revision was active are kept; they are shown as stale where their targets no longer exist.',
-      'Diffs against this revision are no longer available.',
+      'Your notes, saved places, names, conversations and ticks on the guided tour are kept. Where they point to something that is gone, they say so.',
+      'Other versions can no longer be compared with this one.',
     ],
   };
 }

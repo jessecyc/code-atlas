@@ -2,7 +2,7 @@
  * Turning a finished StepGraph into a Flow: indexes, participants, purpose sentence,
  * evidence and status. Also the helper that records flow membership on nodes/edges.
  */
-import type { ArchEdge, ArchNode, EntryPointKind, Evidence, Flow, FlowStep, FlowTransition, SourceRef } from '@codeatlas/shared';
+import { FLOW_GAP_MISSING, type ArchEdge, type ArchNode, type EntryPointKind, type Evidence, type Flow, type FlowStep, type FlowTransition, type SourceRef } from '@codeatlas/shared';
 import type { GraphContext } from './graph-context.js';
 import { defaultTransition, type StepGraph } from './step-graph.js';
 
@@ -107,66 +107,11 @@ export function stepNumbering(flow: Pick<Flow, 'steps' | 'startStepId'>): Map<st
   return out;
 }
 
-/** Step counts as shown to users: main path and all top-level steps (including branches). */
-export function stepCounts(flow: Pick<Flow, 'steps' | 'startStepId'>): { main: number; total: number } {
-  return { main: primaryPath(flow).length, total: flow.steps.filter((s) => !s.isSubstep).length };
-}
-
-/** One plain-language sentence describing what the flow does, derived from its steps. */
-export function composePurpose(triggerText: string, steps: FlowStep[], g: GraphContext): string {
-  const phrases: string[] = [];
-  const add = (p: string) => {
-    if (p && !phrases.includes(p)) phrases.push(p);
-  };
-  for (const s of steps) {
-    if (s.isSubstep) continue;
-    const target = g.node(s.nodeId)?.name;
-    switch (s.kind) {
-      case 'validate':
-        add('validates the input');
-        break;
-      case 'decision':
-        if (s.next.some((t) => t.kind === 'error')) add(/valid/i.test(s.title) ? 'rejects invalid input' : 'handles error cases');
-        break;
-      case 'write':
-        add(`writes to ${target ?? 'a data store'}`);
-        break;
-      case 'read':
-        add(`reads from ${target ?? 'a data store'}`);
-        break;
-      case 'external-call':
-        add(`calls ${target ?? 'an external service'}`);
-        break;
-      case 'async-handoff':
-        add('hands work off asynchronously');
-        break;
-      case 'request':
-        add(s.title.replace(/^Browser sends/, 'sends').replace(/^Send/, 'sends'));
-        break;
-      case 'render':
-        add('updates what the user sees');
-        break;
-      case 'return': {
-        const m = /^Respond (\d{3})/.exec(s.title);
-        if (m) add(`responds ${m[1]}`);
-        break;
-      }
-      default:
-        break;
-    }
-    if (phrases.length >= 6) break;
-  }
-  const body = phrases.length ? `; it ${phrases.length > 1 ? phrases.slice(0, -1).join(', ') + ' and ' + phrases[phrases.length - 1] : phrases[0]}` : '';
-  return `${triggerText}${body}. (Derived from static analysis of the source.)`;
-}
-
 export function assembleFlow(meta: FlowMeta, sg: StepGraph, g: GraphContext, primaryOrder?: string[]): BuiltFlow {
   const endIds = sg.tails.map((t) => t.id);
   const errorEndIds = [...sg.errorEnds];
   const steps = sg.finalize(primaryOrder);
   const startStepId = sg.startStepId ?? steps[0]?.id ?? '';
-  const byId = new Map(steps.map((s) => [s.id, s]));
-  const primary = primaryOrder ? primaryOrder.map((id) => byId.get(id)).filter((s): s is FlowStep => !!s) : primaryPath({ steps, startStepId });
   const participants: string[] = [];
   const componentIds: string[] = [];
   for (const s of steps) {
@@ -182,11 +127,11 @@ export function assembleFlow(meta: FlowMeta, sg: StepGraph, g: GraphContext, pri
     refs: [...(triggerRef ? [triggerRef] : []), ...meta.refs].slice(0, 10),
     rationale: meta.rationale,
   };
-  const gaps = [...sg.gaps];
   const flow: Flow = {
     id: meta.id,
     name: meta.name,
-    purpose: composePurpose(meta.trigger.description, primary, g),
+    // what the code behind it was found to do replaces this, when there is something to say (factory.ts, describe)
+    purpose: `${meta.trigger.description}.`,
     technicalName: meta.technicalName,
     category: meta.category,
     trigger: meta.trigger,
@@ -198,10 +143,9 @@ export function assembleFlow(meta: FlowMeta, sg: StepGraph, g: GraphContext, pri
     steps,
     startStepId,
     evidence,
-    // 'partial' means an analysis gap (unresolved dispatch, missing source, unavailable branch).
-    // The display bound ("Flow limited to the step limit ...") is reported in gaps but is not an analysis gap.
-    status: gaps.some((g) => !g.startsWith('Flow limited to the step limit')) ? 'partial' : 'mapped',
-    gaps,
+    status: sg.gaps.some((g) => FLOW_GAP_MISSING.has(g.kind)) ? 'partial' : 'mapped',
+    gaps: sg.gaps.map((g) => g.text),
+    gapDetails: [...sg.gaps],
     hasErrorPath: steps.some((s) => s.kind === 'error' || s.next.some((t) => t.kind === 'error')),
     hasAsync: steps.some((s) => s.kind === 'async-handoff' || s.next.some((t) => t.kind === 'async')),
   };

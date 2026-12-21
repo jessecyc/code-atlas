@@ -2,9 +2,7 @@
  * AI availability / failure reasons. Kept in its own module so the provider implementation
  * and the public `ai/index.ts` can share the class without a runtime import cycle.
  *
- * Every message here is written for the learner: it says what happened and, for provider failures,
- * what to do about it in the same sentence (the explanation/answer "mode note" quotes the message
- * verbatim). Messages never contain the API key, prompt text or repository content.
+ * Messages never contain the API key, prompt text or repository content. What a reader sees is in ./problems.ts.
  */
 
 export type AiUnavailableReason =
@@ -45,41 +43,5 @@ export class AiUnavailableError extends Error {
     this.name = 'AiUnavailableError';
     this.reason = reason;
     this.detail = detail;
-  }
-}
-
-/** Plain-language explanation of why AI was not used (for honest mode notes; never contains secrets). */
-export function describeAiReason(reason: string | null | undefined): string {
-  switch (reason) {
-    case 'disabled':
-      return 'AI is disabled in Settings';
-    case 'no-credential':
-      return 'no AI provider credential is configured';
-    case 'key-rejected':
-      return 'Anthropic rejected the configured API key (replace it in Settings > AI provider)';
-    case 'no-disclosure':
-      return 'the AI data-handling disclosure has not been accepted in Settings';
-    case 'no-consent':
-      return 'this project has not been given consent to send source excerpts to an AI provider';
-    case 'spend-cap':
-      return 'the monthly AI spend cap has been reached';
-    case 'rate-limited':
-      return 'the AI provider rate-limited the request';
-    case 'overloaded':
-      return 'the AI provider is temporarily overloaded';
-    case 'provider-error':
-      return 'the AI provider returned an error';
-    case 'timeout':
-      return 'the AI request timed out';
-    case 'invalid-output':
-      return 'the AI response did not match the expected format';
-    case 'refusal':
-      return 'the AI model declined the request';
-    case null:
-    case undefined:
-    case '':
-      return 'AI is not available';
-    default:
-      return reason;
   }
 }

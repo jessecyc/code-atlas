@@ -1,5 +1,5 @@
 /* Shared project-level components: dialogs, popovers, menus, toasts, command palette,
-   job progress, form controls. Page layouts live in pages.css. */
+   job progress, form controls. Pages are laid out with styles/ui.css. */
 
 /* ---------- dialog ---------- */
 .ca-dialog {
@@ -56,6 +56,11 @@
   font-size: var(--text-lg);
   margin: 0 0 2px;
 }
+.ca-dialog-text {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
 .ca-dialog-body {
   padding: var(--s-4) var(--s-5) var(--s-5);
   overflow: auto;
@@ -64,6 +69,7 @@
   padding: var(--s-3) var(--s-5);
   border-top: 1px solid var(--border);
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--s-2);
 }
@@ -77,7 +83,7 @@
 .ca-popover {
   position: absolute;
   top: calc(100% + 6px);
-  z-index: 60;
+  z-index: var(--z-popover);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -87,8 +93,19 @@
   max-height: min(70vh, 560px);
   overflow: auto;
   color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
   font-weight: 400;
   text-align: left;
+  white-space: normal;
+}
+/* a menu may use the whole height below the bar, so its last entries are in sight */
+.ca-popover.menu {
+  max-height: calc(100dvh - var(--chrome-h) - 8px);
+}
+.ca-popover.up {
+  top: auto;
+  bottom: calc(100% + 6px);
 }
 .ca-popover.start {
   left: 0;
@@ -97,11 +114,7 @@
   right: 0;
 }
 .ca-popover-title {
-  font-size: var(--text-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-3);
-  font-weight: 650;
+  font-weight: 600;
   margin-bottom: var(--s-2);
 }
 .menu-list {
@@ -115,22 +128,38 @@
   gap: 8px;
   padding: 7px 8px;
   border-radius: var(--radius);
+  width: 100%;
+  border: 0;
+  background: none;
   color: var(--text);
+  text-align: left;
   text-decoration: none;
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
+  cursor: pointer;
 }
-.menu-item:hover {
+.menu-item:disabled {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+.menu-item:focus-visible {
+  outline-offset: -2px;
+}
+.menu-item:not(:disabled):hover {
   background: var(--surface-hover);
   color: var(--text);
 }
 .menu-item.on {
   background: var(--accent-soft);
 }
+.menu-icon,
 .menu-check {
   width: 16px;
   flex: none;
   display: inline-flex;
   color: var(--accent);
+}
+.menu-icon {
+  color: var(--text-2);
 }
 .menu-sep {
   height: 1px;
@@ -147,7 +176,7 @@
   bottom: var(--s-4);
   left: 50%;
   transform: translateX(-50%);
-  z-index: 200;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -164,7 +193,7 @@
   background: var(--text);
   color: var(--text-inverse);
   box-shadow: var(--shadow-lg);
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
   animation: ca-pop var(--motion) ease-out;
 }
 .ca-toast a {
@@ -222,10 +251,8 @@
 }
 .palette-group {
   font-size: var(--text-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-3);
-  font-weight: 650;
+  color: var(--text-2);
+  font-weight: 600;
   padding: 10px 10px 4px;
 }
 .palette-item {
@@ -238,7 +265,6 @@
 }
 .palette-item.active {
   background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--accent);
 }
 .palette-icon {
   display: inline-flex;
@@ -248,12 +274,12 @@
   color: var(--accent-text);
 }
 .palette-label {
-  font-weight: 550;
+  font-weight: 600;
 }
 .palette-note {
   padding: 10px 12px;
   font-size: var(--text-sm);
-  color: var(--text-3);
+  color: var(--text-2);
 }
 .palette-note.danger {
   color: var(--danger);
@@ -266,35 +292,26 @@
   background: var(--surface-2);
 }
 
-/* ---------- job progress ---------- */
+/* ---------- reading a project: four steps ---------- */
 .job-panel {
+  display: grid;
+  gap: var(--s-3);
   font-size: var(--text-md);
 }
 .job-stages {
   list-style: none;
   margin: 0;
   padding: 0;
-  position: relative;
 }
 .job-stage {
   display: flex;
   gap: 10px;
   padding: 6px 0;
-  position: relative;
-}
-.job-stage + .job-stage::before {
-  content: '';
-  position: absolute;
-  left: 7.5px;
-  top: -6px;
-  height: 12px;
-  width: 1px;
-  background: var(--border-strong);
 }
 .job-stage-icon {
   flex: none;
   display: inline-flex;
-  margin-top: 2px;
+  margin-top: 4px;
   color: var(--text-3);
 }
 .job-stage.done .job-stage-icon {
@@ -309,12 +326,9 @@
 .job-stage-label {
   font-weight: 600;
 }
-.job-stage.pending .job-stage-label {
-  color: var(--text-3);
-  font-weight: 500;
-}
-.job-panel.compact .job-stage {
-  padding: 3px 0;
+.job-stage.waiting .job-stage-label {
+  font-weight: 400;
+  color: var(--text-2);
 }
 .job-count {
   display: flex;
@@ -338,9 +352,6 @@
   border-radius: 99px;
   transition: width var(--motion);
 }
-.job-issues {
-  margin-top: var(--s-3);
-}
 .job-issues summary {
   cursor: pointer;
   color: var(--text-2);
@@ -353,6 +364,18 @@
   margin-top: 4px;
 }
 
+/* ---------- list of keyboard shortcuts ---------- */
+.shortcuts-table caption {
+  padding-bottom: var(--s-1);
+  text-align: left;
+  font-weight: 600;
+}
+.shortcuts-table td:last-child {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+
 /* ---------- form controls ---------- */
 .fieldset {
   border: 0;
@@ -363,7 +386,7 @@
 .fieldset legend {
   font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--text-2);
+  color: var(--text);
   margin-bottom: 6px;
   padding: 0;
 }
@@ -384,7 +407,7 @@
   flex: none;
 }
 .choice-title {
-  font-weight: 550;
+  font-weight: 600;
 }
 .check-grid {
   display: grid;
@@ -401,7 +424,7 @@
   flex-direction: column;
   gap: 2px;
   padding: 10px 12px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-control);
   border-radius: var(--radius);
   cursor: pointer;
   background: var(--surface);
@@ -428,49 +451,19 @@
 .kv > * {
   min-width: 0;
 }
-.file-drop {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  padding: var(--s-4);
-  border: 1.5px dashed var(--border-strong);
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
-}
-.file-drop-label {
-  display: block;
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-.file-input {
-  font-size: var(--text-sm);
-  max-width: 100%;
-}
-.file-input::file-selector-button {
-  font: inherit;
-  font-weight: 550;
-  height: 30px;
-  padding: 0 12px;
-  margin-right: 10px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--text);
-  cursor: pointer;
-}
 .switch {
   display: inline-flex;
   align-items: center;
   gap: 10px;
   cursor: pointer;
-  font-weight: 550;
+  font-weight: 600;
 }
 .switch input {
   appearance: none;
   width: 36px;
   height: 20px;
   border-radius: 99px;
-  background: var(--border-strong);
+  background: var(--border-control);
   position: relative;
   cursor: pointer;
   flex: none;
@@ -504,31 +497,3 @@
   outline-offset: 2px;
 }
 
-/* ---------- folder sources: granted folder access + classic upload (sourceInputs.tsx) ---------- */
-.folder-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.folder-summary .badge svg {
-  vertical-align: -1px;
-}
-.folder-summary details summary {
-  cursor: pointer;
-}
-.folder-summary .tight-list {
-  margin: 4px 0 0;
-  padding-left: 1.2em;
-}
-.folder-access-notes {
-  margin: 0;
-  padding-left: 1.2em;
-}
-.folder-access-notes li + li {
-  margin-top: 2px;
-}
-.refresh-folder {
-  background: var(--surface-2);
-}

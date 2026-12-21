@@ -12,7 +12,6 @@ import type {
   ChildrenResponse,
   ConceptSummary,
   CoverageResponse,
-  EdgeDetailResponse,
   FileContentResponse,
   FilesResponse,
   Flow,
@@ -22,40 +21,38 @@ import type {
   LensResponse,
   NodeDetailResponse,
   OverviewResponse,
-  PathResponse,
   ProjectConceptsResponse,
-  Recommendation,
   SearchResponse,
   SymbolDetailResponse,
   TechnologiesResponse,
-  TechnologyInstance,
 } from '@codeatlas/shared';
 import {
   breadcrumb,
   coverageDetail,
   fileAnnotations,
-  findPath,
   flowSummaries,
-  focusFlow,
   getArchitecture,
   getChildren,
-  getEdgeDetail,
   getLens,
   impactOf,
   search,
   symbolDetail,
 } from '../analysis/query.js';
-import { buildInspectorSections } from '../explain/index.js';
-import { recommend } from '../learning/index.js';
+import { KnownPlaces } from '../analysis/doors/places.js';
+import { isFolderEntry } from '../analysis/inventory.js';
+import { withTextHits } from '../analysis/query/search.js';
 import { ACTIVE_STATUSES, publicJob, publicRevision } from '../db/index.js';
 import { createReanalyzeJob } from '../jobs/service.js';
 import type { IndexedBundle } from '../services/bundles.js';
 import type { AppContext } from '../services/types.js';
-import { ApiHttpError, notFound, parse } from './errors.js';
-import { conceptSummary, knowledgeContext, masteryIndex, revisionScope, safeConcept, summaryOf, type RevisionScope } from './helpers.js';
-import { entityId, filePath, focusFlowBody, lensId, reanalyzeBody } from './schemas.js';
+import { ApiHttpError, parse } from './errors.js';
+import { conceptSummary, masteryIndex, revisionScope, safeConcept, summaryOf, type RevisionScope } from './helpers.js';
+import { entityId, filePath, lensId, reanalyzeBody } from './schemas.js';
 
 const P = '/api/projects/:id/revisions/:rev';
+
+/** asked for by an old link or an id that this version does not have */
+const gone = (code: string, what: string): ApiHttpError => new ApiHttpError(404, code, `This ${what} is not in this version of the project.`, 'It may have been renamed or removed. Open the newest version.');
 
 export function summarizeFlow(f: Flow): FlowSummary {
   return {
@@ -79,19 +76,15 @@ export function safeFlowSummaries(entry: IndexedBundle): FlowSummary[] {
   }
 }
 
-export function scopedRecommendations(ctx: AppContext, scope: RevisionScope): Recommendation[] {
-  try {
-    const dismissed = ctx.repos.learning.dismissedIds();
-    return recommend(knowledgeContext(ctx, scope, { withAi: false })).filter((r) => !dismissed.has(r.id));
-  } catch (err) {
-    ctx.log.warn({ code: (err as Error).name }, 'recommendations unavailable');
-    return [];
-  }
-}
+const contentsCache = new WeakMap<IndexedBundle, Map<string, string>>();
 
-function topTechnologies(techs: TechnologyInstance[]): TechnologyInstance[] {
-  const rank = (t: TechnologyInstance) => (t.used ? 2 : 0) + (t.scope === 'runtime' ? 1 : 0) + Math.min(t.usageSites.length, 50) / 100;
-  return [...techs].sort((a, b) => rank(b) - rank(a)).slice(0, 12);
+/** The stored text of a version, kept as long as its bundle is in memory, so typing in the search box stays fast. */
+function readContents(ctx: AppContext, scope: RevisionScope): Map<string, string> {
+  const cached = contentsCache.get(scope.entry);
+  if (cached) return cached;
+  const contents = ctx.repos.projects.allFileContents(scope.project.id, scope.revision.id);
+  contentsCache.set(scope.entry, contents);
+  return contents;
 }
 
 function conceptSummariesFor(ids: Iterable<string>): ConceptSummary[] {
@@ -114,7 +107,6 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
     return {
       project: scope.project,
       revision: publicRevision(scope.revision),
-      overview: bundle.overview,
       coverage: bundle.coverage,
       lenses: bundle.lenses,
       counts: {
@@ -124,12 +116,9 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
         entryPoints: bundle.entryPoints.length,
         technologies: bundle.technologies.length,
         concepts: new Set(bundle.conceptInstances.map((c) => c.conceptId)).size,
-        files: bundle.inventory.length,
+        files: bundle.coverage.totalFiles,
         symbols: bundle.symbols.length,
       },
-      topTechnologies: topTechnologies(bundle.technologies),
-      flows: safeFlowSummaries(scope.entry),
-      recommendations: scopedRecommendations(ctx, scope),
       isStale: !scope.revision.isActive,
     };
   });
@@ -143,7 +132,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
   app.get(`${P}/architecture/children`, async (req): Promise<ChildrenResponse> => {
     const scope = revisionScope(ctx, req);
     const { parent } = parse(z.object({ parent: entityId }), req.query ?? {}, 'query');
-    if (!scope.entry.ix.nodeById.has(parent)) throw notFound('Node', 'The node may not exist in this revision.');
+    if (!scope.entry.ix.nodeById.has(parent)) throw gone('node_not_found', 'part');
     return getChildren(scope.entry.ix, parent);
   });
 
@@ -170,20 +159,13 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
     return res;
   });
 
-  // ---------------------------------------------------------------- node / edge / path / search
+  // ---------------------------------------------------------------- node / search
   app.get(`${P}/nodes/:nodeId`, async (req): Promise<NodeDetailResponse> => {
     const scope = revisionScope(ctx, req);
     const { nodeId } = parse(z.object({ nodeId: entityId }), { nodeId: (req.params as { nodeId?: string }).nodeId }, 'params');
     const { ix, bundle } = scope.entry;
     const node = ix.nodeById.get(nodeId);
-    if (!node) {
-      throw new ApiHttpError(
-        404,
-        'node_not_found',
-        'Node not found in this revision.',
-        nodeId.startsWith('sym:') ? 'Symbols are available from the symbols endpoint of their file.' : 'It may have been removed or renamed in this revision.',
-      );
-    }
+    if (!node) throw gone('node_not_found', 'part');
     const parent = node.parentId ? (ix.nodeById.get(node.parentId) ?? null) : null;
     let children: ArchNode[];
     try {
@@ -215,12 +197,6 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
         ? bundle.symbols.filter((s) => node.symbols.includes(s.id) || (filePathOfNode !== undefined && s.path === filePathOfNode))
         : [];
     const entryPoints = bundle.entryPoints.filter((e) => node.entryPoints.includes(e.id) || e.nodeId === nodeId);
-    let sections: NodeDetailResponse['sections'] = [];
-    try {
-      sections = buildInspectorSections(knowledgeContext(ctx, scope, { withAi: false }), nodeId);
-    } catch (err) {
-      ctx.log.warn({ code: (err as Error).name }, 'inspector sections unavailable');
-    }
     let impact: NodeDetailResponse['impact'] = [];
     try {
       impact = impactOf(ix, nodeId, 4);
@@ -253,30 +229,11 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
       symbols,
       entryPoints,
       tests: node.tests,
-      sections,
       impact,
     };
   });
 
-  app.get(`${P}/edges/:edgeId`, async (req): Promise<EdgeDetailResponse> => {
-    const scope = revisionScope(ctx, req);
-    const { edgeId } = parse(z.object({ edgeId: entityId }), { edgeId: (req.params as { edgeId?: string }).edgeId }, 'params');
-    if (!scope.entry.ix.edgeById.has(edgeId)) throw new ApiHttpError(404, 'edge_not_found', 'Relationship not found in this revision.');
-    const d = getEdgeDetail(scope.entry.ix, edgeId);
-    if (!d) throw new ApiHttpError(404, 'edge_not_found', 'Relationship not found in this revision.');
-    return d;
-  });
-
-  app.get(`${P}/path`, async (req): Promise<PathResponse> => {
-    const scope = revisionScope(ctx, req);
-    const q = parse(z.object({ from: entityId, to: entityId }), req.query ?? {}, 'query');
-    for (const id of [q.from, q.to]) {
-      if (!scope.entry.ix.nodeById.has(id)) throw new ApiHttpError(404, 'node_not_found', `Node "${id}" not found in this revision.`);
-    }
-    return findPath(scope.entry.ix, q.from, q.to);
-  });
-
-  const searchTypes = ['node', 'file', 'symbol', 'technology', 'concept', 'flow', 'entry-point'] as const;
+  const searchTypes = ['node', 'file', 'symbol', 'technology', 'concept', 'flow', 'entry-point', 'door', 'text'] as const;
   app.get(`${P}/search`, async (req): Promise<SearchResponse> => {
     const scope = revisionScope(ctx, req);
     const q = parse(
@@ -297,7 +254,9 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
       const bad = types.filter((t) => !(searchTypes as readonly string[]).includes(t));
       if (bad.length) throw new ApiHttpError(400, 'invalid_request', `Unknown search type(s): ${bad.join(', ')}.`, `Use: ${searchTypes.join(', ')}.`);
     }
-    return { query: q.q, results: search(scope.entry.ix, q.q, types, q.limit ?? 30) };
+    const limit = q.limit ?? 30;
+    const names = search(scope.entry.ix, q.q, types, limit);
+    return { query: q.q, results: withTextHits(names, () => readContents(ctx, scope), q.q, types, limit) };
   });
 
   // ---------------------------------------------------------------- flows
@@ -320,36 +279,21 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
     return { flow, nodes, edges };
   }
 
-  app.post(`${P}/flows/focus`, async (req): Promise<FlowDetailResponse> => {
-    const scope = revisionScope(ctx, req);
-    const body = parse(focusFlowBody, req.body ?? {});
-    for (const id of [body.startNodeId, body.endNodeId].filter((x): x is string => Boolean(x))) {
-      if (!scope.entry.ix.nodeById.has(id)) throw new ApiHttpError(404, 'node_not_found', `Node "${id}" not found in this revision.`);
-    }
-    const flow = focusFlow(scope.entry.ix, body.startNodeId, body.endNodeId, body.name);
-    if (!flow) {
-      throw new ApiHttpError(
-        422,
-        'no_flow_found',
-        body.endNodeId ? 'No statically known call path connects these nodes.' : 'No statically known calls start from this node.',
-        'Pick a different start node (for example a route handler or entry point), or report the missing flow as feedback.',
-      );
-    }
-    return flowDetail(scope.entry, flow);
-  });
-
   app.get(`${P}/flows/:flowId`, async (req): Promise<FlowDetailResponse> => {
     const scope = revisionScope(ctx, req);
     const { flowId } = parse(z.object({ flowId: entityId }), { flowId: (req.params as { flowId?: string }).flowId }, 'params');
     const flow = scope.entry.ix.flowById.get(flowId);
-    if (!flow) throw new ApiHttpError(404, 'flow_not_found', 'Flow not found in this revision.', 'It may have changed in this revision; pick it again from the flow list.');
-    return flowDetail(scope.entry, flow);
+    if (!flow) throw gone('flow_not_found', 'path');
+    // the facts know the places that a line of code only puts together (as on a door's page)
+    const places = new KnownPlaces(scope.entry.bundle.insight?.facts);
+    const outline = flow.outline && { ...flow.outline, steps: flow.outline.steps.map((s) => places.step(s)) };
+    return flowDetail(scope.entry, { ...flow, outline });
   });
 
   // ---------------------------------------------------------------- files / code
   app.get(`${P}/files`, async (req): Promise<FilesResponse> => {
     const scope = revisionScope(ctx, req);
-    return { files: scope.entry.bundle.inventory };
+    return { files: scope.entry.bundle.inventory.filter((f) => !isFolderEntry(f)) };
   });
 
   app.get(`${P}/file`, async (req): Promise<FileContentResponse> => {
@@ -357,14 +301,8 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
     const { path: p } = parse(z.object({ path: filePath }), req.query ?? {}, 'query');
     const { bundle, ix } = scope.entry;
     const file = bundle.inventory.find((f) => f.path === p);
-    if (!file) throw new ApiHttpError(404, 'file_not_found', 'File not found in this revision.', 'It may have been removed, excluded by an ignore rule or renamed.');
+    if (!file) throw gone('file_not_found', 'file');
     const content = ctx.repos.projects.getFileContent(scope.project.id, scope.revision.id, p);
-    let unavailableReason: string | undefined;
-    if (content === null) {
-      if (file.status === 'excluded') unavailableReason = `Excluded from analysis${file.reason ? `: ${file.reason}` : ''}. Its content is not stored.`;
-      else if (file.status === 'unsupported') unavailableReason = `Unsupported file${file.reason ? ` (${file.reason})` : ''}; its content is not stored.`;
-      else unavailableReason = file.reason ? `Content not available: ${file.reason}.` : 'Content was not stored for this file (binary, too large or skipped during import).';
-    }
     let annotations: FileContentResponse['annotations'] = [];
     try {
       annotations = fileAnnotations(ix, p);
@@ -377,7 +315,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
       path: p,
       file,
       content,
-      ...(unavailableReason ? { unavailableReason } : {}),
+      ...(content === null ? { unavailableReason: bundle.insight?.files.find((f) => f.path === p)?.reason ?? 'The text of this file was not kept.' } : {}),
       language: file.language,
       symbols: bundle.symbols.filter((s) => s.path === p),
       annotations,
@@ -389,7 +327,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
     const scope = revisionScope(ctx, req);
     const { symbolId } = parse(z.object({ symbolId: entityId }), { symbolId: (req.params as { symbolId?: string }).symbolId }, 'params');
     const d = symbolDetail(scope.entry.ix, symbolId);
-    if (!d) throw new ApiHttpError(404, 'symbol_not_found', 'Symbol not found in this revision.');
+    if (!d) throw gone('symbol_not_found', 'function or class');
     return d;
   });
 
@@ -451,12 +389,12 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
     const body = parse(reanalyzeBody, req.body ?? {});
     const s = body.scope;
     const { ix, bundle } = scope.entry;
-    if (s.type === 'file' && !bundle.inventory.some((f) => f.path === s.path)) throw new ApiHttpError(404, 'file_not_found', 'File not found in this revision.');
-    if (s.type === 'node' && !ix.nodeById.has(s.nodeId)) throw new ApiHttpError(404, 'node_not_found', 'Node not found in this revision.');
-    if (s.type === 'flow' && !ix.flowById.has(s.flowId)) throw new ApiHttpError(404, 'flow_not_found', 'Flow not found in this revision.');
+    if (s.type === 'file' && !bundle.inventory.some((f) => f.path === s.path)) throw gone('file_not_found', 'file');
+    if (s.type === 'node' && !ix.nodeById.has(s.nodeId)) throw gone('node_not_found', 'part');
+    if (s.type === 'flow' && !ix.flowById.has(s.flowId)) throw gone('flow_not_found', 'path');
     const active = ctx.repos.jobs.listForProject(scope.project.id).some((j) => ACTIVE_STATUSES.includes(j.status));
     if (active) {
-      throw new ApiHttpError(409, 'job_in_progress', 'An analysis is already queued or running for this project.', 'Wait for it to finish, or cancel it first.');
+      throw new ApiHttpError(409, 'job_in_progress', 'This project is already being read.', 'Wait until it has finished, or cancel it first.');
     }
     const job = createReanalyzeJob(ctx, scope.project, scope.revision.id, s);
     reply.status(202);

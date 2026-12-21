@@ -7,12 +7,11 @@
  * Implementation lives in ./query/*:
  *   architecture.ts  whole-system map, children, breadcrumbs
  *   lens.ts          lens graphs (system, dependency, data, deployment, schema, state, flow, knowledge, change)
- *   graph.ts         path tracing, impact, edge detail
+ *   graph.ts         impact, edge detail
  *   search.ts        ranked search with navigation targets
  *   annotations.ts   code annotations and symbol detail
  *   coverage.ts      flow summaries and drillable coverage
  *   diff.ts          revision comparison
- *   focus.ts         user-focused flows (same walker as the analysis-time flow builder)
  */
 import type {
   AnalysisBundle,
@@ -20,11 +19,9 @@ import type {
   ChildrenResponse,
   CodeAnnotation,
   CoverageResponse,
-  EdgeDetailResponse,
   FlowSummary,
   LensId,
   LensResponse,
-  PathResponse,
   RevisionDiff,
   SearchResult,
   SymbolDetailResponse,
@@ -36,8 +33,8 @@ import { annotations, symbolInfo } from './query/annotations.js';
 import { architecture, children, crumbs } from './query/architecture.js';
 import { coverage, summaries } from './query/coverage.js';
 import { diff } from './query/diff.js';
-import { focus } from './query/focus.js';
-import { edgeDetail, impact, path } from './query/graph.js';
+import { edgeDetail, impact, type EdgeDetail } from './query/graph.js';
+export type { EdgeDetail } from './query/graph.js';
 import { lens } from './query/lens.js';
 import { searchBundle } from './query/search.js';
 
@@ -74,13 +71,8 @@ export function getLens(ix: BundleIndex, lensId: LensId): LensResponse {
 }
 
 /** Edge with its endpoints, underlying lower-level references and participating flows (also for lens-aggregated edge ids). */
-export function getEdgeDetail(ix: BundleIndex, edgeId: string): EdgeDetailResponse | null {
+export function getEdgeDetail(ix: BundleIndex, edgeId: string): EdgeDetail | null {
   return edgeDetail(ix, edgeId);
-}
-
-/** Directed path first; then paths between contained elements; then ignoring direction; otherwise says no path is known. */
-export function findPath(ix: BundleIndex, from: string, to: string): PathResponse {
-  return path(ix, from, to);
 }
 
 /** Upstream dependents of a node (who breaks if it changes), bounded BFS */
@@ -118,9 +110,4 @@ export function coverageDetail(ix: BundleIndex): CoverageResponse {
 /** Compare two revisions by stable ids; review flags filled by caller from mastery records */
 export function diffBundles(from: AnalysisBundle, to: AnalysisBundle, projectId: string): RevisionDiff {
   return diff(from, to, projectId);
-}
-
-/** Build a focused flow from a user-chosen start node (and optional end node) using the call graph */
-export function focusFlow(ix: BundleIndex, startNodeId: string, endNodeId?: string, name?: string): Flow | null {
-  return focus(ix, startNodeId, endNodeId, name);
 }

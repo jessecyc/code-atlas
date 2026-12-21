@@ -3,7 +3,10 @@
  * Errors are thrown as ApiRequestError carrying the server's code/message/recovery.
  */
 import type { ApiError } from '@codeatlas/shared';
-export { api } from '@codeatlas/shared';
+import { useConnection } from './connection';
+export { api, insightApi } from '@codeatlas/shared';
+
+export const SERVER_AWAY = { code: 'server_unreachable', message: 'CodeAtlas is not running.', recovery: 'Start it again and this page will reconnect.' };
 
 export class ApiRequestError extends Error {
   constructor(
@@ -14,6 +17,24 @@ export class ApiRequestError extends Error {
     public details?: unknown,
   ) {
     super(message);
+  }
+}
+
+/** the server has no such route or thing */
+export function isNotFound(e: unknown): boolean {
+  return e instanceof ApiRequestError && e.status === 404;
+}
+
+/** fetch, with the browser's raw "Failed to fetch" turned into words, and the connection state kept up to date */
+async function request(path: string, init: RequestInit): Promise<Response> {
+  try {
+    const res = await fetch(path, init);
+    useConnection.getState().setOffline(false);
+    return res;
+  } catch (e) {
+    if (init.signal?.aborted) throw e;
+    useConnection.getState().setOffline(true);
+    throw new ApiRequestError(0, SERVER_AWAY.code, SERVER_AWAY.message, SERVER_AWAY.recovery);
   }
 }
 
@@ -33,19 +54,19 @@ async function handle<T>(res: Response): Promise<T> {
   throw new ApiRequestError(
     res.status,
     body?.error?.code ?? `http_${res.status}`,
-    body?.error?.message ?? res.statusText ?? 'Request failed',
+    body?.error?.message ?? (res.statusText || 'The request failed.'),
     body?.error?.recovery,
     body?.error?.details,
   );
 }
 
 export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  return handle<T>(await fetch(path, { signal, headers: { accept: 'application/json' } }));
+  return handle<T>(await request(path, { signal, headers: { accept: 'application/json' } }));
 }
 
 export async function sendJson<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   return handle<T>(
-    await fetch(path, {
+    await request(path, {
       method,
       signal,
       headers: body === undefined ? { accept: 'application/json' } : { 'content-type': 'application/json', accept: 'application/json' },
@@ -78,10 +99,10 @@ export function upload<T>(path: string, form: FormData, onProgress?: (loaded: nu
       if (xhr.status >= 200 && xhr.status < 300) resolve(body as T);
       else {
         const e = (body as ApiError | null)?.error;
-        reject(new ApiRequestError(xhr.status, e?.code ?? `http_${xhr.status}`, e?.message ?? 'Upload failed', e?.recovery, e?.details));
+        reject(new ApiRequestError(xhr.status, e?.code ?? `http_${xhr.status}`, e?.message ?? 'The files could not be sent.', e?.recovery, e?.details));
       }
     };
-    xhr.onerror = () => reject(new ApiRequestError(0, 'network', 'Network error during upload', 'Check that the CodeAtlas server is running and try again.'));
+    xhr.onerror = () => reject(new ApiRequestError(0, SERVER_AWAY.code, SERVER_AWAY.message, 'Start it again, then choose the files once more.'));
     xhr.send(form);
   });
 }

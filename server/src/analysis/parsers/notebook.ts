@@ -7,7 +7,7 @@
  * result is remapped so SourceRefs point into the notebook file.
  */
 import type { ParsedFile } from '@codeatlas/shared';
-import { LineIndex, PARSER, emptyParsed, firstParagraph, uniqueQName, symId } from './common.js';
+import { LineIndex, emptyParsed, firstParagraph, uniqueQName, symId } from './common.js';
 import { remapIds } from './link.js';
 import type { ParseUnit } from './linkTypes.js';
 
@@ -268,12 +268,19 @@ export function mergeCellUnits(path: string, units: ParseUnit[]): ParseUnit {
     }
     for (const [k, v] of lb.classFields) la.classFields.set(k, v);
     for (const [k, v] of lb.classBases) la.classBases.set(k, v);
+    for (const [k, v] of lb.values) la.values.set(k, v);
+    for (const [k, v] of lb.results) la.results.set(k, v);
+    for (const [k, v] of lb.returned) la.returned.set(k, v);
     la.routes.push(...lb.routes);
     la.mounts.push(...lb.mounts);
     la.pendingRefs.push(...lb.pendingRefs);
     la.pendingConsts.push(...lb.pendingConsts);
     la.calls.push(...lb.calls);
     la.pendingVia.push(...lb.pendingVia);
+    la.requests.push(...lb.requests);
+    la.answers.push(...lb.answers);
+    la.starts.push(...lb.starts);
+    la.aiSites.push(...lb.aiSites);
     la.redisLists.push(...lb.redisLists);
     la.mainCalls.push(...lb.mainCalls);
     la.sqlDriver = la.sqlDriver ?? lb.sqlDriver;

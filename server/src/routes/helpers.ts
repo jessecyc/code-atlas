@@ -2,7 +2,7 @@
  * Project / revision resolution with workspace isolation (AC-11): a project outside the workspace or a
  * revision belonging to another project is always a 404, never a leak.
  */
-import type { FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Concept, ConceptSummary, MasteryRecord, NavTarget, Project } from '@codeatlas/shared';
 import { getConcept } from '../knowledge/index.js';
 import type { RevisionRow } from '../db/index.js';
@@ -40,15 +40,15 @@ export function resolveRevision(app: AppContext, project: Project, rev: string):
       throw new ApiHttpError(
         409,
         'no_active_revision',
-        'This project has no analyzed revision yet.',
-        'Wait for the analysis job to finish, or retry it from the project page.',
+        'This project has not been read yet.',
+        'Wait until that has finished, or try again from the project page.',
       );
     }
     const r = app.repos.projects.getRevision(project.id, project.activeRevisionId);
     if (r) return r;
   }
   const r = app.repos.projects.getRevision(project.id, rev);
-  if (!r) throw new ApiHttpError(404, 'revision_not_found', 'Revision not found in this project.', 'Use the active revision or pick one from the revision list.');
+  if (!r) throw new ApiHttpError(404, 'revision_not_found', 'This version no longer exists.', 'Open the latest version, or pick another one from the list of versions.');
   return r;
 }
 
@@ -60,11 +60,29 @@ export function requireAnalysis(app: AppContext, project: Project, rev: string):
     throw new ApiHttpError(
       409,
       'revision_not_ready',
-      `Revision ${revision.number} has no completed analysis (status: ${revision.status}).`,
-      'Wait for the analysis to finish or retry the job.',
+      `Version ${revision.number} has not been read yet.`,
+      'Wait until that has finished, or try again.',
     );
   }
   return { project, revision, entry };
+}
+
+/** project routes that work without the analysis result */
+const WITHOUT_ANALYSIS = /^\/api\/projects\/:id(\/(jobs|refresh|ai)\b|\/revisions\/:rev$|$)/;
+
+/**
+ * Reads the result a request needs into memory before its route runs, in small steps: the result of a big project
+ * takes seconds to read, and other requests are answered meanwhile.
+ */
+export function registerAnalysisPreload(server: FastifyInstance, app: AppContext): void {
+  server.addHook('preHandler', async (req) => {
+    const route = req.routeOptions.url ?? '';
+    if (!route.startsWith('/api/projects/:id') || WITHOUT_ANALYSIS.test(route)) return;
+    const { id, rev = 'active' } = req.params as { id: string; rev?: string };
+    const project = app.repos.projects.get(id);
+    const revisionId = rev === 'active' ? project?.activeRevisionId : rev;
+    if (project && revisionId) await app.bundles.load(project.id, revisionId);
+  });
 }
 
 const scopeParams = z.object({ id: idParam, rev: idParam });
@@ -114,7 +132,7 @@ export function masteryIndex(records: MasteryRecord[]): Map<string, MasteryRecor
 // ---------------------------------------------------------------- stale targets
 
 /** does a navigation target still exist in the given (active) analysis? */
-export function targetExists(entry: IndexedBundle | null, target: NavTarget | null, lessonExists?: (pathId: string, lessonId: string) => boolean): boolean {
+export function targetExists(entry: IndexedBundle | null, target: NavTarget | null): boolean {
   if (!target) return true;
   switch (target.type) {
     case 'home':
@@ -122,8 +140,6 @@ export function targetExists(entry: IndexedBundle | null, target: NavTarget | nu
       return true;
     case 'concept':
       return safeConcept(target.conceptId) !== undefined;
-    case 'lesson':
-      return lessonExists ? lessonExists(target.pathId, target.lessonId) : true;
     default:
       break;
   }

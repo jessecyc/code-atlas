@@ -72,7 +72,8 @@ export function readPort(env, envFileText) {
 
 /**
  * Turn one server output line into something worth showing, or null to hide it.
- * Request logs and other "info" lines are noise here; warnings and errors are not.
+ * Request logs and other "info" lines are noise here; warnings and errors are not. Neither is the copy that the server
+ * makes of the projects before it upgrades its database (`copy`, server/src/index.ts).
  */
 export function friendlyLogLine(line) {
   const text = line.trim();
@@ -80,6 +81,7 @@ export function friendlyLogLine(line) {
   if (!text.startsWith('{')) return text;
   try {
     const entry = JSON.parse(text);
+    if (typeof entry.copy === 'string') return `\n  This version keeps its data in a new way. A copy of your projects as they were is here:\n  ${entry.copy}`;
     if (typeof entry.level !== 'number' || entry.level < 40) return null;
     const label = entry.level >= 50 ? 'Problem' : 'Note';
     return `${label}: ${entry.msg ?? 'see the server log'}${entry.err?.message ? ` (${entry.err.message})` : ''}`;

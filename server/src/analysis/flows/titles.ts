@@ -5,7 +5,8 @@
 import { articleFor, code, extractStatusCode, humanize, payloadPhrase, preview, singular, statusPhrase } from './text.js';
 import type { AiEvent, BranchEvent, DataEvent } from './types.js';
 
-type SqlVerb = 'select' | 'insert' | 'update' | 'delete' | 'create' | 'upsert' | null;
+/** 'change': the database itself is changed (a view, an index, who may read it), not its rows */
+type SqlVerb = 'select' | 'insert' | 'update' | 'delete' | 'create' | 'upsert' | 'change' | null;
 
 export function sqlVerb(statement: string | null): SqlVerb {
   if (!statement) return null;
@@ -14,9 +15,19 @@ export function sqlVerb(statement: string | null): SqlVerb {
   if (/^insert\b|^replace\s+into\b/.test(s)) return /on conflict|on duplicate/.test(s) ? 'upsert' : 'insert';
   if (/^update\b/.test(s)) return 'update';
   if (/^delete\b/.test(s)) return 'delete';
-  if (/^create\b/.test(s)) return 'create';
+  if (/^drop\s+(table|database|schema|collection)\b|^truncate\b/.test(s)) return 'delete';
+  if (/^create\s+(?:temp(?:orary)?\s+|virtual\s+|unlogged\s+)?table\b/.test(s)) return 'create';
+  if (/^(create|drop|alter|grant|revoke|comment\s+on)\b/.test(s)) return 'change';
   if (/^upsert\b|^merge\b/.test(s)) return 'upsert';
   return null;
+}
+
+/**
+ * `CREATE INDEX ... ON notes`, `GRANT SELECT ON notes`: nothing is saved in `notes`, the database itself is changed. What
+ * is shown is the statement, an index without the table and columns it is for. Null for every other statement.
+ */
+export function databaseChange(statement: string | null): string | null {
+  return statement && sqlVerb(statement) === 'change' ? statement.replace(/^(\W*create\s+(?:unique\s+)?index\b.*?)\s+on\s[\s\S]*$/i, '$1') : null;
 }
 
 /** Table name from a SQL statement preview when the parser did not supply one. */
@@ -27,9 +38,25 @@ export function sqlTable(statement: string | null): string | null {
     /\bupdate\s+["'`[]?([\w.]+)/i.exec(statement) ??
     /\bdelete\s+from\s+["'`[]?([\w.]+)/i.exec(statement) ??
     /\bfrom\s+["'`[]?([\w.]+)/i.exec(statement) ??
-    /\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?["'`[]?([\w.]+)/i.exec(statement);
+    /\bcreate\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+|virtual\s+|unlogged\s+|materialized\s+)?(?:table|view)\s+(?:if\s+not\s+exists\s+)?["'`[]?([\w.]+)/i.exec(statement) ??
+    /\bcreate\s+(?:unique\s+)?index\b[\s\S]*?\bon\s+["'`[]?([\w.]+)/i.exec(statement) ??
+    /\b(?:drop|alter)\s+(?:table|view|index)\s+(?:if\s+exists\s+)?["'`[]?([\w.]+)/i.exec(statement) ??
+    // SQLAlchemy: `select(db.notes.c.id)`, `insert(db.notes)`; a bare name may be a variable
+    /^(?:select|insert|update|delete)\(\s*\w+\.(\w+)(?=\s*[),]|\.c\.)/.exec(statement);
   return m ? m[1] : null;
 }
+
+/** asking whether a file is there, or making the folder for it, says nothing about what is read or saved */
+const FOLDER_WORK = /^\w+\.(exists|existsSync|pathExists|is_file|is_dir|isfile|isdir|l?stat|l?statSync|access|accessSync|mkdir|mkdirSync|makedirs|ensureDir)$/;
+
+/**
+ * Statements that set how the connection behaves or group other statements, and looks at folders: nothing is read or
+ * saved by them. Making or changing tables, views and roles changes the database, so it is not upkeep.
+ */
+export const isUpkeep = (ev: Pick<DataEvent, 'statement'>): boolean =>
+  FOLDER_WORK.test(ev.statement ?? '') ||
+  // `client.set(key, value)` is written down as "set" alone
+  /^\W*(PRAGMA|SET(?=\s)|VACUUM|ANALYZE|BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION|\$?transaction|atomic|transaction\.atomic)\b/i.test(ev.statement ?? '');
 
 function rowPhrase(table: string): string {
   const one = singular(humanize(table).split(' ').pop() ?? table);
@@ -44,6 +71,9 @@ export function dataTitle(ev: DataEvent, storeName: string, storeKind: string | 
   const verb = sqlVerb(ev.statement);
   const table = ev.target ?? sqlTable(ev.statement);
   const v = ev.via.toLowerCase();
+  const change = databaseChange(ev.statement);
+  if (change) return `Run ${preview(change, 80)}`;
+  if (ev.deletes && !verb) return `Delete ${table ? `"${table}"` : v === 'fs' || v === 'open' ? 'a file' : 'data'}${v === 'fs' || v === 'open' ? '' : ` from the ${storeName.replace(/^the /i, '')}`}`;
   if (verb && table) {
     switch (verb) {
       case 'insert':
@@ -107,6 +137,7 @@ export function transactionTitle(events: DataEvent[]): string {
 /** "Ask Claude (Anthropic API) to generate a response", "Compute embeddings with OpenAI API" */
 export function aiTitle(ev: AiEvent, providerName: string): string {
   const op = (ev.operation ?? '').toLowerCase();
+  if (ev.runsLocally) return `Run a model on this computer (${providerName}${ev.operation ? `, ${ev.operation}` : ''})`;
   if (/embed|encode/.test(op) || /sentence-transformers/.test(ev.provider)) return `Compute embeddings with ${providerName}`;
   if (/rerank/.test(op)) return `Rerank candidates with ${providerName}`;
   if (/messages|chat|complet|generate|invoke|predict/.test(op)) {
@@ -184,11 +215,6 @@ export function classifyDecision(condition: string, ctx: DecisionContext = {}): 
   return { title: plainDecisionTitle(c), concept: null };
 }
 
-/** Plain-language title for a decision condition (see classifyDecision for the evidence rules). */
-export function decisionTitle(condition: string, ctx: DecisionContext = {}): string {
-  return classifyDecision(condition, ctx).title;
-}
-
 /** "Check that the name exists" for `!input.name` / `not row` / `x is None`; null for other conditions */
 function presenceTitle(c: string): string | null {
   const missing = /^!\s*([A-Za-z_$][\w$.]*)$/.exec(c) ?? /^not\s+([A-Za-z_][\w.]*)$/.exec(c) ?? /^([A-Za-z_$][\w$.]*)\s*(?:===?|is)\s*(?:null|undefined|None)$/.exec(c);
@@ -218,6 +244,12 @@ export function errorName(text: string | undefined): string | null {
   if (!text) return null;
   const m = /\bnew\s+([A-Z][\w.]*)/.exec(text) ?? /\braise\s+([A-Z][\w.]*)/.exec(text) ?? /^\s*([A-Z][\w.]*(?:Error|Exception))\b/.exec(text);
   return m ? m[1] : null;
+}
+
+/** `raise typer.Exit()`, `raise SystemExit(code)`: the program ends, but nothing says that something went wrong */
+export function isPlainExit(text: string | undefined): boolean {
+  const given = /\braise\s+(?:[\w.]+\.)?(?:SystemExit|Exit)\b\s*(?:\((.*)\)?)?/s.exec(text ?? '');
+  return given !== null && !/^\s*(code\s*=\s*)?([1-9]\d*\s*\)?$|[rbf]?["'])/.test(given[1] ?? '');
 }
 
 /** Title of the alternate step of an early-exit branch. */

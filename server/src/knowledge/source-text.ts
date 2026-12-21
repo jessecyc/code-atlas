@@ -1,305 +1,229 @@
 /**
- * Source-text views used by heuristic concept detection.
- *
- * Every view keeps the original line structure (same number of lines, text
- * never moved), so evidence line numbers stay exact:
- *  - raw:   the file as stored (redacted), overly long lines blanked
- *  - code:  comments / docstrings blanked, string contents kept
- *  - short: additionally regex literals and prose-like string contents blanked
- *  - bare:  additionally every string content blanked except module specifiers
- *
- * The scanners are deliberately approximate (no full tokenizer): they exist so
- * that "// TODO: add retries", keyword tables and documentation embedded in code
- * are not mistaken for implementations.
+ * The text of a file without its comments, and without what is written inside quotes. A commented-out line, a note
+ * such as "TODO: retry" or a word in a message is not something the code does. Nothing moves: what is left out
+ * becomes spaces, so line numbers stay exact. The texts in quotes are kept apart, each with what stands around it.
  */
-import type { LangFamily } from './detect-rules.js';
+export type Family = 'js' | 'py' | 'sql' | 'html';
 
-/** Lines longer than this are treated as minified/generated and ignored. */
-export const MAX_LINE_LENGTH = 1000;
-
-// ---------------------------------------------------------------------------
-// Comment masking (so "// TODO: add retries" does not claim retries exist)
-// ---------------------------------------------------------------------------
-
-/** Index of an unquoted comment marker in a line, or -1 (approximate quote tracking). */
-function unquotedIndexOf(line: string, marker: string, from = 0): number {
-  let quote: string | null = null;
-  for (let i = from; i < line.length; i++) {
-    const ch = line[i];
-    if (quote) {
-      if (ch === '\\') i++;
-      else if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === '`') {
-      quote = ch;
-      continue;
-    }
-    if (line.startsWith(marker, i)) {
-      // "http://" is not a comment
-      if (marker === '//' && i > 0 && line[i - 1] === ':') continue;
-      return i;
-    }
-  }
-  return -1;
+/** One text in quotes. A template keeps its `${...}` parts as `${}`. */
+export interface TextLiteral {
+  /** 1-based line of the opening quote */
+  line: number;
+  text: string;
+  /** the code just before the opening quote, without spaces and without a Python prefix such as f or r: "(", "=", "sql" */
+  before: string;
+  /** the first character of code after the closing quote, '' at the end of the file */
+  after: string;
 }
 
-function maskCStyle(lines: string[], lineMarker: string): string[] {
-  let inBlock = false;
-  return lines.map((raw) => {
+export interface MaskedText {
+  withoutComments: string[];
+  withoutTexts: string[];
+  texts: TextLiteral[];
+}
+
+/** longer lines are generated code */
+const MAX_LINE_LENGTH = 1000;
+/** what a character belongs to */
+const CODE = 0;
+const COMMENT = 1;
+const IN_QUOTES = 2;
+
+export function maskText(original: string, family: Family): MaskedText {
+  const text = original.replace(/\r\n/g, '\n');
+  const scanner = new Scanner(text, family);
+  const parts = scanner.scan();
+  return {
+    withoutComments: linesWith(text, (i) => parts[i] !== COMMENT),
+    withoutTexts: linesWith(text, (i) => parts[i] === CODE),
+    texts: literalsOf(text, parts, scanner.literals),
+  };
+}
+
+/** a word before the quote: a tag of a template, or the end of a name */
+const WORD_BEFORE = /[\w$.]+$/;
+const PYTHON_PREFIX = /(^|[^\w$.])[rRuUbBfF]{1,2}$/;
+
+function literalsOf(text: string, parts: Uint8Array, literals: Literal[]): TextLiteral[] {
+  let line = 1;
+  let counted = 0;
+  return [...literals]
+    .sort((a, b) => a.open - b.open)
+    .map((l) => {
+      for (; counted < l.open; counted++) if (text[counted] === '\n') line++;
+      return literalAt(text, parts, l, line);
+    });
+}
+
+function literalAt(text: string, parts: Uint8Array, { open, close, segments }: Literal, line: number): TextLiteral {
+  let i = open - 1;
+  while (i >= 0 && (parts[i] === COMMENT || /\s/.test(text[i]))) i--;
+  let before = text.slice(Math.max(0, i - 39), i + 1);
+  if (PYTHON_PREFIX.test(before)) before = before.replace(/[rRuUbBfF]{1,2}$/, '').trimEnd();
+  const word = WORD_BEFORE.exec(before)?.[0];
+  let j = close;
+  while (j < text.length && (parts[j] === COMMENT || /\s/.test(text[j]))) j++;
+  return { line, text: segments.join('${}'), before: word ?? before.slice(-1), after: text[j] ?? '' };
+}
+
+function linesWith(text: string, isKept: (index: number) => boolean): string[] {
+  let start = 0;
+  return text.split('\n').map((line) => {
     let out = '';
-    let i = 0;
-    while (i < raw.length) {
-      if (inBlock) {
-        const end = raw.indexOf('*/', i);
-        if (end < 0) return out;
-        inBlock = false;
-        i = end + 2;
-        continue;
-      }
-      const block = unquotedIndexOf(raw, '/*', i);
-      const lineC = unquotedIndexOf(raw, lineMarker, i);
-      if (lineC >= 0 && (block < 0 || lineC < block)) return out + raw.slice(i, lineC);
-      if (block >= 0) {
-        out += raw.slice(i, block);
-        inBlock = true;
-        i = block + 2;
-        continue;
-      }
-      return out + raw.slice(i);
-    }
+    if (line.length <= MAX_LINE_LENGTH) for (let i = 0; i < line.length; i++) out += isKept(start + i) ? line[i] : ' ';
+    start += line.length + 1;
     return out;
   });
 }
 
-function maskPython(lines: string[]): string[] {
-  let mode: 'code' | 'doc' | 'str' = 'code';
-  let delim = '"""';
-  return lines.map((raw) => {
-    if (mode !== 'code') {
-      const end = raw.indexOf(delim);
-      const wasDoc = mode === 'doc';
-      if (end >= 0) mode = 'code';
-      return wasDoc ? '' : raw;
-    }
-    const trimmed = raw.trimStart();
-    const tq = /^[rRuUbBfF]{0,2}("""|''')/.exec(trimmed);
-    if (tq) {
-      // standalone string / docstring: blank it
-      const d = tq[1];
-      const rest = trimmed.slice(tq[0].length);
-      if (!rest.includes(d)) {
-        mode = 'doc';
-        delim = d;
-      }
-      return '';
-    }
-    const tripleAt = raw.search(/"""|'''/);
-    if (tripleAt >= 0) {
-      const d = raw.slice(tripleAt, tripleAt + 3);
-      const rest = raw.slice(tripleAt + 3);
-      if (!rest.includes(d)) {
-        mode = 'str';
-        delim = d;
-      }
-      return raw;
-    }
-    const hash = unquotedIndexOf(raw, '#');
-    return hash >= 0 ? raw.slice(0, hash) : raw;
-  });
+/** a text in quotes: where its quotes stand, and its parts between `${...}` */
+interface Literal {
+  open: number;
+  close: number;
+  segments: string[];
 }
 
-function maskNotebook(lines: string[]): string[] {
-  // Notebook JSON: code cell source lines look like `    "    # comment\n",`
-  return lines.map((raw) => {
-    const m = /^\s*"(\s*)(.*)$/.exec(raw);
-    if (m && m[2].startsWith('#')) return '';
-    return raw;
-  });
-}
+/** Says of every character what it belongs to, and keeps the texts in quotes. */
+class Scanner {
+  readonly literals: Literal[] = [];
+  private readonly parts: Uint8Array;
+  private at = 0;
 
-// ---------------------------------------------------------------------------
-// Literal masking (so keyword lists, regexes and prose inside strings do not count)
-// ---------------------------------------------------------------------------
-
-/** Short identifier-like literals ("express", "./db.js", "node:fs", "tool_result") */
-const SHORT_LITERAL_RE = /^[\w@.:/$#+-]{0,60}$/;
-/** text immediately before a module-specifier string literal */
-const IMPORT_CONTEXT_RE = /(\brequire\s*\(\s*|\bimport\s*\(\s*|\bfrom\s+|^\s*import\s+|\bimport_module\s*\(\s*)$/;
-
-function blank(s: string): string {
-  return s.replace(/[^\n]/g, ' ');
-}
-
-const REGEX_PREFIX = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^']);
-
-/**
- * Produce two literal-masked views of comment-masked JS/TS or Python code:
- *  - short: prose-like string contents and regex literals blanked;
- *  - bare:  every string content blanked except import/require specifiers.
- * Works on the whole file so multi-line template literals and triple-quoted
- * strings are handled. Approximate by design, but it never moves text, so
- * line numbers stay valid (falls back to the input if line counts differ).
- */
-function maskLiterals(code: string[], family: LangFamily): { short: string[]; bare: string[] } {
-  if (family !== 'js' && family !== 'py') return { short: code, bare: code };
-  const text = code.join('\n');
-  let short = '';
-  let bare = '';
-  let i = 0;
-  let lastSignificant = '';
-  const tplDepth: number[] = []; // brace depth at each `${` of an open template literal
-  let braces = 0;
-
-  const emitCode = (t: string) => {
-    short += t;
-    bare += t;
-  };
-  const emitBody = (body: string, specifierAllowed: boolean) => {
-    short += SHORT_LITERAL_RE.test(body) ? body : blank(body);
-    const lineStart = bare.lastIndexOf('\n') + 1;
-    const before = bare.slice(lineStart, bare.length - 1); // text before the opening quote
-    bare += specifierAllowed && SHORT_LITERAL_RE.test(body) && IMPORT_CONTEXT_RE.test(before) ? body : blank(body);
-  };
-  const readQuoted = (quote: string, start: number): number => {
-    let j = start;
-    while (j < text.length) {
-      const ch = text[j];
-      if (ch === '\\') {
-        j += 2;
-        continue;
-      }
-      if (ch === quote) return j + 1;
-      if (ch === '\n') return j;
-      j++;
-    }
-    return j;
-  };
-  /** scan a template-literal chunk starting at j; returns the index after it */
-  const templateChunk = (start: number): number => {
-    let j = start;
-    while (j < text.length) {
-      const c = text[j];
-      if (c === '\\') {
-        j += 2;
-        continue;
-      }
-      if (c === '`') {
-        emitBody(text.slice(start, j), false);
-        emitCode('`');
-        return j + 1;
-      }
-      if (c === '$' && text[j + 1] === '{') {
-        emitBody(text.slice(start, j), false);
-        emitCode('${');
-        tplDepth.push(braces);
-        braces++;
-        return j + 2;
-      }
-      j++;
-    }
-    emitBody(text.slice(start), false);
-    return text.length;
-  };
-
-  while (i < text.length) {
-    const ch = text[i];
-    const triple = text.slice(i, i + 3);
-    if (family === 'py' && (triple === '"""' || triple === "'''")) {
-      const end = text.indexOf(triple, i + 3);
-      emitCode(triple);
-      emitBody(text.slice(i + 3, end < 0 ? text.length : end), false);
-      if (end >= 0) emitCode(triple);
-      i = end < 0 ? text.length : end + 3;
-      lastSignificant = 'a';
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const end = readQuoted(ch, i + 1);
-      const closed = end - 1 > i && text[end - 1] === ch;
-      emitCode(ch);
-      emitBody(text.slice(i + 1, closed ? end - 1 : end), true);
-      if (closed) emitCode(ch);
-      i = end;
-      lastSignificant = 'a';
-      continue;
-    }
-    if (family === 'js' && ch === '`') {
-      emitCode('`');
-      i = templateChunk(i + 1);
-      lastSignificant = 'a';
-      continue;
-    }
-    if (family === 'js' && ch === '}' && tplDepth.length && tplDepth[tplDepth.length - 1] === braces - 1) {
-      tplDepth.pop();
-      braces--;
-      emitCode('}');
-      i = templateChunk(i + 1);
-      lastSignificant = 'a';
-      continue;
-    }
-    if (
-      family === 'js' &&
-      ch === '/' &&
-      text[i + 1] !== '/' &&
-      text[i + 1] !== '*' &&
-      (lastSignificant === '' || REGEX_PREFIX.has(lastSignificant) || /\breturn\s*$/.test(bare.slice(-12)))
-    ) {
-      let j = i + 1;
-      let inClass = false;
-      let ok = false;
-      while (j < text.length && text[j] !== '\n') {
-        const c = text[j];
-        if (c === '\\') {
-          j += 2;
-          continue;
-        }
-        if (c === '[') inClass = true;
-        else if (c === ']') inClass = false;
-        else if (c === '/' && !inClass) {
-          ok = true;
-          break;
-        }
-        j++;
-      }
-      if (ok) {
-        emitCode('/' + blank(text.slice(i + 1, j)) + '/');
-        i = j + 1;
-        lastSignificant = 'a';
-        continue;
-      }
-    }
-    if (ch === '{') braces++;
-    else if (ch === '}') braces = Math.max(0, braces - 1);
-    if (!/\s/.test(ch)) lastSignificant = /[\w$)\]]/.test(ch) ? 'a' : ch;
-    emitCode(ch);
-    i++;
+  constructor(
+    private readonly text: string,
+    private readonly family: Family,
+  ) {
+    this.parts = new Uint8Array(text.length);
   }
-  const shortLines = short.split('\n');
-  const bareLines = bare.split('\n');
-  return {
-    short: shortLines.length === code.length ? shortLines : code,
-    bare: bareLines.length === code.length ? bareLines : code,
-  };
-}
 
-export interface FileLines {
-  raw: string[];
-  /** comments blanked (string contents kept) */
-  code: string[];
-  /** comments, regex literals and prose-like string contents blanked */
-  short: string[];
-  /** comments, regex literals and all string contents except module specifiers blanked */
-  bare: string[];
-}
+  scan(): Uint8Array {
+    if (this.family === 'js') this.javascript(false);
+    else if (this.family === 'py') this.python();
+    else this.sqlOrHtml();
+    return this.parts;
+  }
 
-export function codeLinesFor(text: string, family: LangFamily, path: string): FileLines {
-  const raw = text.split(/\r?\n/).map((l) => (l.length > MAX_LINE_LENGTH ? '' : l));
-  let code: string[];
-  if (path.toLowerCase().endsWith('.ipynb')) code = maskNotebook(raw);
-  else if (family === 'py') code = maskPython(raw);
-  else if (family === 'sql') code = maskCStyle(raw, '--');
-  else code = maskCStyle(raw, '//');
-  const masked = path.toLowerCase().endsWith('.ipynb') ? { short: code, bare: code } : maskLiterals(code, family);
-  return { raw, code, short: masked.short, bare: masked.bare };
+  private javascript(insideTemplate: boolean): void {
+    for (let depth = 0; this.at < this.text.length; ) {
+      const c = this.text[this.at];
+      if (this.isAt('//')) this.comment(this.find('\n', 2));
+      else if (this.isAt('/*')) this.comment(this.find('*/', 2) + 2);
+      else if (c === '"' || c === "'") this.quoted(c);
+      else if (c === '`') this.template();
+      else if (c === '/' && this.regexCanStart()) this.regex();
+      else if (insideTemplate && c === '}' && depth === 0) return;
+      else {
+        if (c === '{') depth++;
+        else if (c === '}') depth--;
+        this.at++;
+      }
+    }
+  }
+
+  private python(): void {
+    while (this.at < this.text.length) {
+      const c = this.text[this.at];
+      const triple = this.isAt('"""') ? '"""' : this.isAt("'''") ? "'''" : null;
+      if (c === '#') this.comment(this.find('\n', 1));
+      else if (triple) {
+        const end = this.find(triple, 3) + 3;
+        if (this.isDocumentation()) this.comment(end);
+        else this.literal(end, 3);
+      } else if (c === '"' || c === "'") this.quoted(c);
+      else this.at++;
+    }
+  }
+
+  private sqlOrHtml(): void {
+    const marks: [string, string][] = this.family === 'sql' ? [['--', '\n'], ['/*', '*/']] : [['<!--', '-->']];
+    while (this.at < this.text.length) {
+      const mark = marks.find(([open]) => this.isAt(open));
+      if (mark) this.comment(this.find(mark[1], mark[0].length) + (mark[1] === '\n' ? 0 : mark[1].length));
+      else this.at++;
+    }
+  }
+
+  private quoted(quote: string): void {
+    let end = this.at + 1;
+    while (end < this.text.length && this.text[end] !== quote && this.text[end] !== '\n') end += this.text[end] === '\\' ? 2 : 1;
+    this.literal(this.text[end] === quote ? end + 1 : end, 1);
+  }
+
+  /** a text in quotes that ends at `end`; `quote` is the length of its quotes */
+  private literal(end: number, quote: number): void {
+    this.literals.push({ open: this.at, close: end, segments: [this.text.slice(this.at + quote, end - quote)] });
+    this.inQuotes(end);
+  }
+
+  private template(): void {
+    const open = this.at;
+    const segments: string[] = [];
+    let from = this.at + 1;
+    let end = from;
+    while (end < this.text.length && this.text[end] !== '`') {
+      if (this.text.startsWith('${', end)) {
+        segments.push(this.text.slice(from, end));
+        this.inQuotes(end + 1);
+        this.at = end + 2;
+        this.javascript(true);
+        end = this.at + 1;
+        from = end;
+      } else end += this.text[end] === '\\' ? 2 : 1;
+    }
+    segments.push(this.text.slice(from, end));
+    this.inQuotes(end + 1);
+    this.literals.push({ open, close: end + 1, segments });
+  }
+
+  private regex(): void {
+    let end = this.at + 1;
+    for (let inClass = false; end < this.text.length && this.text[end] !== '\n' && (inClass || this.text[end] !== '/'); ) {
+      if (this.text[end] === '[') inClass = true;
+      else if (this.text[end] === ']') inClass = false;
+      end += this.text[end] === '\\' ? 2 : 1;
+    }
+    if (this.text[end] === '/') this.inQuotes(end + 1);
+    else this.at++;
+  }
+
+  /** after a name, a number or a closing bracket a slash divides; after `<` it closes a JSX tag */
+  private regexCanStart(): boolean {
+    const i = this.lastCodeBefore(this.at);
+    if (i >= 0 && this.text[i] === '<') return false;
+    return i < 0 || !/[\w$)\]}"'`]/.test(this.text[i]) || /(^|\W)(return|typeof|case)$/.test(this.text.slice(Math.max(0, i - 7), i + 1));
+  }
+
+  /** a text that stands alone on its line and is not a value */
+  private isDocumentation(): boolean {
+    const lineStart = this.text.lastIndexOf('\n', this.at - 1) + 1;
+    if (!/^[ \t]*[rRuUbBfF]{0,2}$/.test(this.text.slice(lineStart, this.at))) return false;
+    const i = this.lastCodeBefore(lineStart);
+    return i < 0 || !/[([{,=+%\\]/.test(this.text[i]);
+  }
+
+  private lastCodeBefore(index: number): number {
+    let i = index - 1;
+    while (i >= 0 && (this.parts[i] === COMMENT || /\s/.test(this.text[i]))) i--;
+    return i;
+  }
+
+  private isAt(mark: string): boolean {
+    return this.text.startsWith(mark, this.at);
+  }
+
+  private find(mark: string, skip: number): number {
+    const i = this.text.indexOf(mark, this.at + skip);
+    return i < 0 ? this.text.length : i;
+  }
+
+  private comment(end: number): void {
+    this.parts.fill(COMMENT, this.at, end);
+    this.at = end;
+  }
+
+  /** the quotes themselves stay, so that it is still visible that a text stands there */
+  private inQuotes(end: number): void {
+    this.parts.fill(IN_QUOTES, this.at + 1, end - 1);
+    this.at = end;
+  }
 }

@@ -93,10 +93,6 @@ export class SnapshotCollector {
     return this.files.length;
   }
 
-  addWarning(message: string): void {
-    this.warnings.push(message);
-  }
-
   /** Mark the import as truncated by a source-specific limit (e.g. entry cap). */
   truncate(message: string): void {
     this.truncated = true;

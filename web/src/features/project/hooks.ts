@@ -3,13 +3,10 @@
  * Query keys follow the conventions in lib/hooks.ts.
  */
 import { useEffect } from 'react';
-import { useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type {
   ArchitectureResponse,
   Bookmark,
-  ConversationSummary,
-  CoverageResponse,
   DemoInfo,
   Feedback,
   Note,
@@ -73,14 +70,6 @@ export function useFeedbackList(projectId: string) {
   });
 }
 
-export function useConversations(projectId: string) {
-  return useQuery({
-    queryKey: ['project', projectId, 'conversations'],
-    queryFn: async ({ signal }) => listFrom<ConversationSummary>(await getJson<unknown>(api.conversations(projectId), signal), 'conversations'),
-    enabled: Boolean(projectId),
-  });
-}
-
 export function useProgress(projectId: string, enabled = true) {
   return useQuery({
     queryKey: ['project', projectId, 'progress'],
@@ -98,36 +87,9 @@ export function useArchitecture(projectId: string, rev: string, enabled = true) 
   });
 }
 
-export function useCoverage(projectId: string, rev: string, enabled = true) {
-  return useQuery({
-    queryKey: ['rev', projectId, rev, 'coverage'],
-    queryFn: ({ signal }) => getJson<CoverageResponse>(api.coverage(projectId, rev), signal),
-    enabled: Boolean(projectId) && enabled,
-  });
-}
-
 /** Set the document title for a top-level page. (Project sections get theirs from ProjectLayout.) */
 export function useDocumentTitle(title: string | null | undefined) {
   useEffect(() => {
     if (title) document.title = `${title} · CodeAtlas`;
   }, [title]);
-}
-
-/** Scroll to the element named by location.hash once `ready` (React Router does not do this). */
-export function useHashScroll(ready: boolean) {
-  const { hash } = useLocation();
-  useEffect(() => {
-    if (!ready || !hash) return;
-    const t = setTimeout(() => {
-      const el = document.getElementById(decodeURIComponent(hash.slice(1)));
-      if (!el) return;
-      el.scrollIntoView({ block: 'start' });
-      const focusable = el.querySelector<HTMLElement>('h2, h3, summary');
-      if (focusable) {
-        if (!focusable.hasAttribute('tabindex') && focusable.tagName !== 'SUMMARY') focusable.setAttribute('tabindex', '-1');
-        focusable.focus({ preventScroll: true });
-      }
-    }, 50);
-    return () => clearTimeout(t);
-  }, [ready, hash]);
 }

@@ -105,7 +105,6 @@ export function ensureSymbolNode(ctx: BuildContext, symId: string): string | nul
     },
     confidence: 1,
   });
-  if (s.doc) node.documented = { text: s.doc, ref: ctx.symbolRef(s) };
   return node.id;
 }
 
@@ -124,7 +123,7 @@ export function buildFileAndSymbolNodes(ctx: BuildContext): void {
     const tags: string[] = [entry.inv.fileClass];
     if (entry.inv.language) tags.push(entry.inv.language);
     if (entry.parsed?.isMainModule) tags.push('main');
-    const node = ctx.addNode({
+    ctx.addNode({
       id: fileId,
       kind: 'file',
       level: 'A3',
@@ -143,7 +142,6 @@ export function buildFileAndSymbolNodes(ctx: BuildContext): void {
       },
       confidence: 1,
     });
-    if (entry.parsed?.moduleDoc) node.documented = { text: entry.parsed.moduleDoc, ref: ctx.ref(path, 1) };
 
     // significant symbols -> A4 nodes (classes first so methods can nest under them)
     // exported-but-otherwise-unremarkable symbols are capped harder to keep large graphs readable
@@ -158,7 +156,7 @@ export function buildFileAndSymbolNodes(ctx: BuildContext): void {
       .sort((a, b) => (a.kind === 'class' ? 0 : 1) - (b.kind === 'class' ? 0 : 1) || a.startLine - b.startLine);
     for (const s of ranked) ensureSymbolNode(ctx, s.id);
     if (syms.filter((s) => priorityOf(s, roles) > 0).length > MAX_SYMBOL_NODES_PER_FILE && ctx.once(`sym-cap`)) {
-      ctx.uncertain(`Some files have more than ${MAX_SYMBOL_NODES_PER_FILE} significant symbols; only the first ${MAX_SYMBOL_NODES_PER_FILE} per file are shown as graph nodes (all symbols remain searchable).`);
+      ctx.uncertain(`Some files have more than ${MAX_SYMBOL_NODES_PER_FILE} functions and classes. The diagram shows the first ${MAX_SYMBOL_NODES_PER_FILE} of each file; the search finds all of them.`);
     }
   }
 }

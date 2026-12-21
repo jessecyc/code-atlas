@@ -1,10 +1,14 @@
 /**
- * Lightweight disclosure popover: a trigger button that toggles a non-modal panel.
- * Escape and outside clicks close it; focus returns to the trigger. Used for the project
- * switcher, revision menu, depth control and live job status in the headers.
+ * Small panel opened by a button: menus of the bar, the list of further places, short help. Escape and a press outside
+ * close it, focus moves in on opening and back to the button on closing. It stays inside the window on small screens.
  */
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { nextInMenu } from './listOrder';
 import './project.css';
+
+/** smallest distance to the window's edge */
+const EDGE = 8;
+const FOCUSABLE = 'a[href], button:not([disabled]), input, select, textarea, [tabindex="0"]';
 
 export function Popover({
   trigger,
@@ -17,56 +21,80 @@ export function Popover({
   hasPopup = 'dialog',
 }: {
   trigger: ReactNode;
-  /** accessible name for the trigger button */
+  /** accessible name of the button */
   triggerLabel: string;
   triggerClassName?: string;
   title?: string;
   children: ReactNode | ((close: () => void) => ReactNode);
   align?: 'start' | 'end';
   width?: number;
-  hasPopup?: 'dialog' | 'menu' | 'listbox';
+  /** "menu" for a list of links and commands */
+  hasPopup?: 'dialog' | 'menu';
 }) {
   const [open, setOpen] = useState(false);
-  const wrap = useRef<HTMLDivElement>(null);
+  const wrap = useRef<HTMLSpanElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const id = useId();
 
-  const close = useCallback((restoreFocus = true) => {
+  const close = useCallback(() => {
     setOpen(false);
-    if (restoreFocus) btn.current?.focus();
+    btn.current?.focus();
   }, []);
+
+  useLayoutEffect(() => {
+    const p = panel.current;
+    if (!open || !p) return;
+    const box = p.getBoundingClientRect();
+    const right = document.documentElement.clientWidth - EDGE;
+    const shift = box.right > right ? right - box.right : box.left < EDGE ? EDGE - box.left : 0;
+    if (shift) p.style.transform = `translateX(${shift}px)`;
+    // below the window's lower edge: open upwards when there is more room above
+    const trigger = btn.current?.getBoundingClientRect();
+    if (trigger && box.bottom > window.innerHeight - EDGE && trigger.top > window.innerHeight - trigger.bottom) p.classList.add('up');
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
-    const onDoc = (e: MouseEvent) => {
-      if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
+    const onPress = (e: MouseEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
+        // an open dialog or panel behind this one stays open
+        e.preventDefault();
         close();
+        return;
       }
+      // in a menu ↑ and ↓ go from one item to the next (Help > Keyboard says so), also out of a row of choices such as
+      // Light / Dark, which keeps ← and → for itself; a field keeps all its keys
+      const p = panel.current;
+      const at = document.activeElement;
+      if (hasPopup !== 'menu' || !p || !p.contains(at) || at?.matches('input, select, textarea')) return;
+      const next = nextInMenu([...p.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0), at, e.key);
+      if (!next) return;
+      e.preventDefault();
+      e.stopPropagation();
+      next.focus();
     };
-    document.addEventListener('mousedown', onDoc);
-    document.addEventListener('keydown', onKey);
-    // move focus into the panel for keyboard users
-    const first = panel.current?.querySelector<HTMLElement>('a[href], button:not([disabled]), input, select, textarea, [tabindex="0"]');
-    first?.focus();
+    document.addEventListener('mousedown', onPress);
+    document.addEventListener('keydown', onKey, true);
+    panel.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
     return () => {
-      document.removeEventListener('mousedown', onDoc);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onPress);
+      document.removeEventListener('keydown', onKey, true);
     };
-  }, [open, close]);
+  }, [open, close, hasPopup]);
 
   return (
-    <div className="ca-popover-wrap" ref={wrap}>
+    <span className="ca-popover-wrap" ref={wrap}>
       <button
         ref={btn}
         type="button"
         className={triggerClassName}
         aria-expanded={open}
-        aria-haspopup={hasPopup === 'dialog' ? 'dialog' : undefined}
+        aria-haspopup="dialog"
         aria-controls={open ? id : undefined}
         aria-label={triggerLabel}
         title={triggerLabel}
@@ -75,18 +103,11 @@ export function Popover({
         {trigger}
       </button>
       {open ? (
-        <div
-          id={id}
-          ref={panel}
-          className={`ca-popover ${align}`}
-          role={hasPopup === 'dialog' ? 'dialog' : undefined}
-          aria-label={title ?? triggerLabel}
-          style={{ width }}
-        >
+        <div id={id} ref={panel} tabIndex={-1} className={`ca-popover ${align} ${hasPopup}`} role="dialog" aria-label={title ?? triggerLabel} style={{ width }}>
           {title ? <div className="ca-popover-title">{title}</div> : null}
-          {typeof children === 'function' ? children(() => close()) : children}
+          {typeof children === 'function' ? children(close) : children}
         </div>
       ) : null}
-    </div>
+    </span>
   );
 }

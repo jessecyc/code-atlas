@@ -6,10 +6,31 @@
  * Ids: ep:<kind>:<path>#<name>. Each entry point is hosted by a node (handler symbol
  * node when resolvable, else the file node, else the manifest's component).
  */
-import type { EntryPoint, EntryPointKind, ManifestInfo, SourceRef } from '@codeatlas/shared';
+import type { EntryPoint, EntryPointKind, ManifestInfo, ParsedUiHandler, SourceRef } from '@codeatlas/shared';
+import { commandsOf, programFile, programLine } from '../doors/command-lines.js';
 import type { BuildContext } from './context.js';
 import { ensureSymbolNode } from './filenodes.js';
 import { basename, dirname, extname, joinPath, normalizePath, pushUnique, stem } from './util.js';
+
+/** things that happen on their own while a page is open; nobody decides to do them */
+const NOT_A_DECISION =
+  /^(mouse(enter|leave|over|out|move|down|up)|pointer\w*|touch\w*|wheel|focus(in|out)?|blur|scroll(end)?|resize|hashchange|popstate|pageshow|pagehide|(before)?unload|visibilitychange|load|domcontentloaded|error|message|storage|online|offline|animation\w*|transition\w*|drag(start|end|over|enter|leave)?|contextmenu|select(ionchange)?|toggle|abort|ended|play|pause)$/;
+const TEXT_FIELD = /^(input|textarea)$/;
+
+/**
+ * Something a person does on purpose: a click, a submitted form, a changed field. Keys count only in a text field:
+ * a key listener on the whole page is a shortcut without a control.
+ */
+export function isUserAction(h: Pick<ParsedUiHandler, 'event' | 'control' | 'element'>): boolean {
+  const event = h.event.replace(/^on/i, '').toLowerCase();
+  if (/^key/.test(event)) return TEXT_FIELD.test(h.control ?? h.element?.replace(/[<>]/g, '') ?? '');
+  if (/^(close|cancel)$/.test(event)) return h.control !== undefined && h.control !== null && h.control !== 'dialog';
+  return !NOT_A_DECISION.test(event) || (event === 'select' && h.control === 'button') || (event === 'toggle' && h.control === 'button');
+}
+
+/** what a page does by itself when it opens; a picture that has loaded is something else */
+export const isPageOpening = (h: Pick<ParsedUiHandler, 'event' | 'control' | 'element'>): boolean =>
+  /^(on)?(load|domcontentloaded|pageshow)$/i.test(h.event) && !h.control && !/^</.test(h.element ?? '');
 
 const SIGNIFICANT_SCRIPTS = new Set(['start', 'dev', 'serve', 'server', 'web', 'worker', 'api']);
 const MAX_LIBRARY_EXPORTS = 30;
@@ -57,21 +78,10 @@ function scriptTarget(ctx: BuildContext, manifest: ManifestInfo, command: string
 }
 
 /** "pkg.cli:main" (console_scripts) -> symbol / file node */
-function pythonScriptTarget(ctx: BuildContext, manifest: ManifestInfo, command: string): string | null {
-  const m = /^\s*([\w.]+)(?::([\w.]+))?\s*$/.exec(command);
-  if (!m) return null;
-  const base = dirname(manifest.path);
-  const modPath = m[1].replace(/\./g, '/');
-  for (const candidate of [`${modPath}.py`, `${modPath}/__init__.py`, `src/${modPath}.py`, `src/${modPath}/__init__.py`]) {
-    const p = normalizePath(joinPath(base, candidate));
-    if (!ctx.nodes.has(`file:${p}`)) continue;
-    if (m[2]) {
-      const sym = `sym:${p}#${m[2]}`;
-      if (ctx.symbolById.has(sym)) return ensureSymbolNode(ctx, sym) ?? `file:${p}`;
-    }
-    return `file:${p}`;
-  }
-  return null;
+function pythonScriptTarget(ctx: BuildContext, s: ManifestInfo['scripts'][number]): string | null {
+  const fileId = s.targetPath ? `file:${s.targetPath}` : '';
+  if (!ctx.nodes.has(fileId)) return null;
+  return (s.targetSymbolId && ctx.symbolById.has(s.targetSymbolId) ? ensureSymbolNode(ctx, s.targetSymbolId) : null) ?? fileId;
 }
 
 export function buildEntryPoints(ctx: BuildContext): EntryPoint[] {
@@ -87,7 +97,7 @@ export function buildEntryPoints(ctx: BuildContext): EntryPoint[] {
       eps.add('test', p.path, stem(p.path), { name: `Tests in ${basename(p.path)}`, ref: ctx.fileRef(p.path), nodeId: fileId, significant: false });
       continue;
     }
-    for (const r of p.routes) {
+    for (const [factIndex, r] of p.routes.entries()) {
       const method = r.method.toUpperCase();
       if (method === 'USE') continue;
       const name = `${method} ${r.path}`;
@@ -98,24 +108,37 @@ export function buildEntryPoints(ctx: BuildContext): EntryPoint[] {
         ref: ref(r.line, r.handlerSymbolId ? { symbol: ctx.symbolById.get(r.handlerSymbolId)?.qualifiedName } : undefined),
         nodeId: hostFor(ctx, p.path, r.handlerSymbolId),
         significant: true,
+        factIndex,
       });
       if (ep.ref.symbol === undefined) delete ep.ref.symbol;
     }
-    for (const h of p.uiHandlers) {
+    for (const [factIndex, h] of p.uiHandlers.entries()) {
       const target = h.element ?? h.handlerText;
-      const name = `${h.event} on ${target}`.trim();
-      // ROB-5: a user action starts at a DOM/intrinsic control. Callback props passed to custom
-      // components (`<Stepper onNext={...}>`) are internal wiring, and handlers the parser marks as
-      // trivial local-state updates are not significant; both stay listed as (non-significant) entry
-      // points but get no flow of their own. Parsers that do not record these fields keep the old behaviour.
-      const significant = h.intrinsic !== false && h.significant !== false;
-      eps.add('ui-event', p.path, `${h.event}:${target}`, { name, ref: ref(h.line), nodeId: hostFor(ctx, p.path, h.handlerSymbolId), significant });
+      // the property of a component: the places that use the component have entries of their own
+      if (h.fromProp && !h.handlerSymbolId && !h.bodyRange) continue;
+      // Callback props passed to custom components (`<Stepper onNext={...}>`) are internal wiring, and handlers the
+      // parser marks as trivial only change something on screen; both stay listed but get no flow of their own.
+      const significant = h.intrinsic !== false && h.significant !== false && (isUserAction(h) || isPageOpening(h));
+      eps.add('ui-event', p.path, `${h.event}:${h.label ?? target}`, {
+        name: h.label ? `"${h.label}"` : isPageOpening(h) ? 'When the page opens' : `${h.event} on ${target}`.trim(),
+        ref: ref(h.line),
+        nodeId: hostFor(ctx, p.path, h.handlerSymbolId),
+        significant,
+        factIndex,
+      });
     }
-    for (const c of p.cliCommands) {
-      eps.add('cli', p.path, c.name, { name: c.name === '__main__' ? `python ${p.path}` : c.name, ref: ref(c.line), nodeId: hostFor(ctx, p.path, c.handlerSymbolId), significant: true });
+    for (const { fact, index, line } of commandsOf(ctx, p)) {
+      eps.add('cli', p.path, line, { name: line, ref: ref(fact.line), nodeId: hostFor(ctx, p.path, fact.handlerSymbolId), significant: true, factIndex: index });
     }
-    for (const j of p.jobs) {
-      eps.add('job', p.path, j.name, { name: j.schedule ? `${j.name} (${j.schedule})` : j.name, ref: ref(j.line), nodeId: hostFor(ctx, p.path, j.handlerSymbolId), significant: true });
+    for (const [factIndex, j] of p.jobs.entries()) {
+      eps.add('job', p.path, j.name, {
+        name: j.schedule ? `${j.name} (${j.schedule})` : j.name,
+        ref: ref(j.line),
+        nodeId: hostFor(ctx, p.path, j.handlerSymbolId),
+        // a timer refreshes something while a page or a program is open; a job is started by a schedule
+        significant: j.framework !== 'timer',
+        factIndex,
+      });
     }
     for (const m of p.messaging) {
       if (m.kind !== 'consume') continue;
@@ -124,10 +147,7 @@ export function buildEntryPoints(ctx: BuildContext): EntryPoint[] {
     }
     const inv = ctx.files.get(p.path)?.inv;
     if (p.isMainModule && p.cliCommands.length === 0 && inv?.fileClass !== 'notebook') {
-      const lang = inv?.language ?? '';
-      const name = /^html?$/.test(lang) || /\.html?$/i.test(p.path)
-        ? `Open ${p.path} in a browser`
-        : `${lang === 'python' ? 'python' : 'node'} ${p.path}`;
+      const name = /\.html?$/i.test(p.path) ? `Open ${p.path} in a browser` : (programLine(ctx, p) ?? p.path);
       eps.add('main', p.path, 'main', { name, ref: ctx.fileRef(p.path), nodeId: fileId, significant: true });
     }
   }
@@ -150,8 +170,10 @@ export function buildEntryPoints(ctx: BuildContext): EntryPoint[] {
     for (const s of m.scripts) {
       const ref = ctx.ref(m.path, s.line ?? undefined, undefined, { configKey: `scripts.${s.name}` });
       if (m.ecosystem === 'pypi') {
-        const host = pythonScriptTarget(ctx, m, s.command) ?? manifestNode;
-        eps.add('cli', m.path, s.name, { name: s.name, ref, nodeId: host, significant: true });
+        const host = pythonScriptTarget(ctx, s);
+        // the commands of that file are listed under this name already
+        const listed = host !== null && s.targetPath && eps.list.some((e) => e.ref.path === s.targetPath && e.significant && ['cli', 'main'].includes(e.kind));
+        eps.add('cli', m.path, s.name, { name: s.name, ref, nodeId: host ?? manifestNode, significant: !listed });
         continue;
       }
       if (m.ecosystem === 'npm') {
@@ -175,7 +197,7 @@ export function buildEntryPoints(ctx: BuildContext): EntryPoint[] {
         const unit = ctx.unitOfFile.get(p);
         const unitKind = unit ? ctx.nodes.get(unit)?.kind : undefined;
         if (unitKind === 'library' || eps.list.some((e) => e.nodeId === fileId || e.ref.path === p)) continue;
-        eps.add('main', p, 'main', { name: `node ${p}`, ref: ctx.fileRef(p), nodeId: fileId, significant: true });
+        eps.add('main', p, 'main', { name: programFile(p), ref: ctx.fileRef(p), nodeId: fileId, significant: true });
       }
     }
   }
@@ -212,6 +234,6 @@ function addLibraryExports(ctx: BuildContext, eps: EntryPointSet): void {
         added++;
       }
     }
-    if (added >= MAX_LIBRARY_EXPORTS) ctx.uncertain(`Library unit ${u.name} exports more than ${MAX_LIBRARY_EXPORTS} symbols; only the first ${MAX_LIBRARY_EXPORTS} are listed as entry points.`);
+    if (added >= MAX_LIBRARY_EXPORTS) ctx.uncertain(`${u.name} offers more than ${MAX_LIBRARY_EXPORTS} functions and classes to other programs. Only the first ${MAX_LIBRARY_EXPORTS} are listed.`);
   }
 }

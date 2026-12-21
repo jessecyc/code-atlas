@@ -33,7 +33,7 @@ cd C:\Users\User\Desktop\TestIdeas\code-atlas
 npm.cmd run check
 ```
 
-`npm run check` runs typecheck, all tests (about 2,000), the production build and the secret scan. It must end without errors.
+`npm run check` runs typecheck, all tests (about 2,800), the production build and the secret scan. It must end without errors.
 
 ## Step 2 — License (already done: MIT)
 

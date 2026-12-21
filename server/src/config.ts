@@ -21,6 +21,7 @@
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadDotEnv, type DotEnvResult } from './env-file.js';
@@ -195,6 +196,11 @@ export const config = {
      */
     githubPartialMaxFiles: partialMaxFilesEnv(),
   },
+  /**
+   * Memory for reading one project, in MB (half of the computer's memory unless CODEATLAS_ANALYSIS_MEMORY says
+   * otherwise). A project that needs more ends with a message; the server keeps running.
+   */
+  analysisMemoryMb: Math.ceil(Math.min(limitEnv('CODEATLAS_ANALYSIS_MEMORY', 'bytes', Math.max(os.totalmem() / 2, 2 * 1024 ** 3)), os.totalmem()) / 1024 ** 2),
   /** bounds of one call-graph walk when building a flow (BRD: bounded, no infinite recursion) */
   flow: {
     maxSteps: boundedEnv('CODEATLAS_FLOW_MAX_STEPS', 80, 10, 5_000),

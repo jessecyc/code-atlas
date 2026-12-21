@@ -1,0 +1,95 @@
+/* The "Read again" dialog (features/reading/again). */
+.again-form {
+  display: grid;
+  gap: var(--s-4);
+}
+.again-form p {
+  margin: 0;
+}
+.again-from {
+  overflow-wrap: anywhere;
+}
+.again-from p {
+  margin-top: var(--s-1);
+}
+.again-hint {
+  display: block;
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.again-hint.error {
+  color: var(--danger);
+}
+.again-more summary {
+  width: fit-content;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--accent-text);
+}
+.again-more > :not(summary) {
+  margin-top: var(--s-3);
+}
+.again-field {
+  display: grid;
+  gap: var(--s-1);
+}
+.again-field label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.again-folder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+}
+.again-folder > svg {
+  flex: none;
+  color: var(--accent);
+}
+.again-folder > div {
+  flex: 1 1 260px;
+  overflow-wrap: anywhere;
+}
+.again-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-5);
+}
+.again-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3) var(--s-5);
+  margin-top: var(--s-1);
+}
+.again-end > span {
+  flex: 1 1 240px;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.again-copying {
+  display: grid;
+  gap: var(--s-2);
+  margin-top: var(--s-4);
+  font-size: var(--text-sm);
+}
+.again-done {
+  display: flex;
+  gap: var(--s-3);
+}
+.again-done > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ok);
+}
+.again-done strong {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+.again-done p {
+  margin: 2px 0 var(--s-4);
+  color: var(--text-2);
+}

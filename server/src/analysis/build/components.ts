@@ -1,22 +1,20 @@
 /**
- * A2 component synthesis and per-file logical mapping (BRD FR-03, FR-05).
+ * The folders inside each part (A2) and the place of every file (BRD FR-03, FR-05).
  *
- * Inside each unit, files are grouped by directory (below the unit's code root, e.g.
- * server/src) and the group gets a semantic name from its directory and its evidence
- * (routes/ -> "HTTP routes", services/ -> "Services", db/ -> "Data access", middleware/ ->
- * "Middleware" (cross-cutting) ...). Large groups are split one level further; tiny
- * generic sibling groups are merged when a unit has many groups. Tests become test-suite
- * components; manifests/config become a per-unit config component; Docker/compose/CI and
- * root-level configuration become the system-level "Configuration & deployment" component.
+ * Inside each part, files are grouped by folder (below the part's code root, e.g. server/src). A group carries the
+ * name of its folder exactly as written: what it is for is said by the author's own words (readme.ts) or by AI, never
+ * guessed from the name. Large groups are split one level further; single-file groups are merged into the code root
+ * when a part has many. Tests become test-suite components; settings become a per-part component; Docker, Compose,
+ * CI, start scripts and settings of the top folder become "Start and settings files".
  *
  * Every eligible file ends up with exactly one of: mappedNodeId (its component),
  * auxiliary (documentation, lockfile, asset, data, example, generated, vendored) or
  * unresolvedReason.
  */
 import type { Layer, NodeKind, SourceRef } from '@codeatlas/shared';
-import type { BuildContext, FileEntry } from './context.js';
-import { isCodeFile, nonProductAuxiliary } from './units.js';
-import { basename, dirname, isUnder, joinPath, plural, relativeTo, segments, titleCase } from './util.js';
+import type { BuildContext, FileEntry, UnitInfo } from './context.js';
+import { isCodeFile, isProgramFile, nonProductAuxiliary } from './units.js';
+import { basename, dirname, isUnder, joinPath, plural, relativeTo, segments } from './util.js';
 
 const TEST_DIRS = new Set(['tests', 'test', '__tests__', 'spec', 'specs', 'e2e', 'cypress', 'testing']);
 const DESCEND_DIRS = new Set(['src', 'source', 'lib', 'app', 'pkg']);
@@ -26,7 +24,7 @@ const CONFIG_DIR = /^(config|configs|configuration|settings|conf)$/i;
 const MERGE_THRESHOLD = 8;
 
 /** Files that describe how the system is built, deployed or run (system-level component). */
-export function isDeploymentPath(path: string): boolean {
+function isDeploymentPath(path: string): boolean {
   const base = basename(path).toLowerCase();
   if (base === 'dockerfile' || base.startsWith('dockerfile.') || base.endsWith('.dockerfile')) return true;
   if (/^(docker-)?compose(\.[\w-]+)?\.ya?ml$/.test(base)) return true;
@@ -95,76 +93,19 @@ interface Group {
   isPackageRoot?: boolean;
 }
 
-interface RoleName {
-  name: string;
-  layer: Layer;
-  crossCutting: boolean;
-  rule: string;
+/** the folder as it is written; files that lie directly in the part's folder are named as such */
+function nameGroup(g: Group, alone: boolean): string {
+  if (!g.dir) return 'Files in the top folder';
+  return (g.isCodeRoot || g.isPackageRoot) && !alone ? `Files directly in ${g.dir}/` : `${basename(g.dir)}/`;
 }
 
-/** Semantic naming of a code group (directory name + evidence). */
-function nameGroup(ctx: BuildContext, g: Group, unitKind: NodeKind | null): RoleName {
-  const base = basename(g.dir).toLowerCase();
-  const files = g.files.map((p) => ctx.files.get(p)).filter((f): f is FileEntry => Boolean(f));
+/** what the files of a group provably do, strongest first */
+function layerOf(files: FileEntry[]): Layer {
   const has = (pred: (f: FileEntry) => boolean) => files.some(pred);
-  const hasRoutes = has((f) => (f.parsed?.routes.length ?? 0) > 0);
-  const hasData = has((f) => (f.parsed?.dataAccess.length ?? 0) > 0);
-  const hasAi = has((f) => (f.parsed?.aiCalls.length ?? 0) > 0);
-  const hasUi = has((f) => (f.parsed?.uiHandlers.length ?? 0) > 0 || (f.parsed?.symbols.some((s) => s.kind === 'component') ?? false));
-  const mlImports = has((f) => (f.parsed?.imports ?? []).some((i) => /^(torch|tensorflow|keras|sklearn|xgboost|lightgbm|transformers)$/.test(i.packageName ?? '')));
-  const isClient = unitKind === 'client';
-  const rule = (name: string, layer: Layer, crossCutting = false): RoleName => ({ name, layer, crossCutting, rule: `directory '${basename(g.dir)}'` });
-
-  if (g.isPackageRoot) {
-    return { name: `${basename(g.dir)} package modules`, layer: 'domain', crossCutting: false, rule: `top-level modules of package '${basename(g.dir)}'` };
-  }
-  // groups made only of SQL files: schema (DDL) or query/model files (e.g. dbt models)
-  if (files.length > 0 && files.every((f) => /\.sql$/i.test(f.inv.path))) {
-    const ddl = files.some((f) => /CREATE\s+(TABLE|VIEW|INDEX)/i.test(f.content ?? ''));
-    return { name: ddl ? 'Database schema' : 'SQL models & queries', layer: 'data', crossCutting: false, rule: 'SQL files only' };
-  }
-  if (files.length > 0 && files.every((f) => f.inv.fileClass === 'notebook')) {
-    return { name: 'Notebooks', layer: 'data', crossCutting: false, rule: 'notebook files' };
-  }
-  if (g.isCodeRoot) {
-    const entry = has((f) => Boolean(f.parsed?.isMainModule) || (f.parsed?.routes.length ?? 0) > 0 || (f.parsed?.cliCommands.length ?? 0) > 0);
-    const jobs = has((f) => (f.parsed?.jobs.length ?? 0) > 0);
-    if (isClient) return { name: 'Client app', layer: 'interface', crossCutting: false, rule: 'files at the client root' };
-    if (entry) return { name: 'Application entry & setup', layer: 'interface', crossCutting: false, rule: 'top-level files with entry points' };
-    if (jobs) return { name: 'Job & pipeline definitions', layer: 'data', crossCutting: false, rule: 'top-level files defining jobs' };
-    const base = basename(g.dir);
-    return { name: base ? `${titleCase(base)} modules` : 'Top-level modules', layer: hasAi ? 'ai' : hasData ? 'data' : 'domain', crossCutting: false, rule: 'files at the code root' };
-  }
-  if (/^(routes?|routers?|endpoints?)$/.test(base)) return isClient && !hasRoutes ? rule('Pages', 'interface') : rule('HTTP routes', 'interface');
-  if (/^(controllers?|handlers?|resources)$/.test(base)) return hasRoutes ? rule('HTTP routes', 'interface') : rule(titleCase(basename(g.dir)), 'application');
-  if (/^(src|source|sources)$/.test(base)) return rule(isClient ? 'UI source' : hasRoutes ? 'Service source' : 'Source', isClient ? 'interface' : 'domain');
-  if (/^(api|apis)$/.test(base)) return hasRoutes ? rule('HTTP routes', 'interface') : isClient ? rule('API client', 'interface') : rule('API', 'interface');
-  if (/^views?$/.test(base)) return hasRoutes ? rule('HTTP routes', 'interface') : rule('Views', 'interface');
-  if (/^services?$/.test(base)) return isClient ? rule('API client', 'interface') : rule('Services', 'application');
-  if (/^(stores?|state|redux|slices)$/.test(base) && isClient) return rule('Client state', 'interface');
-  if (/^models?$/.test(base) && mlImports && !hasData) return rule('ML models', 'ai');
-  if (/^(db|database|databases|repositor(y|ies)|repos?|models?|dal|dao|persistence|storage|stores?|entities|orm)$/.test(base)) return rule('Data access', 'data');
-  if (/^migrations?$/.test(base)) return rule('Database migrations', 'data');
-  if (/^middlewares?$/.test(base)) return rule('Middleware', 'crosscutting', true);
-  if (/^(config|configs|configuration|settings|conf)$/.test(base)) return rule('Configuration', 'crosscutting', true);
-  if (/^(utils?|utilities|helpers?|lib|libs|common|shared)$/.test(base)) return rule('Shared utilities', 'crosscutting', true);
-  if (/^(validation|validators?|schemas?)$/.test(base)) return rule('Validation', 'application');
-  if (/^(auth|authentication|authorization|security)$/.test(base)) return rule('Authentication', 'crosscutting', true);
-  if (/^(logging|loggers?|logs|monitoring|telemetry|observability|metrics)$/.test(base)) return rule('Logging & monitoring', 'crosscutting', true);
-  if (/^(components?|widgets)$/.test(base)) return rule('UI components', 'interface');
-  if (/^(pages|screens|layouts?)$/.test(base)) return rule('Pages', 'interface');
-  if (/^hooks$/.test(base)) return rule('React hooks', 'interface');
-  if (/^(styles?|css|scss|themes?)$/.test(base)) return rule('Styles', 'interface');
-  if (/^(assets|static|public|images|img)$/.test(base)) return rule('Static assets', 'interface');
-  if (/^(types|typings|interfaces)$/.test(base)) return rule('Type definitions', 'domain');
-  if (/^templates?$/.test(base)) return rule('Templates', 'interface');
-
-  // generic: title-cased directory name, layer from evidence or AI/data-ish naming
-  let layer: Layer = 'domain';
-  if (hasAi || /^(agents?|llm|llms|rag|retrieval|retriever|embeddings?|prompts?|chains?|graphs?|tools|rerank(ing|er)?|generation|inference)$/.test(base)) layer = 'ai';
-  else if (hasData || /^(ingest(ion)?|etl|pipelines?|transforms?|loaders?|extract(ors?)?|processing|features?|datasets?|data)$/.test(base)) layer = 'data';
-  else if (hasRoutes || hasUi) layer = 'interface';
-  return { name: titleCase(basename(g.dir)), layer, crossCutting: false, rule: `directory '${basename(g.dir)}'` };
+  if (has((f) => (f.parsed?.routes.length ?? 0) > 0 || (f.parsed?.uiHandlers.length ?? 0) > 0 || (f.parsed?.symbols.some((s) => s.kind === 'component') ?? false))) return 'interface';
+  if (has((f) => (f.parsed?.aiCalls.length ?? 0) > 0)) return 'ai';
+  if (has((f) => (f.parsed?.dataAccess.length ?? 0) > 0)) return 'data';
+  return 'domain';
 }
 
 /** Descend through wrapper directories (src/, app/, a lone Python package) to the real code root. */
@@ -198,6 +139,9 @@ function testGroupDir(path: string, from: string): string | null {
   return null;
 }
 
+/** folder of a part; a part can also be a single file */
+const folderOf = (ctx: BuildContext, u: UnitInfo): string => (ctx.files.has(u.root) ? dirname(u.root) : u.root);
+
 function compKey(dir: string): string {
   return dir || '.';
 }
@@ -222,7 +166,7 @@ export function buildComponents(ctx: BuildContext): void {
       .eligibleFiles()
       .filter((f) => isCodeFile(f) && ctx.unitOfFile.get(f.inv.path) === u.id)
       .map((f) => f.inv.path);
-    codeRoots.set(u.id, codeRootOf(u.root, codePaths));
+    codeRoots.set(u.id, ctx.files.has(u.root) ? folderOf(ctx, u) : codeRootOf(u.root, codePaths));
   }
   // A first-level directory holding most of a unit's code and several sub-packages (e.g. the
   // project's main Python package next to cli.py) is opened up: its sub-directories become the
@@ -248,7 +192,10 @@ export function buildComponents(ctx: BuildContext): void {
     const cr = codeRoots.get(unitId) ?? unit.root;
     const pkg = packageRoots.get(unitId);
     if (pkg && isUnder(path, pkg)) return firstLevelDir(path, pkg);
-    return isUnder(path, cr) ? firstLevelDir(path, cr) : firstLevelDir(path, unit.root);
+    if (isUnder(path, cr)) return firstLevelDir(path, cr);
+    // a folder that belongs to this part because the part imports it stays one component
+    const joined = unit.folders.find((f) => f && f !== unit.root && isUnder(path, f));
+    return joined ?? firstLevelDir(path, unit.root);
   };
   const packageRootDirs = new Set(packageRoots.values());
 
@@ -287,8 +234,8 @@ export function buildComponents(ctx: BuildContext): void {
     if (role !== 'code') continue;
     const unitId = ctx.unitOfFile.get(f.inv.path);
     if (!unitId) {
-      // schema files outside every unit -> system-level schema component
-      if (f.inv.fileClass === 'schema') ensure('#schema', { dir: '', unitId: null, role: 'schema', parentKey: null, isCodeRoot: false }).files.push(f.inv.path);
+      if (f.inv.language === 'sql' || f.inv.fileClass === 'schema') ensure('#schema', { dir: '', unitId: null, role: 'schema', parentKey: null, isCodeRoot: false }).files.push(f.inv.path);
+      else if (!isProgramFile(f)) ensure('#deployment', { dir: '', unitId: null, role: 'deployment', parentKey: null, isCodeRoot: false }).files.push(f.inv.path);
       continue;
     }
     const dir = codeGroupDir(f.inv.path, unitId);
@@ -340,15 +287,13 @@ export function buildComponents(ctx: BuildContext): void {
     }
     f.inv.mappedNodeId = null;
     f.inv.auxiliary = null;
-    f.inv.unresolvedReason = unitId
-      ? 'Unrecognized file type with no matching component directory; inventoried only.'
-      : 'Unrecognized file type outside every detected unit; inventoried only.';
+    f.inv.unresolvedReason = 'This kind of file is not known here, so it is only listed.';
   }
 
   for (const g of groups.values()) if (g.role === 'code' && packageRootDirs.has(g.dir)) g.isPackageRoot = true;
   mergeTinyGroups(ctx, groups, codeRoots);
   splitLargeGroups(groups);
-  createComponentNodes(ctx, groups, unitById);
+  createComponentNodes(ctx, groups);
 }
 
 /** When a unit has many top-level groups, fold single-file generic groups into the code-root group. */
@@ -359,8 +304,6 @@ function mergeTinyGroups(ctx: BuildContext, groups: Map<string, Group>, codeRoot
     const cr = codeRoots.get(u.id) ?? u.root;
     for (const g of codeGroups) {
       if (g.isCodeRoot || g.isPackageRoot || g.files.length !== 1) continue;
-      const named = nameGroup(ctx, g, u.kind);
-      if (named.rule.startsWith('directory') && named.name !== titleCase(basename(g.dir))) continue; // semantic name: keep
       const root = groups.get(compKey(cr)) ?? { key: compKey(cr), dir: cr, unitId: u.id, role: 'code' as const, files: [], parentKey: null, isCodeRoot: true };
       groups.set(root.key, root);
       root.files.push(...g.files);
@@ -396,7 +339,7 @@ function splitLargeGroups(groups: Map<string, Group>): void {
   }
 }
 
-function createComponentNodes(ctx: BuildContext, groups: Map<string, Group>, unitById: Map<string, { id: string; kind: NodeKind; root: string }>): void {
+function createComponentNodes(ctx: BuildContext, groups: Map<string, Group>): void {
   // test suites outside a unit attach to the unit they import most
   const testParent = (g: Group): string => {
     if (g.unitId) return g.unitId;
@@ -411,20 +354,19 @@ function createComponentNodes(ctx: BuildContext, groups: Map<string, Group>, uni
     return best ? best[0] : ctx.sysId;
   };
 
-  // unique names inside a unit
+  // unique names inside a part
   const usedNames = new Map<string, Set<string>>();
   const uniqueName = (scope: string, name: string, dir: string): string => {
     const set = usedNames.get(scope) ?? new Set<string>();
     usedNames.set(scope, set);
-    let n = name;
-    if (set.has(n)) n = `${name} (${dir || '.'})`;
+    const n = set.has(name) && dir ? `${dir}/` : name;
     set.add(n);
     return n;
   };
+  const codeGroups = (unitId: string | null): number => [...groups.values()].filter((g) => g.unitId === unitId && g.role === 'code' && !g.parentKey).length;
 
   const sorted = [...groups.values()].sort((a, b) => (a.parentKey ? 1 : 0) - (b.parentKey ? 1 : 0) || a.key.localeCompare(b.key));
-  const deploymentFiles = groups.get('#deployment')?.files ?? [];
-  const hasDeployment = deploymentFiles.some((p) => isDeploymentPath(p) || ['ci', 'infra'].includes(ctx.files.get(p)?.inv.fileClass ?? ''));
+  const hasDeployment = (groups.get('#deployment')?.files ?? []).some((p) => isDeploymentPath(p) || ['ci', 'infra'].includes(ctx.files.get(p)?.inv.fileClass ?? ''));
 
   // A large group split into sub-directory components may keep no files of its own (all of
   // src/features/* lives in sub-directories). It still becomes a container node so the split
@@ -443,53 +385,44 @@ function createComponentNodes(ctx: BuildContext, groups: Map<string, Group>, uni
     const isContainer = g.files.length === 0 && g.role === 'code' && (childKeys.get(g.key) ?? []).some(hasContent);
     if (g.files.length === 0 && !isContainer) continue;
     const id = `comp:${g.key}`;
-    const unit = g.unitId ? unitById.get(g.unitId) : undefined;
     const refs: SourceRef[] = (isContainer ? descendantFiles(g.key) : g.files).slice(0, 10).map((p) => ctx.fileRef(p));
     let kind: NodeKind = 'component';
     let layer: Layer = 'domain';
     let name: string;
-    let crossCutting = false;
     let rationale: string;
     let parentId: string = g.parentKey ? `comp:${g.parentKey}` : (g.unitId ?? ctx.sysId);
-    const where = g.dir ? `${g.dir}/` : 'the repository root';
+    const where = g.dir ? `${g.dir}/` : 'the top folder';
 
     if (g.role === 'deployment') {
       kind = hasDeployment ? 'deployment' : 'config';
       layer = 'infrastructure';
-      name = hasDeployment ? 'Configuration & deployment' : 'Project configuration';
+      name = 'Start and settings files';
       parentId = ctx.sysId;
-      rationale = 'Groups root-level manifests/configuration and all build, container and CI files.';
+      rationale = 'Start scripts and settings of the top folder, and the files that say how the app is packed, checked and started elsewhere.';
     } else if (g.role === 'config') {
       kind = 'config';
-      const configDir = !g.key.endsWith('#config') && CONFIG_DIR.test(basename(g.dir));
-      layer = configDir ? 'crosscutting' : 'tooling';
-      name = configDir ? 'Configuration' : 'Build & package configuration';
-      if (configDir) crossCutting = true;
-      rationale = configDir ? `Groups the configuration files in ${where}.` : `Groups manifest and configuration files of ${where}.`;
+      layer = 'tooling';
+      name = g.key.endsWith('#config') ? 'Settings files' : `${basename(g.dir)}/`;
+      rationale = `Settings files in ${where}.`;
     } else if (g.role === 'test') {
       kind = 'test-suite';
       layer = 'test';
       parentId = testParent(g);
-      const base = basename(g.dir).toLowerCase();
-      name = base === 'e2e' || base === 'cypress' ? 'End-to-end tests' : 'Tests';
-      rationale = `Groups ${plural(g.files.length, 'test file')} (${g.dir && !g.key.endsWith('#tests') ? `directory ${where}` : 'co-located test files'}).`;
+      name = 'Tests';
+      rationale = `${plural(g.files.length, 'test file')} in ${where}.`;
     } else if (g.role === 'schema') {
       layer = 'data';
-      name = 'Database schema';
+      name = 'Database files (SQL)';
       parentId = ctx.sysId;
-      rationale = 'Groups schema definitions that are not inside a detected unit.';
+      rationale = 'SQL files outside the parts of the app.';
     } else {
-      const named = nameGroup(ctx, isContainer ? { ...g, files: descendantFiles(g.key) } : g, unit?.kind ?? null);
-      name = named.name;
-      layer = named.layer;
-      crossCutting = named.crossCutting;
-      if (crossCutting) kind = 'crosscutting';
-      rationale = isContainer
-        ? `Groups ${plural((childKeys.get(g.key) ?? []).filter(hasContent).length, 'sub-component')} (${plural(descendantFiles(g.key).length, 'file')}) under ${where}; it has no files of its own because it was split by sub-directory; named from ${named.rule}.`
-        : `Groups ${plural(g.files.length, 'file')} under ${where}; named from ${named.rule}.`;
+      const files = isContainer ? descendantFiles(g.key) : g.files;
+      name = nameGroup(g, codeGroups(g.unitId) === 1);
+      layer = layerOf(files.map((p) => ctx.files.get(p)!));
+      rationale = isContainer ? `${plural(files.length, 'file')} in folders under ${where}.` : `${plural(files.length, 'file')} in ${where}.`;
     }
     name = uniqueName(parentId, name, g.dir);
-    const node = ctx.addNode({
+    ctx.addNode({
       id,
       kind,
       level: 'A2',
@@ -497,12 +430,10 @@ function createComponentNodes(ctx: BuildContext, groups: Map<string, Group>, uni
       parentId,
       layer,
       summary: '',
-      tags: crossCutting ? ['cross-cutting'] : [],
       files: [...g.files].sort(),
-      evidence: { status: 'source-confirmed', method: 'heuristic', refs, rationale },
-      confidence: 0.85,
+      evidence: { status: 'source-confirmed', method: 'deterministic', refs, rationale },
+      confidence: 1,
     });
-    void node;
     for (const p of g.files) {
       const entry = ctx.files.get(p);
       if (!entry) continue;

@@ -22,7 +22,7 @@ export class ApiHttpError extends Error {
 }
 
 export function notFound(what: string, recovery?: string): ApiHttpError {
-  return new ApiHttpError(404, 'not_found', `${what} not found.`, recovery);
+  return new ApiHttpError(404, 'not_found', `${what} could not be found.`, recovery);
 }
 
 export function badRequest(message: string, recovery?: string, details?: unknown): ApiHttpError {

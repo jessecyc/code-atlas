@@ -144,7 +144,7 @@ export function applyMountPrefixes(ctx: BuildContext): number {
     let p = '';
     if (ms && ms.length > 0) {
       if (ms.length > 1 && new Set(ms.map((m) => m.prefix)).size > 1) {
-        ctx.uncertain(`Router ${file} is mounted at several prefixes (${ms.map((m) => m.prefix).join(', ')}); the first one is used for its routes.`);
+        ctx.uncertain(`The addresses in ${file} exist under several names (${ms.map((m) => m.prefix).join(', ')}). The first one is shown.`);
       }
       p = joinRoute(prefixOf(ms[0].fromFile, seen), ms[0].prefix);
       if (p === '/') p = '';

@@ -1,7 +1,9 @@
 /**
- * FlowFactory: builds one flow per significant entry point (memoized, so UI flows can
- * splice the backend route flows they call), plus standalone flows for Airflow DAGs and
- * LangGraph graphs that no entry point covers.
+ * FlowFactory: builds one flow per significant entry point (memoized, so UI flows can splice the backend route
+ * flows they call), plus standalone flows for Airflow DAGs and LangGraph graphs that no entry point covers.
+ *
+ * A flow holds the same code twice: `steps` is the drawing, limited in size, and `outline` is the plain list of
+ * "What it can do", read from a trace without a limit (trace.ts).
  */
 import type {
   AnalysisIssue,
@@ -9,42 +11,33 @@ import type {
   ArchNode,
   EntryPoint,
   EntryPointKind,
+  FactRef,
   Flow,
-  ParsedCliCommand,
   ParsedFile,
-  ParsedJob,
   ParsedMessaging,
   ParsedRoute,
-  ParsedUiHandler,
   SourceRef,
   SymbolInfo,
 } from '@codeatlas/shared';
+import { isPageOpening } from '../build/entrypoints.js';
 import { resourceForMessaging } from '../resources.js';
-import { assembleFlow, primaryPath, type BuiltFlow } from './assemble.js';
+import { AddressNames } from './address-names.js';
+import { assembleFlow, type BuiltFlow } from './assemble.js';
 import { cleanConcepts, isBuiltinRoot } from './classify.js';
+import { effectSentence, reachOf, type Reach } from './effects.js';
 import { ParsedFactProvider } from './facts-parsed.js';
 import { GraphContext } from './graph-context.js';
-import { matchRouteScore } from './match-route.js';
+import { Handlers, NO_STEPS, type HandlerStart } from './handlers.js';
+import { NotebookRefs } from './notebook-refs.js';
+import { outlineOf } from './outline.js';
 import { END_NAMES, START_NAMES, readAirflow, readLangGraph, topoOrder, type AirflowDag, type LangGraphGraph } from './pipelines.js';
+import { RouteTable, addressOf } from './route-table.js';
 import { StepGraph, type StepInit } from './step-graph.js';
-import {
-  capitalize,
-  code,
-  elementWords,
-  flowSlug,
-  humanize,
-  isGenericName,
-  isIdentifierName,
-  preview,
-  routeFlowName,
-  sentenceFromIdentifier,
-  splitWords,
-  startsWithVerb,
-  uiFlowName,
-  uiTriggerSentence,
-} from './text.js';
-import { MAX_DEPTH, MAX_STEPS, type SpliceGraph } from './types.js';
+import { capitalize, code, flowSlug, isIdentifierName, sentenceFromIdentifier, splitWords, uiTriggerSentence } from './text.js';
+import { Tracer, type TraceNode } from './trace.js';
+import { MAX_DEPTH, MAX_STEPS, type CallEvent, type HttpEvent, type SpliceGraph } from './types.js';
 import { FlowWalker, type ConsumerInfo, type HttpMatch } from './walker.js';
+import { wayOf, type Way } from './way.js';
 
 export interface FactoryInput {
   revisionId: string;
@@ -54,6 +47,10 @@ export interface FactoryInput {
   edges: ArchEdge[];
   entryPoints: EntryPoint[];
   componentOfFile: Map<string, string>;
+  /** the part of the project (A1) a file belongs to */
+  unitOfFile?: ReadonlyMap<string, string>;
+  /** text of the files that were read */
+  texts?: ReadonlyMap<string, string>;
 }
 
 type Outcome = { ok: true; built: BuiltFlow; spliceLabel: string } | { ok: false; reason: string };
@@ -61,13 +58,11 @@ type Outcome = { ok: true; built: BuiltFlow; spliceLabel: string } | { ok: false
 /** Entry point kinds for which flows are built. */
 export const FLOW_KINDS = new Set<EntryPointKind>(['http-route', 'ui-event', 'cli', 'main', 'script', 'job', 'event-consumer', 'notebook']);
 
-const ROUTE_MATCH_THRESHOLD = 0.6;
-
-interface HandlerResolution {
-  scopeId: string;
-  inferred: boolean;
-  rationale?: string;
-}
+/** the drawing of what runs before a handler stays small: it is not what the address is for */
+const MIDDLEWARE_STEPS = 8;
+/** frameworks that send what the handler returns */
+const RETURNS_ANSWER = new Set(['fastapi', 'flask', 'fastify', 'django', 'aiohttp', 'starlette', 'nest', 'hono']);
+const ONLY_ON_SCREEN = 'It only changes what is on screen.';
 
 export class FlowFactory {
   readonly provider: ParsedFactProvider;
@@ -77,18 +72,25 @@ export class FlowFactory {
   private readonly building = new Set<string>();
   private readonly flowIds = new Map<string, string>();
   private readonly usedIds = new Set<string>();
-  private readonly routes: EntryPoint[];
+  private readonly handlers: Handlers;
+  private readonly names: AddressNames;
+  private readonly tracer: Tracer;
+  private readonly routes: RouteTable;
+  private readonly notebooks: NotebookRefs;
   private readonly consumerEps: { ep: EntryPoint; fact: ParsedMessaging }[] = [];
   private readonly usedDags = new Set<string>();
   private readonly coveredGraphs = new Set<string>();
-  /** flow id -> qualifiers that tell flows of the same name apart (component, file, line) */
-  private readonly qualifiers = new Map<string, string[]>();
   private issueSeq = 0;
 
   constructor(private readonly input: FactoryInput) {
-    this.provider = new ParsedFactProvider(input.revisionId, input.parsed, input.symbols);
+    this.provider = new ParsedFactProvider(input.revisionId, input.parsed, input.symbols, input.texts);
     this.graph = new GraphContext(input.nodes, input.edges, input.componentOfFile, (id) => this.provider.symbol(id)?.path);
-    this.routes = input.entryPoints.filter((e) => e.kind === 'http-route' && (e.route || this.findRoute(e)));
+    const serverOf = (path: string) => input.unitOfFile?.get(path) ?? path.split('/')[0];
+    this.handlers = new Handlers(this.provider);
+    this.tracer = new Tracer(this.provider);
+    this.notebooks = new NotebookRefs(input.texts ?? new Map());
+    this.routes = new RouteTable(input.entryPoints, serverOf);
+    this.names = new AddressNames(this.provider, this.handlers, input.entryPoints, serverOf);
     for (const ep of [...input.entryPoints].sort((a, b) => a.id.localeCompare(b.id))) {
       if (ep.significant && FLOW_KINDS.has(ep.kind)) this.flowIds.set(ep.id, this.reserveId(this.baseFlowId(ep), ep.ref.path));
       if (ep.kind === 'event-consumer') {
@@ -140,94 +142,17 @@ export class FlowFactory {
     this.issues.push(i);
   }
 
-  private findRoute(ep: EntryPoint): ParsedRoute | undefined {
-    const rs = this.provider.file(ep.ref.path)?.routes ?? [];
-    const sameMethod = (r: ParsedRoute) => !ep.method || r.method.toUpperCase() === ep.method.toUpperCase();
-    return (
-      rs.find((r) => r.line === ep.ref.startLine && sameMethod(r)) ??
-      rs.find((r) => r.line === ep.ref.startLine) ??
-      rs.find((r) => sameMethod(r) && !!ep.route && (r.path === ep.route || ep.route.endsWith(r.path)))
-    );
-  }
-
   private triggerNode(ep: EntryPoint): string {
     if (this.graph.has(ep.nodeId) && !ep.nodeId.startsWith('sym:')) return ep.nodeId;
     return this.graph.nodeFor(null, ep.ref.path);
   }
 
-  /**
-   * Resolve a handler from a symbol id or handler expression text registered at `line`.
-   * Returns a reason string when no static resolution is possible.
-   */
-  private resolveHandler(path: string, symbolId: string | null | undefined, text: string | null | undefined, line: number, ep?: EntryPoint): HandlerResolution | string {
-    if (symbolId && this.provider.scope(symbolId)) return { scopeId: symbolId, inferred: false };
-    if (ep && ep.nodeId.startsWith('sym:') && this.provider.scope(ep.nodeId)) return { scopeId: ep.nodeId, inferred: false };
-    const file = this.provider.file(path);
-    const t = (text ?? '').trim();
-    if (file && t) {
-      const inline = /=>|^\s*(async\s+)?function\b|^\s*lambda\b|^\s*def\b/.test(t);
-      if (inline) {
-        const candidates = this.provider
-          .symbolsInFile(path)
-          .filter((s) => s.startLine >= line && s.startLine <= line + 2 && ['function', 'method', 'route-handler', 'variable', 'constant'].includes(s.kind))
-          .sort((a, b) => a.startLine - b.startLine || a.endLine - a.startLine - (b.endLine - b.startLine));
-        if (candidates.length) return { scopeId: candidates[0].id, inferred: false };
-        const containing = this.provider
-          .symbolsInFile(path)
-          .filter((s) => s.startLine <= line && s.endLine >= line && s.kind === 'route-handler')
-          .sort((a, b) => a.endLine - a.startLine - (b.endLine - b.startLine));
-        if (containing.length) return { scopeId: containing[0].id, inferred: false };
-        const inline = this.inlineScope(file, line);
-        if (inline) return inline;
-      } else {
-        const owner = this.provider.ownerOf(path, line, null);
-        const tries = [t];
-        // wrappers such as asyncHandler(createTask) / login_required(view)
-        const inner = /\(\s*([A-Za-z_$][\w$.]*)\s*\)\s*$/.exec(t);
-        if (inner) tries.push(inner[1]);
-        for (const expr of tries) {
-          const r = this.provider.resolveCall(owner, file, expr, null);
-          if (r.target) return { scopeId: r.target, inferred: r.resolution === 'inferred', rationale: r.rationale };
-        }
-      }
-    }
-    const dynamic = file?.dynamic.find((d) => Math.abs(d.line - line) <= 1);
-    if (dynamic) return `Handler could not be resolved statically: dynamic dispatch at ${path}:${dynamic.line} (${preview(dynamic.description, 80)})`;
-    if (!t) return `Handler could not be resolved statically: no handler symbol was recorded for the registration at ${path}:${line}`;
-    return `Handler could not be resolved statically: ${code(t)} at ${path}:${line}`;
-  }
-
-  /**
-   * Inline (anonymous) handler without a symbol record: take the module-level facts from the
-   * registration line up to the next registration / top-level definition. Labelled inferred.
-   */
-  private inlineScope(file: ParsedFile, line: number): HandlerResolution | null {
-    const mod = this.provider.scope(`mod:${file.path}`);
-    if (!mod || line <= 0) return null;
-    const next = [
-      ...file.routes.map((r) => r.line),
-      ...file.uiHandlers.map((u) => u.line),
-      ...file.cliCommands.map((c) => c.line),
-      ...file.jobs.map((j) => j.line),
-      ...this.provider.symbolsInFile(file.path).filter((s) => !s.parentId).map((s) => s.startLine),
-    ]
-      .filter((l) => l > line)
-      .sort((a, b) => a - b)[0];
-    const end = next ? next - 1 : mod.endLine;
-    const scopeId = `inline:${file.path}:${line}-${end}`;
-    if (!this.provider.events(scopeId).length) return null;
-    return {
-      scopeId,
-      inferred: true,
-      rationale: `the handler is an inline function without a symbol record; its extent was taken as lines ${line}-${end} (up to the next registration or definition in the file)`,
-    };
-  }
-
-  private walker(sg: StepGraph, side: 'server' | 'client' | 'other', selfEpId?: string): FlowWalker {
+  private walker(sg: StepGraph, side: 'server' | 'client' | 'other', selfEpId?: string, maxSteps = MAX_STEPS): FlowWalker {
     return new FlowWalker(this.provider, this.graph, sg, {
       side,
+      maxSteps,
       hooks: {
-        matchHttp: (ev) => this.matchHttp(ev.url, ev.method, selfEpId),
+        matchHttp: (ev, scope) => this.matchHttp(ev, scope.path, selfEpId),
         consumersOf: (channel, via) => this.consumersOf(channel, via),
       },
     });
@@ -237,17 +162,10 @@ export class FlowFactory {
   // Stitching and async hand-off hooks
   // -------------------------------------------------------------------------
 
-  private matchHttp(url: string | null, method: string | null, selfEpId?: string): HttpMatch | null {
-    if (!url) return null;
-    let best: { ep: EntryPoint; score: number; route: string } | null = null;
-    for (const ep of this.routes) {
-      const route = ep.route ?? this.findRoute(ep)?.path;
-      if (!route) continue;
-      const score = matchRouteScore(url, method, route, ep.method ?? 'ALL');
-      if (score >= ROUTE_MATCH_THRESHOLD && (!best || score > best.score)) best = { ep, score, route };
-    }
+  private matchHttp(ev: HttpEvent, fromPath: string, selfEpId?: string): HttpMatch | null {
+    const [best] = this.routes.answering(ev, fromPath);
     if (!best) return null;
-    const label = `${(best.ep.method ?? 'ANY').toUpperCase()} ${best.route}`;
+    const label = addressOf(best.ep);
     if (best.ep.id === selfEpId || this.building.has(best.ep.id)) {
       return { graph: null, label, score: best.score, reason: 'that route is already being expanded in this flow (call cycle)' };
     }
@@ -258,11 +176,40 @@ export class FlowFactory {
       startStepId: out.built.flow.startStepId,
       endIds: out.built.endIds,
       errorEndIds: out.built.errorEndIds,
-      gaps: out.built.flow.gaps,
+      gaps: out.built.flow.gapDetails ?? [],
       routeLabel: out.spliceLabel,
       flowName: out.built.flow.name,
     };
     return { graph: splice, label, score: best.score };
+  }
+
+  // -------------------------------------------------------------------------
+  // The plain list and the facts beside the drawing
+  // -------------------------------------------------------------------------
+
+  private traceOf(start: HandlerStart, fromLine?: number): TraceNode[] {
+    const root = this.tracer.trace({ scopeId: start.scope.id, window: start.window, fromLine });
+    return root ? [root] : [];
+  }
+
+  private reach(roots: TraceNode[], way: Way): Reach {
+    return reachOf(roots, { answering: (ev, path) => this.routes.answering(ev, path), way });
+  }
+
+  /** Adds the plain list, and the sentence made from what the code was found to do. */
+  private describe(built: BuiltFlow, at: SourceRef, startText: string, roots: TraceNode[], way: Way, returnsAnswer = false): void {
+    const ref = { path: at.path, line: at.startLine ?? 1 };
+    const outline = outlineOf(this.provider, { text: startText, ref }, roots, {
+      answeredBy: (ev, path) => {
+        const [match] = this.routes.answering(ev, path);
+        return match ? addressOf(match.ep) : null;
+      },
+      returnsAnswer,
+      way,
+    });
+    const place = (r: FactRef | null) => r && this.notebooks.place(r);
+    built.flow.outline = { ...outline, steps: outline.steps.map((s) => ({ ...s, ref: place(s.ref), canGoWrong: s.canGoWrong.map((o) => ({ ...o, ref: place(o.ref) })) })) };
+    built.flow.purpose = effectSentence(this.reach(roots, way).effects) ?? built.flow.purpose;
   }
 
   private consumersOf(channel: string | null, via: string): ConsumerInfo[] {
@@ -335,7 +282,7 @@ export class FlowFactory {
       case 'notebook':
         return this.buildNotebook(ep);
       default:
-        return { ok: false, reason: `Flows are not built for ${ep.kind} entry points` };
+        return { ok: false, reason: NO_STEPS };
     }
   }
 
@@ -355,38 +302,22 @@ export class FlowFactory {
     });
   }
 
-  private handlerName(scopeId: string): string | null {
-    const s = this.provider.scope(scopeId);
-    // synthetic names of inline functions ("POST /api/tasks handler") carry no business meaning
-    return s && !s.isModule && isIdentifierName(s.name) ? s.name : null;
-  }
-
-  private rationaleFor(start: string, h?: HandlerResolution, walker?: FlowWalker): string {
+  private rationaleFor(start: string, h?: HandlerStart, walker?: FlowWalker): string {
     const files = walker ? [...walker.unstructured] : [];
     const structure = files.length
-      ? ` Branch ranges (if/else, switch) were not recorded by the parser for ${files.slice(0, 3).map((f) => `\`${f}\``).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}: only early exits are shown as branches there, and steps inside other branches appear as if they always ran.`
+      ? ` In ${files.slice(0, 3).map((f) => `\`${f}\``).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''} only early exits are shown as branches; steps inside other branches appear as if they always ran.`
       : '';
-    return `Built by walking the statically resolved call graph from ${start} (bounded: depth <= ${MAX_DEPTH}, <= ${MAX_STEPS} steps).${h?.inferred ? ` The handler was matched heuristically: ${h.rationale ?? 'by name'}.` : ''}${structure}`;
+    return `Found by following the calls in the code from ${start}, at most ${MAX_DEPTH} calls deep and ${MAX_STEPS} steps long.${h?.inferred ? ` The code behind it was matched by its name${h.rationale ? `: ${h.rationale}` : ''}.` : ''}${structure}`;
   }
 
   // --- HTTP routes -------------------------------------------------------------
 
   private buildRoute(ep: EntryPoint): Outcome {
-    const route = this.findRoute(ep);
-    const method = (ep.method ?? route?.method ?? 'ANY').toUpperCase();
-    const path = ep.route ?? route?.path ?? ep.name;
-    const label = `${method} ${path}`;
-    let h = this.resolveHandler(ep.ref.path, route?.handlerSymbolId, route?.handlerText, ep.ref.startLine ?? route?.line ?? 0, ep);
+    const route = this.handlers.route(ep);
+    const label = `${(ep.method ?? route?.method ?? 'ANY').toUpperCase()} ${ep.route ?? route?.path ?? ep.name}`;
+    const h = this.handlers.startOf(ep);
     if (typeof h === 'string') return { ok: false, reason: h };
-    // node:http style dispatch inside one handler: walk only the branch that serves this route (CONF-1)
-    const body = route?.bodyRange && route.bodyRange.endLine >= route.bodyRange.startLine ? route.bodyRange : null;
-    if (body) {
-      const s = this.provider.scope(h.scopeId);
-      if (!s || s.path !== ep.ref.path || s.startLine > body.startLine || s.endLine < body.endLine) {
-        h = { scopeId: this.provider.ownerOf(ep.ref.path, body.startLine, null), inferred: h.inferred, rationale: h.rationale };
-      }
-    }
-    const scope = this.provider.scope(h.scopeId)!;
+    const { scope, window: body } = h;
     const framework = route?.framework ?? 'http';
     const sg = new StepGraph();
     const walker = this.walker(sg, 'server', ep.id);
@@ -401,28 +332,21 @@ export class FlowFactory {
         ['flask', 'fastapi', 'django', 'aiohttp'].includes(framework) ? 'python-web-frameworks' : null,
       ]),
     });
-    const preconditions: string[] = [];
-    for (const mw of route?.middleware ?? []) {
-      this.emitMiddleware(sg, walker, ep, mw);
-      preconditions.push(`Request passes the ${code(mw)} middleware`);
-    }
+    const preconditions = this.runMiddleware(sg, ep);
     if (!body && route && this.sharesHandler(route, ep.ref.path)) {
       sg.gap(
-        `${label} is dispatched inside a request handler that serves several routes, and no branch range was recorded for it: the flow shows the whole handler (${scope.path}:${scope.startLine}-${scope.endLine}), including work done for other routes.`,
+        'shared-handler',
+        `${label} is answered by a function that answers several addresses, so the picture shows the whole function (${scope.path}:${scope.startLine}-${scope.endLine}), including what it does for the other addresses.`,
+        this.ref(scope.path, scope.startLine, scope.endLine),
       );
     }
-    walker.walk({
-      scopeId: h.scopeId,
-      frameStepId: trigger.id,
-      inferred: h.inferred,
-      window: body ? { startLine: body.startLine, endLine: body.endLine, dispatchLine: route?.line } : undefined,
-    });
+    walker.walk({ scopeId: scope.id, frameStepId: trigger.id, inferred: h.inferred, window: body });
     if (!sg.steps.some((s) => !s.isSubstep && (s.kind === 'return' || s.kind === 'render'))) {
       const endLine = body ? body.endLine : scope.endLine;
       const endRef = this.ref(scope.path, endLine, endLine, scope.qualifiedName);
       sg.primary({
         title: 'Return the response',
-        description: `No explicit response call was detected in \`${scope.qualifiedName}\`. The framework sends what the handler returns (or ends the request); the exact status and body were not determined statically.`,
+        description: `\`${scope.qualifiedName}\` does not say what it answers; the framework sends what it returns.`,
         kind: 'return',
         nodeId: this.graph.nodeFor(scope.symbol?.id ?? null, scope.path),
         componentId: this.graph.componentOf(scope.path),
@@ -431,11 +355,10 @@ export class FlowFactory {
         evidence: { status: 'inferred', method: 'heuristic', refs: [endRef], rationale: 'Assumed end of the request handler; no response call found.' },
       });
     }
-    const handlerName = this.handlerName(h.scopeId);
     const built = assembleFlow(
       {
         id: this.idFor(ep),
-        name: routeFlowName(method, path, handlerName),
+        name: this.names.nameOf(ep)?.label ?? label,
         technicalName: label,
         category: 'api',
         trigger: { kind: 'http-route', description: `A client sends ${label}`, ref: this.ref(ep.ref.path, ep.ref.startLine, ep.ref.endLine) },
@@ -449,6 +372,9 @@ export class FlowFactory {
       sg,
       this.graph,
     );
+    const checks = this.handlers.middleware(ep).flatMap((m) => (m.scope && !m.shared ? this.traceOf({ scope: m.scope, inferred: false }) : []));
+    const all = [...checks, ...this.traceOf(h)];
+    this.describe(built, ep.ref, label, all, wayOf(this.provider, all, ep.kind), RETURNS_ANSWER.has(framework));
     this.noteTruncation(walker, built.flow);
     return { ok: true, built, spliceLabel: label };
   }
@@ -456,25 +382,32 @@ export class FlowFactory {
   /** true when other routes of the file are dispatched by the same handler (node:http style) */
   private sharesHandler(route: ParsedRoute, path: string): boolean {
     if (route.framework !== 'http') return false;
-    const same = (this.provider.file(path)?.routes ?? []).filter(
+    return (this.provider.file(path)?.routes ?? []).some(
       (r) => r !== route && r.framework === 'http' && (route.handlerSymbolId ? r.handlerSymbolId === route.handlerSymbolId : r.handlerText === route.handlerText),
     );
-    return same.length > 0;
   }
 
-  private emitMiddleware(sg: StepGraph, walker: FlowWalker, ep: EntryPoint, expr: string): void {
-    const file = this.provider.file(ep.ref.path);
+  /** What runs before the handler. A check every request passes is a fact about the server, not a step of this address. */
+  private runMiddleware(sg: StepGraph, ep: EntryPoint): string[] {
+    return this.handlers.middleware(ep).map((m) => {
+      if (m.shared) return `Every request first passes ${code(m.expr)}`;
+      this.emitMiddleware(sg, ep, m.expr, m.scope);
+      return `Request passes the ${code(m.expr)} middleware`;
+    });
+  }
+
+  private emitMiddleware(sg: StepGraph, ep: EntryPoint, expr: string, scope: HandlerStart['scope'] | null): void {
     const line = ep.ref.startLine ?? 0;
-    const synthetic = this.provider.symbolsInFile(ep.ref.path).find((s) => s.name === expr && !isIdentifierName(expr));
-    const name = synthetic ? expr : expr.replace(/\(.*$/s, '').trim();
-    const words = synthetic ? [] : splitWords(name);
+    const inline = scope !== null && !isIdentifierName(scope.name);
+    const name = inline ? expr : middlewareName(expr);
+    const words = inline ? [] : splitWords(name);
     // authentication is claimed from the middleware's name only when the name says so (ROB-1):
     // "requireAuth", "authenticate", "passport.authenticate", "verifyToken" - not "requireJson" or "session()"
     const isAuth =
       words.some((w) => /^(auth|authenticate|authenticated|authentication|login|jwt|passport)$/.test(w)) ||
       (/^(require|ensure|verify|check)$/.test(words[0] ?? '') && /^(user|login|logged|token|auth|session)$/.test(words[1] ?? ''));
     const isValid = /valid|schema|sanitiz/i.test(name);
-    const title = synthetic
+    const title = inline
       ? 'Run the route middleware (inline function)'
       : isValid
         ? `Validate the request (${name} middleware)`
@@ -483,13 +416,6 @@ export class FlowFactory {
           : `Run the ${name} middleware`;
     const concepts = cleanConcepts(['middleware', isValid ? 'input-validation' : null, isAuth ? 'authentication' : null]);
     const site = this.ref(ep.ref.path, line, line);
-    const owner = this.provider.ownerOf(ep.ref.path, line, null);
-    const r = synthetic
-      ? { target: synthetic.id, resolution: 'static' as const, rationale: undefined }
-      : file && name
-        ? this.provider.resolveCall(owner, file, name, null)
-        : { target: null, resolution: 'none' as const, rationale: undefined };
-    const scope = r.target ? this.provider.scope(r.target) : null;
     if (scope) {
       const step = sg.primary({
         title,
@@ -499,12 +425,9 @@ export class FlowFactory {
         componentId: this.graph.componentOf(scope.path),
         ref: this.ref(scope.path, scope.startLine, scope.endLine, scope.qualifiedName),
         concepts,
-        evidence:
-          r.resolution === 'inferred'
-            ? { status: 'inferred', method: 'heuristic', refs: [site], rationale: r.rationale }
-            : { status: 'source-confirmed', method: 'deterministic', refs: [site, this.ref(scope.path, scope.startLine, scope.endLine)] },
+        evidence: { status: 'source-confirmed', method: 'deterministic', refs: [site, this.ref(scope.path, scope.startLine, scope.endLine)] },
       });
-      walker.walk({ scopeId: scope.id, frameStepId: step.id, inferred: r.resolution === 'inferred' });
+      this.walker(sg, 'server', ep.id, MIDDLEWARE_STEPS).walk({ scopeId: scope.id, frameStepId: step.id });
       return;
     }
     const root = name.split('.')[0];
@@ -512,8 +435,8 @@ export class FlowFactory {
     sg.primary({
       title,
       description: library
-        ? `Middleware ${code(expr)} from an external package runs before the handler; its implementation is not in the snapshot.`
-        : `Middleware ${code(expr)} runs before the handler, but its definition could not be resolved statically.`,
+        ? `Middleware ${code(expr)} from a library runs first. The code of the library is not part of this project.`
+        : `Middleware ${code(expr)} runs first. Its code could not be found in this project.`,
       kind: library ? (isValid ? 'validate' : 'call') : 'unresolved',
       nodeId: this.triggerNode(ep),
       componentId: this.graph.componentOf(ep.ref.path),
@@ -523,44 +446,39 @@ export class FlowFactory {
         ? { status: 'source-confirmed', method: 'deterministic', refs: [site], rationale: 'Middleware registration found; implementation is external.' }
         : { status: 'unknown', method: 'deterministic', refs: [site], rationale: 'Middleware definition not resolved.' },
     });
-    if (!library) sg.gap(`Middleware ${code(expr)} on ${ep.name} (${ep.ref.path}:${line}) could not be resolved.`);
+    if (!library) sg.gap('missing-definition', `Middleware ${code(expr)} on ${ep.name} (${ep.ref.path}:${line}) could not be resolved.`, site);
   }
 
   // --- UI events -----------------------------------------------------------------
 
   private buildUi(ep: EntryPoint): Outcome {
-    const file = this.provider.file(ep.ref.path);
-    const uh: ParsedUiHandler | undefined =
-      file?.uiHandlers.find((u) => u.line === ep.ref.startLine) ?? (file?.uiHandlers.length === 1 ? file.uiHandlers[0] : undefined);
-    const h = this.resolveHandler(ep.ref.path, uh?.handlerSymbolId, uh?.handlerText ?? null, ep.ref.startLine ?? uh?.line ?? 0, ep);
+    const uh = this.handlers.control(ep);
+    const h = this.handlers.startOf(ep);
     if (typeof h === 'string') return { ok: false, reason: h };
-    const scope = this.provider.scope(h.scopeId)!;
+    const { scope } = h;
+    const roots = this.traceOf(h);
+    const way = wayOf(this.provider, roots, ep.kind, { isDelegated: this.handlers.isDelegated(ep) });
+    const reach = this.reach(roots, way);
+    if (!reach.effects.length && !reach.asks.length && !reach.notFollowed.length) return { ok: false, reason: ONLY_ON_SCREEN };
     const event = uh?.event ?? ep.name.split(/\s+/)[0] ?? 'event';
     const element = uh?.element ?? null;
     const sg = new StepGraph();
     const walker = this.walker(sg, 'client', ep.id);
     const jsx = /\.(jsx|tsx)$/.test(ep.ref.path);
-    const label = uh?.label?.trim() ? preview(uh.label.trim(), 40) : null;
-    const componentName = uh?.componentName?.trim() || null;
-    const triggerText = label ? labelTrigger(event, label) : uiTriggerSentence(event, element);
+    const triggerText = uh?.label ? labelTrigger(event, uh.label) : uiTriggerSentence(event, element);
     const trigger = this.triggerStep(sg, ep, {
       title: triggerText,
       description: `A "${event}" listener${element ? ` on \`${element}\`` : ''} registered at ${ep.ref.path}:${ep.ref.startLine ?? '?'} runs \`${scope.qualifiedName}\`.`,
       concepts: cleanConcepts(['dom-and-events', jsx ? 'react-components' : null]),
     });
-    walker.walk({ scopeId: h.scopeId, frameStepId: trigger.id, inferred: h.inferred });
-    const handlerName = this.handlerName(h.scopeId);
+    walker.walk({ scopeId: scope.id, frameStepId: trigger.id, inferred: h.inferred, window: h.window });
     const stitched = sg.steps.some((s) => s.kind === 'request') && sg.steps.some((s) => s.title.startsWith('Server receives'));
-    const id = this.idFor(ep);
     const fileBase = ep.ref.path.split('/').pop() ?? ep.ref.path;
-    const where = elementWords(element);
-    const isSelector = !!element && /^[#.[]|^[a-z][\w-]*$/.test(element.trim()) && !/^<?[A-Z]/.test(element.trim());
-    this.qualifiers.set(id, [componentName ?? '', isSelector && where.length ? where.join(' ') : '', fileBase, `line ${ep.ref.startLine ?? uh?.line ?? '?'}`].filter(Boolean));
     const built = assembleFlow(
       {
-        id,
-        name: uiFlowName(event, element, handlerName),
-        technicalName: `${event} on ${element ?? uh?.handlerText ?? ep.name}${componentName ? ` in ${componentName}` : ` in ${fileBase}`}`,
+        id: this.idFor(ep),
+        name: uh && isPageOpening(uh) ? `When the page opens (${fileBase})` : controlName(uh, fileBase),
+        technicalName: `${event} on ${element ?? uh?.handlerText ?? ep.name}${uh?.componentName ? ` in ${uh.componentName}` : ` in ${fileBase}`}`,
         category: 'user-action',
         trigger: { kind: 'ui-event', description: triggerText, ref: this.ref(ep.ref.path, ep.ref.startLine, ep.ref.endLine) },
         entryPointId: ep.id,
@@ -575,66 +493,24 @@ export class FlowFactory {
       sg,
       this.graph,
     );
-    built.flow.name = this.uiName(built.flow, { event, element, handlerName, label, componentName, isSelector });
+    this.describe(built, ep.ref, built.flow.name, roots, way);
     this.noteTruncation(walker, built.flow);
     return { ok: true, built, spliceLabel: built.flow.technicalName };
-  }
-
-  /**
-   * Stable, descriptive name of a UI flow (CONF-10, ROB-5, ROB-6, UX-8). Submit/load events read best
-   * by form/page. Otherwise the business name of the primary backend action the handler reaches on
-   * its main path (the first mutating route; a single read route also counts), so that a follow-up read
-   * such as a stats refresh does not rename the flow between revisions; then the control's visible
-   * label; then the handler's name. Never a bare verb.
-   */
-  private uiName(
-    flow: Flow,
-    o: { event: string; element: string | null; handlerName: string | null; label: string | null; componentName: string | null; isSelector: boolean },
-  ): string {
-    const ev = o.event.replace(/^on/i, '').toLowerCase();
-    if (['submit', 'load', 'domcontentloaded'].includes(ev)) {
-      const formName = uiFlowName(o.event, o.element, o.handlerName);
-      // a JSX <form> says nothing by its tag: name it by its label or component
-      if (ev === 'submit' && !o.isSelector && (o.label || o.componentName)) return o.label ? `Submit "${o.label}"${o.componentName ? ` in ${o.componentName}` : ''}` : `${formName} in ${o.componentName}`;
-      return formName;
-    }
-    const main = new Set(primaryPath(flow).map((s) => s.id));
-    const ordered = [...flow.steps].filter((s) => !s.isSubstep).sort((a, b) => Number(!main.has(a.id)) - Number(!main.has(b.id)) || a.index - b.index);
-    const backend: { method: string; name: string }[] = [];
-    for (const s of ordered) {
-      const m = /^Server receives (\S+) /.exec(s.title);
-      const n = /“(.+)”/.exec(s.description)?.[1];
-      if (m && n && !backend.some((b) => b.name === n)) backend.push({ method: m[1].toUpperCase(), name: n });
-    }
-    const primary = backend.find((b) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(b.method)) ?? (backend.length === 1 ? backend[0] : undefined);
-    const whereWords = o.isSelector ? elementWords(o.element) : [];
-    const where = whereWords.length ? `the ${whereWords.join(' ')}` : o.componentName ? `the ${humanize(o.componentName)}` : 'the page';
-    // distinguish the user action from the API flow of the same name
-    if (primary) return `${primary.name} from ${where}`;
-    if (o.label) return `${labelAction(ev, o.label)}${o.componentName ? ` in ${o.componentName}` : ''}`;
-    const base = uiFlowName(o.event, o.element, o.handlerName);
-    // a name made only from the tag ("Click the button", "Change the select") says where it is
-    const generic = base === uiFlowName(o.event, o.element, null) && !o.isSelector;
-    return generic && o.componentName && !base.includes(o.componentName) ? `${base} in ${o.componentName}` : base;
   }
 
   // --- CLI / main / notebook -------------------------------------------------------
 
   private buildCli(ep: EntryPoint): Outcome {
-    const file = this.provider.file(ep.ref.path);
-    const cmd: ParsedCliCommand | undefined = file?.cliCommands.find((c) => c.line === ep.ref.startLine) ?? file?.cliCommands.find((c) => c.name === ep.name);
-    let h = this.resolveHandler(ep.ref.path, cmd?.handlerSymbolId, null, ep.ref.startLine ?? cmd?.line ?? 0, ep);
-    if (typeof h === 'string' && file && (file.isMainModule || ['__main__', 'process.argv', 'bin', 'argparse', 'sys.argv'].includes(cmd?.framework ?? ''))) {
-      h = { scopeId: `mod:${ep.ref.path}`, inferred: false };
-    }
+    const cmd = this.handlers.command(ep);
+    const h = this.handlers.startOf(ep);
     if (typeof h === 'string') return { ok: false, reason: h };
     const name = cmd?.name ?? ep.name;
     return this.simpleFlow(ep, h, {
       side: 'other',
-      triggerTitle: `Operator runs the \`${name}\` command`,
+      triggerTitle: `Operator runs \`${ep.name}\``,
       triggerDescription: `Command \`${name}\` (${cmd?.framework ?? 'command line'}) is registered at ${ep.ref.path}:${ep.ref.startLine ?? '?'}.`,
       concepts: ['cli-applications'],
-      name: `Run the ${name} command`,
+      name: ep.name,
       technicalName: `cli: ${name}`,
       category: 'cli',
       actors: ['Operator (command line)'],
@@ -643,34 +519,32 @@ export class FlowFactory {
   }
 
   private buildMain(ep: EntryPoint): Outcome {
-    const scopeId = ep.nodeId.startsWith('sym:') && this.provider.scope(ep.nodeId) ? ep.nodeId : `mod:${ep.ref.path}`;
-    if (!this.provider.scope(scopeId)) return { ok: false, reason: `No parsed facts are available for ${ep.ref.path}` };
+    const h = this.handlers.startOf(ep);
+    if (typeof h === 'string') return { ok: false, reason: h };
     const base = ep.ref.path.split('/').pop() ?? ep.ref.path;
-    const out = this.simpleFlow(ep, { scopeId, inferred: false }, {
+    return this.simpleFlow(ep, h, {
       side: 'server',
       triggerTitle: `Start ${base}`,
       triggerDescription: `\`${ep.ref.path}\` is run as a program (${ep.kind === 'script' ? 'script' : 'main module'}).`,
       concepts: [],
-      name: `Run ${base}`,
+      name: ep.name,
       technicalName: `${ep.kind}: ${ep.ref.path}`,
       category: 'startup',
       actors: ['Operator / process manager'],
       preconditions: [],
     });
-    if (out.ok && out.built.flow.steps.some((s) => s.title.startsWith('Start the HTTP server'))) out.built.flow.name = 'Start the server';
-    return out;
   }
 
   private buildNotebook(ep: EntryPoint): Outcome {
-    const scopeId = `mod:${ep.ref.path}`;
-    if (!this.provider.scope(scopeId)) return { ok: false, reason: `No parsed facts are available for notebook ${ep.ref.path}` };
+    const h = this.handlers.startOf(ep);
+    if (typeof h === 'string') return { ok: false, reason: h };
     const base = ep.ref.path.split('/').pop() ?? ep.ref.path;
-    return this.simpleFlow(ep, { scopeId, inferred: false }, {
+    return this.simpleFlow(ep, h, {
       side: 'other',
       triggerTitle: `Run the notebook ${base} top to bottom`,
       triggerDescription: `Notebook \`${ep.ref.path}\`; cells are assumed to run in order (execution order is not recorded in source).`,
       concepts: [],
-      name: `Run the ${base.replace(/\.ipynb$/, '')} notebook`,
+      name: base,
       technicalName: `notebook: ${ep.ref.path}`,
       category: 'pipeline',
       actors: ['Analyst (notebook user)'],
@@ -682,20 +556,17 @@ export class FlowFactory {
 
   private buildJob(ep: EntryPoint): Outcome {
     const file = this.provider.file(ep.ref.path);
-    const job: ParsedJob | undefined = file?.jobs.find((j) => j.line === ep.ref.startLine) ?? file?.jobs.find((j) => j.name === ep.name);
-    if (file && (job?.framework === 'airflow' || !job)) {
-      const dags = readAirflow(file);
-      const dag =
-        dags.find((d) => d.dagId === (job?.name ?? ep.name)) ??
-        dags.find((d) => ep.name.includes(d.dagId)) ??
-        dags.find((d) => d.line !== null && d.line === ep.ref.startLine) ??
-        (dags.length === 1 ? dags[0] : undefined);
-      if (dag) {
-        this.usedDags.add(`${file.path}#${dag.dagId}`);
-        return { ok: true, built: this.buildDag(dag, file, ep), spliceLabel: dag.dagId };
-      }
+    const dag = this.handlers.dag(ep);
+    if (file && dag) {
+      this.usedDags.add(`${file.path}#${dag.dagId}`);
+      const built = this.buildDag(dag, file, ep);
+      const trace = this.tracer.traceCalls(`mod:${file.path}`, this.handlers.tasksOf(dag, file.path));
+      const roots = trace ? [trace] : [];
+      this.describe(built, ep.ref, ep.name, roots, wayOf(this.provider, roots, ep.kind));
+      return { ok: true, built, spliceLabel: dag.dagId };
     }
-    const h = this.resolveHandler(ep.ref.path, job?.handlerSymbolId, null, ep.ref.startLine ?? job?.line ?? 0, ep);
+    const job = this.handlers.job(ep);
+    const h = this.handlers.startOf(ep);
     if (typeof h === 'string') return { ok: false, reason: h };
     const name = job?.name ?? ep.name;
     return this.simpleFlow(ep, h, {
@@ -703,7 +574,7 @@ export class FlowFactory {
       triggerTitle: `Scheduler runs ${code(name)}${job?.schedule ? ` (${job.schedule})` : ''}`,
       triggerDescription: `Job \`${name}\` (${job?.framework ?? 'scheduler'})${job?.schedule ? ` scheduled as \`${job.schedule}\`` : ''} is registered at ${ep.ref.path}:${ep.ref.startLine ?? '?'}.`,
       concepts: ['workflow-orchestration'],
-      name: `Run the ${humanize(name)} job`,
+      name: job?.schedule ? `${name} (${job.schedule})` : name,
       technicalName: `job: ${name}${job?.schedule ? ` (${job.schedule})` : ''}`,
       category: 'job',
       actors: ['Scheduler'],
@@ -712,43 +583,32 @@ export class FlowFactory {
   }
 
   private buildConsumer(ep: EntryPoint): Outcome {
-    const file = this.provider.file(ep.ref.path);
-    const fact = file?.messaging.find((m) => m.kind === 'consume' && m.line === ep.ref.startLine) ?? file?.messaging.find((m) => m.kind === 'consume');
-    if (!file || !fact) {
-      const h = this.resolveHandler(ep.ref.path, null, null, ep.ref.startLine ?? 0, ep);
-      if (typeof h === 'string') return { ok: false, reason: h.replace('no handler symbol was recorded for the registration', 'no consume call was recorded') };
-      return this.consumerFlow(ep, h, null, null);
-    }
-    const owner = this.provider.ownerOf(file.path, fact.line, fact.fromSymbolId);
-    return this.consumerFlow(ep, { scopeId: owner, inferred: false }, fact, fact.line);
-  }
-
-  private consumerFlow(ep: EntryPoint, h: HandlerResolution, fact: ParsedMessaging | null, line: number | null): Outcome {
+    const h = this.handlers.startOf(ep);
+    if (typeof h === 'string') return { ok: false, reason: h.replace('no handler symbol was recorded for the registration', 'no consume call was recorded') };
+    const fact = this.handlers.consumer(ep);
     const res = fact ? resourceForMessaging(fact.via) : null;
     const channel = fact?.channel ? `"${fact.channel}"` : 'a channel';
-    const scope = this.provider.scope(h.scopeId);
-    const handlerWords = scope && !scope.isModule && startsWithVerb(scope.name) && !isGenericName(scope.name) ? sentenceFromIdentifier(scope.name) : null;
     return this.simpleFlow(
       ep,
       h,
       {
         side: 'other',
         triggerTitle: `Message arrives on ${channel}`,
-        triggerDescription: `A ${res?.name ?? 'message broker'} consumer for ${channel} is set up at ${ep.ref.path}:${line ?? ep.ref.startLine ?? '?'}; it runs whenever a message is delivered, independently of the producer.`,
+        triggerDescription: `A ${res?.name ?? 'message broker'} consumer for ${channel} is set up at ${ep.ref.path}:${fact?.line ?? ep.ref.startLine ?? '?'}; it runs whenever a message is delivered, independently of the producer.`,
         concepts: ['message-brokers', 'event-driven-architecture', 'asynchronous-programming'],
-        name: handlerWords ?? `Handle ${fact?.channel ? `"${fact.channel}"` : 'incoming'} messages`,
+        name: fact?.channel ? `Messages on "${fact.channel}"` : 'Incoming messages',
         technicalName: `consume: ${fact?.channel ?? '?'} (${fact?.via ?? 'messaging'})`,
         category: 'event',
         actors: ['Message producer'],
         preconditions: [`A message is published to ${channel}`],
       },
-      line ?? undefined,
+      fact?.line,
     );
   }
 
   private simpleFlow(
     ep: EntryPoint,
-    h: HandlerResolution,
+    h: HandlerStart,
     o: {
       side: 'server' | 'client' | 'other';
       triggerTitle: string;
@@ -762,12 +622,11 @@ export class FlowFactory {
     },
     fromLine?: number,
   ): Outcome {
-    const scope = this.provider.scope(h.scopeId);
-    if (!scope) return { ok: false, reason: `Handler ${h.scopeId} has no parsed facts` };
+    const { scope } = h;
     const sg = new StepGraph();
     const walker = this.walker(sg, o.side, ep.id);
     const trigger = this.triggerStep(sg, ep, { title: o.triggerTitle, description: o.triggerDescription, concepts: cleanConcepts(o.concepts) });
-    walker.walk({ scopeId: h.scopeId, frameStepId: trigger.id, inferred: h.inferred, fromLine, skipLines: fromLine ? [fromLine] : undefined });
+    walker.walk({ scopeId: scope.id, frameStepId: trigger.id, inferred: h.inferred, window: h.window, fromLine, skipLines: fromLine ? [fromLine] : undefined });
     const built = assembleFlow(
       {
         id: this.idFor(ep),
@@ -785,12 +644,14 @@ export class FlowFactory {
       sg,
       this.graph,
     );
+    const roots = this.traceOf(h, fromLine);
+    this.describe(built, ep.ref, ep.name, roots, wayOf(this.provider, roots, ep.kind));
     this.noteTruncation(walker, built.flow);
     return { ok: true, built, spliceLabel: o.technicalName };
   }
 
   private noteTruncation(walker: FlowWalker, flow: Flow): void {
-    if (walker.truncated) this.issue('info', 'flow-truncated', `Flow "${flow.name}" was truncated at ${MAX_STEPS} steps; deeper calls are listed as gaps.`, flow.trigger.ref?.path);
+    if (walker.truncated) this.issue('info', 'flow-truncated', `The picture of "${flow.name}" stops after ${MAX_STEPS} steps. The list of steps is complete.`, flow.trigger.ref?.path);
   }
 
   // -------------------------------------------------------------------------
@@ -819,9 +680,9 @@ export class FlowFactory {
     if (!ids.length && dag.handlerSymbolId && this.provider.scope(dag.handlerSymbolId)) {
       // TaskFlow DAG whose tasks were not extracted: walk the @dag function itself
       walker.walk({ scopeId: dag.handlerSymbolId, frameStepId: trigger.id });
-    } else if (!ids.length) sg.gap(`DAG ${dag.dagId}: no tasks were extracted from the definition.`);
+    } else if (!ids.length) sg.gap('missing-definition', `DAG ${dag.dagId}: no tasks were extracted from the definition.`, dagRef);
     const { order, cyclic } = topoOrder(ids, dag.deps);
-    if (cyclic.length) sg.gap(`DAG ${dag.dagId}: dependency cycle or unresolved ordering among ${cyclic.join(', ')}.`);
+    if (cyclic.length) sg.gap('ambiguous-call', `DAG ${dag.dagId}: dependency cycle or unresolved ordering among ${cyclic.join(', ')}.`, dagRef);
     const stepOf = new Map<string, string>();
     const owner = `mod:${file.path}`;
     for (const id of order) {
@@ -847,7 +708,7 @@ export class FlowFactory {
       if (isBranch) description += ' This is a branching operator: at run time it chooses which downstream task(s) run.';
       if (task?.callable && !scope) {
         description += ' The callable could not be resolved to project code.';
-        sg.gap(`DAG ${dag.dagId}: callable ${code(task.callable)} of task \`${id}\` could not be resolved.`);
+        sg.gap('missing-definition', `DAG ${dag.dagId}: callable ${code(task.callable)} of task \`${id}\` could not be resolved.`, taskRef);
       }
       const step = sg.add({
         title: sentenceFromIdentifier(id),
@@ -882,7 +743,7 @@ export class FlowFactory {
     return assembleFlow(
       {
         id: baseId,
-        name: `Run the ${humanize(dag.dagId)} pipeline`,
+        name: dag.dagId,
         technicalName: `Airflow DAG ${dag.dagId}`,
         category: 'pipeline',
         trigger: { kind: 'job', description: `Airflow scheduler starts DAG ${dag.dagId}${dag.schedule ? ` (${dag.schedule})` : ''}`, ref: dagRef },
@@ -910,8 +771,10 @@ export class FlowFactory {
     const comp = this.graph.componentOf(file.path);
     const gRef = this.ref(file.path, graph.line, graph.line);
     const epHere = this.input.entryPoints.find((e) => e.ref.path === file.path && e.flowId === null);
+    const builder = this.provider.scope(this.provider.ownerOf(file.path, graph.line ?? 1, null));
+    const graphName = `Agent graph in ${builder && !builder.isModule ? builder.qualifiedName : file.path.split('/').pop()}`;
     const trigger = sg.primary({
-      title: `Invoke the ${humanize(graph.name)} graph`,
+      title: graphName,
       description: `LangGraph state graph \`${graph.name}\` (${file.path}${graph.line ? `:${graph.line}` : ''}) runs node by node; each node reads the shared state and returns updates, and edges decide which node runs next.`,
       kind: 'trigger',
       nodeId: fileNode,
@@ -920,7 +783,8 @@ export class FlowFactory {
       concepts: cleanConcepts(['agent-orchestration-graphs', 'ai-agents', 'graphs-and-graph-theory']),
       evidence: { status: 'source-confirmed', method: 'deterministic', refs: [gRef], rationale: 'Graph definition found in source.' },
     });
-    const owner = `mod:${file.path}`;
+    // `self.plan` is a method of the class the graph is put together in
+    const owner = this.provider.ownerOf(file.path, graph.line ?? 1, null);
     const resolveName = (sym: string | null, text: string | null) => {
       if (sym && this.provider.scope(sym)) return { scope: this.provider.scope(sym)!, inferred: false };
       if (!text) return null;
@@ -948,7 +812,7 @@ export class FlowFactory {
       if (START_NAMES.has(n.name) || END_NAMES.has(n.name)) continue;
       const res = resolveName(n.handlerSymbolId, n.handler ?? n.name);
       const nRef = this.ref(file.path, n.line ?? graph.line, n.line ?? graph.line);
-      if (!res) sg.gap(`Graph ${graph.name}: the function behind node \`${n.name}\` could not be resolved.`);
+      if (!res) sg.gap('missing-definition', `Graph ${graph.name}: the function behind node \`${n.name}\` could not be resolved.`, nRef);
       const step = sg.add({
         title: sentenceFromIdentifier(n.handler?.split('.').pop() ?? n.name),
         description: `Graph node \`${n.name}\`${n.handler ? ` runs \`${n.handler}\`` : ''}${res ? ` (${res.scope.path}:${res.scope.startLine})` : ''}.`,
@@ -978,7 +842,7 @@ export class FlowFactory {
     const targetOf = (name: string) => (END_NAMES.has(name) ? endStep() : (stepOf.get(name) ?? null));
     const conditionalEntry = graph.edges.some((e) => START_NAMES.has(e.from) && e.router);
     if (graph.entry && stepOf.has(graph.entry)) sg.link(trigger.id, stepOf.get(graph.entry)!, 'normal');
-    else if (!conditionalEntry) sg.gap(`Graph ${graph.name}: entry node not found.`);
+    else if (!conditionalEntry) sg.gap('missing-definition', `Graph ${graph.name}: entry node not found.`, gRef);
 
     const decisionOrder: string[] = [];
     const groups = new Map<string, typeof graph.edges>();
@@ -993,7 +857,7 @@ export class FlowFactory {
       const from = stepOf.get(e.from);
       const to = targetOf(e.to);
       if (!from || !to) {
-        sg.gap(`Graph ${graph.name}: edge ${e.from} -> ${e.to} refers to an unknown node.`);
+        sg.gap('missing-definition', `Graph ${graph.name}: edge ${e.from} -> ${e.to} refers to an unknown node.`, gRef);
         continue;
       }
       const backward = !END_NAMES.has(e.to) && pos(e.to) <= pos(e.from);
@@ -1019,11 +883,11 @@ export class FlowFactory {
       decisionOrder.push(decision.id);
       sg.link(from, decision.id, 'normal');
       if (router) walker.walk({ scopeId: router.scope.id, frameStepId: decision.id, asSubsteps: true, inferred: router.inferred });
-      if (!known.length) sg.gap(`Graph ${graph.name}: router \`${first.router}\` has no path map, so its targets are only known at runtime.`);
+      if (!known.length) sg.gap('dynamic-dispatch', `Graph ${graph.name}: router \`${first.router}\` has no path map, so its targets are only known at runtime.`, rRef);
       for (const e of known) {
         const to = targetOf(e.to);
         if (!to) {
-          sg.gap(`Graph ${graph.name}: router target ${e.to} is not a known node.`);
+          sg.gap('missing-definition', `Graph ${graph.name}: router target ${e.to} is not a known node.`, rRef);
           continue;
         }
         const backward = !END_NAMES.has(e.to) && pos(e.to) <= pos(e.from);
@@ -1036,7 +900,7 @@ export class FlowFactory {
     return assembleFlow(
       {
         id: this.reserveId(`flow:graph-${flowSlug(graph.name)}`, file.path),
-        name: `Run the ${humanize(graph.name)} agent graph`,
+        name: graphName,
         technicalName: `LangGraph ${graph.name}`,
         category: 'pipeline',
         trigger: { kind: epHere?.kind ?? 'library-export', description: `Code invokes the compiled ${graph.name} graph`, ref: gRef },
@@ -1057,32 +921,24 @@ export class FlowFactory {
   // Everything
   // -------------------------------------------------------------------------
 
-  /**
-   * Flows that share a name are told apart by where they live (CONF-10): UI flows by component,
-   * element, file and finally line; other flows by their technical name. Qualifiers are stable
-   * across revisions unless the code moves.
-   */
+  /** a pipeline or graph that no way in starts: its tasks or nodes are its steps */
+  private withSteps(built: BuiltFlow, file: ParsedFile, start: string, calls: CallEvent[]): Flow {
+    const trace = this.tracer.traceCalls(`mod:${file.path}`, calls);
+    if (trace?.entries.length) this.describe(built, built.flow.trigger.ref!, start, [trace], wayOf(this.provider, [trace], 'library-export'));
+    return built.flow;
+  }
+
+  /** Flows that share a name are told apart by the file they are written in, then by the line. */
   private disambiguate(flows: Flow[]): void {
-    const groups = new Map<string, Flow[]>();
-    for (const f of flows) {
-      if (!groups.has(f.name)) groups.set(f.name, []);
-      groups.get(f.name)!.push(f);
-    }
-    for (const [name, group] of groups) {
-      if (group.length < 2) continue;
-      const options = group.map((f) => (f.category === 'user-action' ? (this.qualifiers.get(f.id) ?? []) : [f.technicalName, f.trigger.ref?.path ?? '', f.id]).filter(Boolean));
-      let level = 0;
-      const maxLevel = Math.max(...options.map((o) => o.length));
-      while (level < maxLevel) {
-        const names = group.map((_, i) => options[i].slice(0, level + 1).join(', '));
-        if (new Set(names).size === group.length) break;
-        level++;
-      }
-      group.forEach((f, i) => {
-        const q = options[i].slice(0, level + 1).join(', ');
-        f.name = q ? `${name} (${q})` : name;
-      });
-    }
+    const namesakes = () => {
+      const groups = new Map<string, Flow[]>();
+      for (const f of flows) groups.set(f.name, [...(groups.get(f.name) ?? []), f]);
+      return [...groups.values()].filter((g) => g.length > 1).flat();
+    };
+    const add = (f: Flow, what: string) => void (f.name = f.name.endsWith(')') ? `${f.name.slice(0, -1)}, ${what})` : `${f.name} (${what})`);
+    const file = (f: Flow) => f.trigger.ref?.path.split('/').pop() ?? '';
+    for (const f of namesakes()) if (file(f) && !f.name.includes(file(f))) add(f, file(f));
+    for (const f of namesakes()) add(f, `line ${f.trigger.ref?.startLine ?? '?'}`);
   }
 
   buildAll(): { flows: Flow[]; entryPoints: EntryPoint[] } {
@@ -1103,11 +959,13 @@ export class FlowFactory {
       for (const dag of readAirflow(file)) {
         if (this.usedDags.has(`${file.path}#${dag.dagId}`)) continue;
         this.usedDags.add(`${file.path}#${dag.dagId}`);
-        flows.push(this.buildDag(dag, file, null).flow);
+        flows.push(this.withSteps(this.buildDag(dag, file, null), file, dag.dagId, this.handlers.tasksOf(dag, file.path)));
       }
       for (const graph of readLangGraph(file)) {
         if (this.coveredGraphs.has(`${file.path}#${graph.name}`)) continue;
-        flows.push(this.buildGraph(graph, file).flow);
+        const builder = this.provider.scope(this.provider.ownerOf(file.path, graph.line ?? 1, null));
+        const start = builder && !builder.isModule ? `${builder.qualifiedName}()` : graph.name;
+        flows.push(this.withSteps(this.buildGraph(graph, file), file, start, this.provider.graphCalls(file, graph, graph.line ?? 1, `mod:${file.path}`)));
       }
     }
     const entryPoints = this.input.entryPoints.map((ep) => {
@@ -1115,7 +973,9 @@ export class FlowFactory {
       const flowId = flowByEp.get(ep.id) ?? null;
       if (flowId) return { ...ep, flowId, unmappedReason: null };
       const o = this.memo.get(ep.id);
-      const reason = o && !o.ok ? o.reason : FLOW_KINDS.has(ep.kind) ? 'Flow could not be built' : `Flows are not built for ${ep.kind} entry points`;
+      // nothing to follow: the control is listed, but there is no path through the code to show
+      if (o && !o.ok && o.reason === ONLY_ON_SCREEN) return { ...ep, significant: false, flowId: null, unmappedReason: null };
+      const reason = o && !o.ok ? o.reason : FLOW_KINDS.has(ep.kind) ? 'What happens after this could not be followed.' : NO_STEPS;
       this.issue('info', 'flow-unmapped', `No flow for ${ep.name}: ${reason}`, ep.ref.path);
       return { ...ep, flowId: null, unmappedReason: reason };
     });
@@ -1127,15 +987,17 @@ export class FlowFactory {
   }
 }
 
+const middlewareName = (expr: string): string => expr.replace(/\(.*$/s, '').trim();
+
+/** `"Save" in editor.js`, `button in editor.js` */
+function controlName(control: { label?: string | null; control?: string | null; element: string | null } | undefined, file: string): string {
+  if (control?.label) return `"${control.label}" in ${file}`;
+  return `${control?.control ?? control?.element?.replace(/[<>]/g, '') ?? 'control'} in ${file}`;
+}
+
 /** "User clicks \"Retry\"" - trigger sentence for a control with a visible label */
 function labelTrigger(event: string, label: string): string {
   const ev = event.replace(/^on/i, '').toLowerCase();
   const verb: Record<string, string> = { click: 'clicks', dblclick: 'double-clicks', change: 'changes', input: 'types into', keydown: 'presses a key in', keyup: 'presses a key in', submit: 'submits' };
   return `User ${verb[ev] ?? `triggers "${ev}" on`} "${label}"`;
-}
-
-/** "Click \"Retry\"", "Change \"Search flows\"" - name of a labelled control's action */
-function labelAction(ev: string, label: string): string {
-  const verb: Record<string, string> = { click: 'Click', dblclick: 'Double-click', change: 'Change', input: 'Type into', keydown: 'Press a key in', keyup: 'Press a key in' };
-  return `${verb[ev] ?? capitalize(ev || 'Use')} "${label}"`;
 }

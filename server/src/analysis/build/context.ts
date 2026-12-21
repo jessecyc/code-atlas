@@ -46,20 +46,40 @@ export interface FileEntry {
   content: string | null;
 }
 
-/** A detected A1 system unit (executable app, service, worker, CLI, library, ...). */
+/** A place in a file that shows something. */
+export interface Proof {
+  path: string;
+  line: number;
+}
+
+/** A command that starts the program: an npm script, a file to double-click, a container command. */
+export interface StartCommand extends Proof {
+  /** "npm start", "start.bat", "Dockerfile" */
+  label: string;
+  text: string;
+}
+
+/** A part of the project (A1): something that runs, opens or is shared on its own. See units.ts. */
 export interface UnitInfo {
   id: string;
-  /** root directory ('' for the repository root) */
+  /** its folder; '' for files that lie directly in the top folder */
   root: string;
+  /** every folder that belongs to it, `root` included */
+  folders: string[];
   kind: NodeKind;
   name: string;
   manifest: ManifestInfo | null;
-  /** how the unit was discovered (workspace, manifest, convention, root, python-package) */
-  discovery: string;
-  /** whether the kind was decided from code evidence (true) or only from naming (false) */
-  kindFromEvidence: boolean;
+  /** lines that show it is a part of its own */
+  proof: Proof[];
+  /** why it has this kind, as the end of the sentence "it ..." */
   kindRationale: string;
   tags: string[];
+  /** frameworks that draw its pages or answer its requests ("Streamlit", "Express") */
+  frameworks: string[];
+  /** start commands that name it */
+  startedBy: StartCommand[];
+  /** product: part of the running app; development: helper code the app neither starts nor uses */
+  scope: 'product' | 'development';
 }
 
 export interface NodeInit {

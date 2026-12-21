@@ -4,20 +4,22 @@
  * Reads Dockerfiles, Compose files, GitHub Actions / GitLab CI workflows and Procfiles
  * from the redacted snapshot text (parse-only; nothing is executed). Only KEYS of
  * environment variables are recorded, never values. Every fact is labelled
- * "configuration only - not observed deployment".
+ * as set up, not as running.
  *
  * Also creates `deploys` / `configures` edges from the system-level
- * "Configuration & deployment" component to the units and stores they describe.
+ * "Start and settings files" component to the parts and stores they describe.
  */
 import { isMap, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
 import type { DeploymentFacts, ParsedJob, SourceRef } from '@codeatlas/shared';
+import { parseCompose, type ComposeServiceFacts } from '../parsers/infra.js';
 import { resourceForImage } from '../resources.js';
 import type { BuildContext } from './context.js';
+import { isScheduledJob } from './units.js';
 import { basename, dirname, isUnder, normalizePath, segments } from './util.js';
 
-export const CONFIG_NOTE = 'Configuration only - not observed deployment.';
+export const CONFIG_NOTE = 'Set up in the files of the project. Whether it runs anywhere is not visible here.';
 
-export interface DockerfileFacts {
+interface DockerfileFacts {
   path: string;
   baseImage: string | null;
   baseLine: number | null;
@@ -26,7 +28,7 @@ export interface DockerfileFacts {
   copySources: string[];
 }
 
-export interface ComposeService {
+interface ComposeService {
   path: string;
   name: string;
   line: number | null;
@@ -37,7 +39,7 @@ export interface ComposeService {
   dependsOn: string[];
 }
 
-export interface CiJob {
+interface CiJob {
   path: string;
   workflow: string;
   id: string;
@@ -48,14 +50,14 @@ export interface CiJob {
   needs: string[];
 }
 
-export interface CiSchedule {
+interface CiSchedule {
   path: string;
   workflow: string;
   cron: string;
   line: number | null;
 }
 
-export interface ProcfileEntry {
+interface ProcfileEntry {
   path: string;
   name: string;
   command: string;
@@ -89,7 +91,7 @@ function isGithubWorkflow(path: string): boolean {
 }
 
 /** Dockerfile: FROM / EXPOSE / ENV keys / COPY sources (continuations joined). */
-export function parseDockerfile(path: string, text: string): DockerfileFacts {
+function parseDockerfile(path: string, text: string): DockerfileFacts {
   const facts: DockerfileFacts = { path, baseImage: null, baseLine: null, ports: [], env: [], copySources: [] };
   const raw = text.split(/\r?\n/);
   for (let i = 0; i < raw.length; i++) {
@@ -159,35 +161,21 @@ function lineOf(lc: LineCounter, node: unknown): number | null {
   return range ? lc.linePos(range[0]).line : null;
 }
 
-export function parseCompose(path: string, text: string): ComposeService[] {
-  const lc = new LineCounter();
-  const doc = parseDocument(text, { lineCounter: lc, uniqueKeys: false });
-  const root = doc.contents;
-  if (!isMap(root)) return [];
-  const services = root.get('services', true);
-  if (!isMap(services)) return [];
-  const out: ComposeService[] = [];
-  for (const pair of services.items) {
-    const name = scalarString(pair.key);
-    if (!name) continue;
-    const svc = pair.value;
-    const entry: ComposeService = { path, name, line: lineOf(lc, pair.key), image: null, buildContext: null, ports: [], env: [], dependsOn: [] };
-    if (isMap(svc)) {
-      entry.image = scalarString(svc.get('image', true));
-      const build = svc.get('build', true);
-      if (isMap(build)) entry.buildContext = scalarString(build.get('context', true));
-      else entry.buildContext = scalarString(build);
-      if (entry.buildContext) entry.buildContext = normalizePath(entry.buildContext);
-      entry.ports = listOrKeys(svc.get('ports', true), false);
-      entry.env = listOrKeys(svc.get('environment', true), true);
-      entry.dependsOn = listOrKeys(svc.get('depends_on', true), false);
-    }
-    out.push(entry);
-  }
-  return out;
+function composeServices(ctx: BuildContext, path: string, text: string): ComposeService[] {
+  const { compose } = parseCompose(path, text, { paths: new Set(ctx.files.keys()) }).parsed.extra as { compose: { services: ComposeServiceFacts[] } };
+  return compose.services.map((s) => ({
+    path,
+    name: s.name,
+    line: s.line,
+    image: s.image,
+    buildContext: s.build ? normalizePath(s.build.context ?? '') : null,
+    ports: s.ports,
+    env: s.environmentKeys,
+    dependsOn: s.dependsOn,
+  }));
 }
 
-export function parseGithubWorkflow(path: string, text: string): { jobs: CiJob[]; schedules: CiSchedule[] } {
+function parseGithubWorkflow(path: string, text: string): { jobs: CiJob[]; schedules: CiSchedule[] } {
   const lc = new LineCounter();
   const doc = parseDocument(text, { lineCounter: lc, uniqueKeys: false });
   const root = doc.contents;
@@ -228,7 +216,7 @@ export function parseGithubWorkflow(path: string, text: string): { jobs: CiJob[]
 
 const GITLAB_RESERVED = new Set(['stages', 'variables', 'image', 'services', 'before_script', 'after_script', 'cache', 'include', 'default', 'workflow']);
 
-export function parseGitlabCi(path: string, text: string): CiJob[] {
+function parseGitlabCi(path: string, text: string): CiJob[] {
   const lc = new LineCounter();
   const doc = parseDocument(text, { lineCounter: lc, uniqueKeys: false });
   const root = doc.contents;
@@ -252,7 +240,7 @@ export function parseGitlabCi(path: string, text: string): CiJob[] {
   return out;
 }
 
-export function parseProcfile(path: string, text: string): ProcfileEntry[] {
+function parseProcfile(path: string, text: string): ProcfileEntry[] {
   const out: ProcfileEntry[] = [];
   text.split(/\r?\n/).forEach((l, i) => {
     const m = /^([\w-]+)\s*:\s*(.+)$/.exec(l.trim());
@@ -273,7 +261,7 @@ export function scanDeployment(ctx: BuildContext): DeploymentScan {
         if (text !== null) scan.dockerfiles.push(parseDockerfile(path, text));
       } else if (isComposeFile(path)) {
         scan.composeFiles.push(path);
-        if (text !== null) scan.compose.push(...parseCompose(path, text));
+        if (text !== null) scan.compose.push(...composeServices(ctx, path, text));
       } else if (isGithubWorkflow(path)) {
         scan.ciFiles.push(path);
         if (text !== null) {
@@ -298,7 +286,7 @@ export function scanDeployment(ctx: BuildContext): DeploymentScan {
   return scan;
 }
 
-/** Deployment facts for the bundle (configuration only). */
+/** Containers, services, automatic checks and schedules the project sets up. */
 export function buildDeploymentFacts(ctx: BuildContext, scan: DeploymentScan): DeploymentFacts {
   const units: DeploymentFacts['units'] = [];
   for (const d of scan.dockerfiles) {
@@ -339,7 +327,7 @@ export function buildDeploymentFacts(ctx: BuildContext, scan: DeploymentScan): D
       env: j.env,
       dependsOn: j.needs,
       ref: ctx.ref(j.path, j.line ?? undefined, undefined, { configKey: `jobs.${j.id}` }),
-      note: 'CI configuration only - not an observed run.',
+      note: 'An automatic check set up in the project. Its results are not visible here.',
     };
     if (j.image) u.image = j.image;
     units.push(u);
@@ -353,7 +341,7 @@ export function buildDeploymentFacts(ctx: BuildContext, scan: DeploymentScan): D
       env: [],
       dependsOn: [],
       ref: ctx.ref(s.path, s.line ?? undefined, undefined, { configKey: 'on.schedule' }),
-      note: 'Schedule configuration only - not an observed run.',
+      note: CONFIG_NOTE,
     });
   });
   for (const p of scan.procfile) {
@@ -372,7 +360,7 @@ export function buildDeploymentFacts(ctx: BuildContext, scan: DeploymentScan): D
   for (const parsed of ctx.parsedFiles()) {
     if (!ctx.files.get(parsed.path)?.inv.mappedNodeId) continue;
     for (const j of parsed.jobs as ParsedJob[]) {
-      if (!j.schedule) continue;
+      if (!j.schedule || !isScheduledJob(j)) continue;
       units.push({
         id: `deploy:${parsed.path}#${j.name}`,
         name: `${j.name} (${j.schedule})`,
@@ -381,7 +369,7 @@ export function buildDeploymentFacts(ctx: BuildContext, scan: DeploymentScan): D
         env: [],
         dependsOn: [],
         ref: ctx.ref(parsed.path, j.line),
-        note: `Schedule declared in code (${j.framework}); not observed.`,
+        note: `Planned in the code with ${j.framework}.`,
       });
     }
   }
@@ -451,18 +439,18 @@ export function buildDeploymentEdges(ctx: BuildContext, scan: DeploymentScan): v
     if (dir) {
       const u = unitForDir(dir);
       if (u) {
-        deploy(u.id, [ref], 'container image', true, `Dockerfile located in ${dir}/. ${CONFIG_NOTE}`);
+        deploy(u.id, [ref], 'container image', true, `The Dockerfile lies in ${dir}/. ${CONFIG_NOTE}`);
         packaged.push(u.id);
       }
     } else {
       const copied = units.filter((u) => u.root && d.copySources.some((src) => isUnder(src, u.root) || (src !== '' && isUnder(u.root, src))));
       if (copied.length > 0) {
         for (const u of copied) {
-          deploy(u.id, [ref], 'container image', true, `Root Dockerfile copies ${u.root}/. ${CONFIG_NOTE}`);
+          deploy(u.id, [ref], 'container image', true, `The Dockerfile in the top folder copies ${u.root}/. ${CONFIG_NOTE}`);
           packaged.push(u.id);
         }
       } else if (units.length === 1) {
-        deploy(units[0].id, [ref], 'container image', true, `Root Dockerfile of a single-unit repository. ${CONFIG_NOTE}`);
+        deploy(units[0].id, [ref], 'container image', true, `The project has one part and one Dockerfile. ${CONFIG_NOTE}`);
         packaged.push(units[0].id);
       }
     }
@@ -476,7 +464,7 @@ export function buildDeploymentEdges(ctx: BuildContext, scan: DeploymentScan): v
       const direct = unitByRoot.get(ctxDir);
       const targets = direct ? [direct.id] : (dockerUnits.get(ctxDir) ?? []).length ? dockerUnits.get(ctxDir)! : [unitForDir(ctxDir)?.id].filter((x): x is string => Boolean(x));
       for (const t of targets) {
-        deploy(t, [ref], `compose service '${s.name}'`, true, `Compose service '${s.name}' builds ${ctxDir ? `${ctxDir}/` : 'the repository root'}. ${CONFIG_NOTE}`);
+        deploy(t, [ref], `compose service '${s.name}'`, true, `The service '${s.name}' in the Compose file is built from ${ctxDir ? `${ctxDir}/` : 'the top folder'}. ${CONFIG_NOTE}`);
       }
     }
     if (s.image) {
@@ -532,7 +520,7 @@ export function buildDeploymentEdges(ctx: BuildContext, scan: DeploymentScan): v
       refs,
       status: confirmed ? 'source-confirmed' : 'inferred',
       method: confirmed ? 'deterministic' : 'heuristic',
-      rationale: confirmed ? 'Root manifest/configuration of the repository.' : `Configuration files reference ${u.root}/.`,
+      rationale: confirmed ? 'Settings of the whole project.' : `Settings files name ${u.root}/.`,
     });
   }
 }

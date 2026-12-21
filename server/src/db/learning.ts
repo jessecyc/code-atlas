@@ -1,24 +1,17 @@
-/** Learner profile, mastery, check attempts, learning paths, lesson progress, dismissed recommendations. */
-import type { CheckAnswer, CheckResult, LearnerProfile, LearningPath, LessonProgress, MasteryRecord } from '@codeatlas/shared';
+/** Learner profile, mastery, check attempts, and the ticks of the guided tour (kept as lesson progress). */
+import type { CheckAnswer, CheckResult, LearnerProfile, MasteryRecord } from '@codeatlas/shared';
 import type { Db } from './database.js';
 import { WORKSPACE_ID } from './schema.js';
 import { newId, nowIso, parseJson } from './util.js';
 
 export function defaultProfile(): LearnerProfile {
   return {
-    goals: [],
     globalDepth: 1,
     domainDepth: {},
     conceptDepth: {},
     projectDepth: {},
-    familiarity: {},
-    comfortWithCode: 'some',
-    comfortWithMath: 'some',
     style: 'balanced',
     language: 'en',
-    studyMinutesPerWeek: null,
-    onboardingSkipped: false,
-    onboardingCompleted: false,
     updatedAt: nowIso(),
   };
 }
@@ -38,6 +31,26 @@ function publicRecord(rec: StoredMasteryRecord | null): MasteryRecord | null {
   if (!rec) return null;
   const { evidence: _evidence, reviewOff: _reviewOff, ...pub } = rec;
   return pub;
+}
+
+/**
+ * A row of learning_paths. Lesson progress must belong to one (foreign key); generated learning paths are gone, and
+ * only the guided tour keeps a row of its own. Rows written by earlier versions hold more fields; they are not read.
+ */
+export interface PathRow {
+  id: string;
+  projectId: string;
+  revisionId: string;
+  title: string;
+  createdAt: string;
+}
+
+/** A tick in lesson_progress (the guided tour keeps its stops here) */
+export interface LessonProgressRow {
+  pathId: string;
+  lessonId: string;
+  status: 'not-started' | 'in-progress' | 'completed' | 'skipped';
+  updatedAt: string;
 }
 
 /** Project-specific subjects ("project:<pid>:...") belong to a project; concept subjects are general. */
@@ -143,30 +156,13 @@ export class LearningRepo {
     return this.db.count('SELECT COUNT(*) AS n FROM attempts WHERE workspace_id = ? AND project_id = ?', this.ws, projectId);
   }
 
-  // ------------------------------------------------------------------ learning paths
+  // ------------------------------------------------------------------ the guided tour's row and its ticks
 
-  listPaths(projectId: string): LearningPath[] {
-    return this.db
-      .all<{ json: string }>(
-        'SELECT json FROM learning_paths WHERE workspace_id = ? AND project_id = ? ORDER BY created_at DESC',
-        this.ws,
-        projectId,
-      )
-      .map((r) => parseJson<LearningPath | null>(r.json, null))
-      .filter((p): p is LearningPath => p !== null);
+  hasPath(projectId: string, pathId: string): boolean {
+    return this.db.count('SELECT COUNT(*) AS n FROM learning_paths WHERE workspace_id = ? AND project_id = ? AND id = ?', this.ws, projectId, pathId) > 0;
   }
 
-  getPath(projectId: string, pathId: string): LearningPath | null {
-    const r = this.db.get<{ json: string }>(
-      'SELECT json FROM learning_paths WHERE workspace_id = ? AND project_id = ? AND id = ?',
-      this.ws,
-      projectId,
-      pathId,
-    );
-    return r ? parseJson<LearningPath | null>(r.json, null) : null;
-  }
-
-  savePath(path: LearningPath): LearningPath {
+  savePath(path: PathRow): PathRow {
     const now = nowIso();
     this.db.run(
       `INSERT INTO learning_paths (project_id, id, workspace_id, revision_id, json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -182,17 +178,17 @@ export class LearningRepo {
     return path;
   }
 
-  listLessonProgress(projectId: string): LessonProgress[] {
+  listLessonProgress(projectId: string): LessonProgressRow[] {
     return this.db
       .all<{ path_id: string; lesson_id: string; status: string; updated_at: string }>(
         'SELECT path_id, lesson_id, status, updated_at FROM lesson_progress WHERE workspace_id = ? AND project_id = ? ORDER BY updated_at DESC',
         this.ws,
         projectId,
       )
-      .map((r) => ({ pathId: r.path_id, lessonId: r.lesson_id, status: r.status as LessonProgress['status'], updatedAt: r.updated_at }));
+      .map((r) => ({ pathId: r.path_id, lessonId: r.lesson_id, status: r.status as LessonProgressRow['status'], updatedAt: r.updated_at }));
   }
 
-  setLessonProgress(projectId: string, p: Omit<LessonProgress, 'updatedAt'>): LessonProgress {
+  setLessonProgress(projectId: string, p: Omit<LessonProgressRow, 'updatedAt'>): LessonProgressRow {
     const updatedAt = nowIso();
     this.db.run(
       `INSERT INTO lesson_progress (project_id, path_id, lesson_id, workspace_id, status, updated_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -205,24 +201,5 @@ export class LearningRepo {
       updatedAt,
     );
     return { ...p, updatedAt };
-  }
-
-  // ------------------------------------------------------------------ recommendations
-
-  dismissRecommendation(recId: string, projectId: string | null): void {
-    this.db.run(
-      `INSERT INTO dismissed_recommendations (workspace_id, rec_id, project_id, dismissed_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(workspace_id, rec_id) DO NOTHING`,
-      this.ws,
-      recId,
-      projectId,
-      nowIso(),
-    );
-  }
-
-  dismissedIds(): Set<string> {
-    return new Set(
-      this.db.all<{ rec_id: string }>('SELECT rec_id FROM dismissed_recommendations WHERE workspace_id = ?', this.ws).map((r) => r.rec_id),
-    );
   }
 }

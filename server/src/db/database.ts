@@ -4,8 +4,12 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { setImmediate as otherRequests } from 'node:timers/promises';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { MIGRATIONS } from './schema.js';
+
+/** rows with large content that are deleted in one go */
+const ROWS_PER_STEP = 10;
 
 export type SqlParam = null | number | bigint | string | Uint8Array;
 export type Row = Record<string, unknown>;
@@ -17,9 +21,10 @@ export class Db {
   private txDepth = 0;
   private closed = false;
 
-  constructor(file: string) {
+  constructor(file: string, opts: { readOnly?: boolean } = {}) {
     this.file = file;
-    this.raw = new DatabaseSync(file, { enableForeignKeyConstraints: true, timeout: 5000 });
+    this.raw = new DatabaseSync(file, { enableForeignKeyConstraints: true, timeout: 5000, readOnly: opts.readOnly ?? false });
+    if (opts.readOnly) return;
     if (file !== ':memory:') this.raw.exec('PRAGMA journal_mode = WAL');
     this.raw.exec('PRAGMA foreign_keys = ON');
     // overwrite deleted content so project deletion does not leave readable source in free pages
@@ -81,6 +86,15 @@ export class Db {
     }
   }
 
+  /**
+   * Deletes rows with large content a few at a time, so that other requests are answered in between: deleted content is
+   * overwritten (see secure_delete), which takes a second or more for a big project.
+   */
+  async deleteInSteps(table: 'files' | 'analysis_parts', where: string, ...params: SqlParam[]): Promise<void> {
+    const sql = `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${where} LIMIT ${ROWS_PER_STEP})`;
+    while (this.run(sql, ...params).changes === ROWS_PER_STEP) await otherRequests();
+  }
+
   get userVersion(): number {
     const r = this.get<{ user_version: number }>('PRAGMA user_version');
     return r ? Number(r.user_version) : 0;
@@ -110,6 +124,59 @@ export class Db {
   get isOpen(): boolean {
     return !this.closed;
   }
+
+  /** A complete copy of the database as it is now, in a new file. */
+  copyTo(file: string): void {
+    this.raw.prepare('VACUUM INTO ?').run(file);
+  }
+}
+
+/** "codeatlas.before-format-6.db", or "codeatlas.before-format-6-2.db" when that name is taken */
+const UPGRADE_COPY = /^codeatlas\.before-format-(\d+)(?:-(\d+))?\.db$/;
+
+/** Copies of the database that were made before an upgrade, in the order they were made. */
+export function upgradeCopies(dataDir: string): string[] {
+  if (dataDir === ':memory:') return [];
+  let names: string[];
+  try {
+    names = fs.readdirSync(dataDir);
+  } catch {
+    return [];
+  }
+  return names
+    .flatMap((name) => {
+      const m = UPGRADE_COPY.exec(name);
+      return m ? [{ name, format: Number(m[1]), n: Number(m[2] ?? 1) }] : [];
+    })
+    .sort((a, b) => a.format - b.format || a.n - b.n)
+    .map(({ name }) => path.join(dataDir, name));
+}
+
+/** A name next to the database that is not taken; an earlier copy is never overwritten. */
+function freeCopyName(dataDir: string, format: number): string {
+  for (let n = 1; ; n++) {
+    const file = path.join(dataDir, `codeatlas.before-format-${format}${n === 1 ? '' : `-${n}`}.db`);
+    if (!fs.existsSync(file)) return file;
+  }
+}
+
+/**
+ * Before the first change to a database of an earlier format: a full copy next to it, so that going back is possible.
+ * When the copy cannot be written, nothing is changed and CodeAtlas does not start.
+ */
+function copyBeforeUpgrade(db: Db, dataDir: string, to: number): string {
+  const file = freeCopyName(dataDir, to);
+  try {
+    db.copyTo(file);
+  } catch (err) {
+    fs.rmSync(file, { force: true });
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `CodeAtlas has to upgrade its database (${db.file}) to format ${to}, and first makes a copy of it. The copy could not be written to ${file}: ${reason}. ` +
+        'Nothing was changed. Make room on the disk or let CodeAtlas write to that folder, then start CodeAtlas again.',
+    );
+  }
+  return file;
 }
 
 /** Apply pending migrations. Returns the resulting schema version. */
@@ -129,14 +196,38 @@ export function migrate(db: Db, migrations: string[] = MIGRATIONS): number {
   return db.userVersion;
 }
 
-/** Open (creating if needed) <dataDir>/codeatlas.db, or an in-memory DB for ':memory:'. */
-export function openDatabase(dataDir: string): Db {
+export interface OpenOptions {
+  /** told once, where the copy is that was made before the database was upgraded */
+  onUpgradeCopy?: (copy: { file: string; from: number; to: number }) => void;
+}
+
+/**
+ * Open (creating if needed) <dataDir>/codeatlas.db, or an in-memory DB for ':memory:'. A database of an earlier format is
+ * copied before it is upgraded (see copyBeforeUpgrade).
+ */
+export function openDatabase(dataDir: string, opts: OpenOptions = {}): Db {
   let file = ':memory:';
   if (dataDir !== ':memory:') {
     fs.mkdirSync(dataDir, { recursive: true });
     file = path.join(dataDir, 'codeatlas.db');
   }
   const db = new Db(file);
-  migrate(db);
+  try {
+    const from = db.userVersion;
+    const to = MIGRATIONS.length;
+    if (file !== ':memory:' && from >= 1 && from < to) {
+      const copy = copyBeforeUpgrade(db, dataDir, to);
+      opts.onUpgradeCopy?.({ file: copy, from, to });
+    }
+    migrate(db);
+  } catch (err) {
+    db.close();
+    throw err;
+  }
   return db;
+}
+
+/** A second connection that only reads, for the thread that reads projects. It cannot hold up the server's own writes. */
+export function openReadOnly(file: string): Db {
+  return new Db(file, { readOnly: true });
 }

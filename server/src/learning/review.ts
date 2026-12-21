@@ -13,7 +13,7 @@
  *    interval to 1 day (nextReviewAt = now + 1 day). The mastery state follows the existing rules
  *    (a miss after demonstrated -> needs-review); a miss on an unscheduled, never-practiced subject
  *    schedules nothing.
- *  - Rubric / AI-graded attempts and ungraded answers never change the schedule.
+ *  - Own words with AI feedback and answers that were not judged never change the schedule.
  *  - Reset clears the schedule (and a "review off" choice); a correction to a state below practiced
  *    clears the schedule; other events keep it.
  *  - "Review off" (user choice, server-side flag) keeps the subject unscheduled until turned on.
@@ -163,14 +163,4 @@ export function applyReviewAction(rec: StoredMasteryRecord, a: ReviewAction, now
   }
   const from = new Date(Math.max(now.getTime(), due));
   return { ok: true, record: { ...rec, nextReviewAt: at(from, a.days) } };
-}
-
-/** Human "next review" phrase for bases and recommendations ("in 3 days (2026-12-17)"). */
-export function reviewWhen(rec: Pick<MasteryRecord, 'nextReviewAt'>, now: number = Date.now()): string {
-  const t = dueTime(rec);
-  if (t === null) return 'not scheduled';
-  const day = new Date(t).toISOString().slice(0, 10);
-  const days = Math.round((t - now) / DAY_MS);
-  if (t <= now) return days <= -1 ? `due since ${day}` : 'due now';
-  return days <= 0 ? `later today (${day})` : `in ${days} day${days === 1 ? '' : 's'} (${day})`;
 }

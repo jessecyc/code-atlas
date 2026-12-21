@@ -280,4 +280,85 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_node_aliases_ws ON node_aliases(workspace_id, project_id);
   `,
+  // ---------------------------------------------------------------- v3
+  // AI-written text lives apart from the analysis: it belongs to the code it was written from (source_hash), not to a
+  // project version, so reading the project again never throws away text that was paid for. Large results are stored in
+  // parts. "Partial" is no longer a status of its own for old results: they are read again by analysis version 2.
+  `
+  CREATE TABLE ai_content (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    slot TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    source_hash TEXT NOT NULL,
+    prompt_version INTEGER NOT NULL,
+    analysis_version TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    revision_number INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, slot, subject_id, source_hash, prompt_version)
+  );
+  CREATE INDEX idx_ai_content_subject ON ai_content(project_id, slot, subject_id, created_at);
+
+  CREATE TABLE ai_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    revision_id TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    status TEXT NOT NULL,
+    items_json TEXT NOT NULL,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    stop_code TEXT,
+    stop_message TEXT,
+    created_at TEXT NOT NULL,
+    finished_at TEXT
+  );
+  CREATE INDEX idx_ai_runs_project ON ai_runs(project_id, created_at);
+
+  CREATE TABLE analysis_parts (
+    revision_id TEXT NOT NULL REFERENCES revisions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    part TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (revision_id, part, seq)
+  );
+
+  UPDATE projects SET status = 'ready' WHERE status = 'partial';
+  UPDATE revisions SET status = 'ready' WHERE status = 'partial';
+  UPDATE revisions SET outcome = 'ready' WHERE outcome = 'partial';
+  UPDATE jobs SET status = 'ready' WHERE status = 'partial';
+  `,
+  // ---------------------------------------------------------------- v4
+  // Text of a file that is skipped now (an ignore rule was added) stays, set aside: never shown, searched or sent, but
+  // back as soon as the rule is gone. Reading a project again must not lose what cannot be fetched a second time.
+  `
+  ALTER TABLE files ADD COLUMN set_aside INTEGER NOT NULL DEFAULT 0;
+  `,
+  // ---------------------------------------------------------------- v5
+  // Explanations that were put together without AI are gone; those written by AI are in ai_content. Suggestions and
+  // learning paths are gone too: what pointed to a lesson now points to the whole project, and a saved place keeps its
+  // address, which opens the Learn page.
+  `
+  DROP TABLE explanation_cache;
+  DROP TABLE dismissed_recommendations;
+  UPDATE bookmarks SET target_json = '{"type":"home"}' WHERE CASE WHEN json_valid(target_json) THEN json_extract(target_json, '$.type') END = 'lesson';
+  UPDATE notes SET target_json = NULL WHERE CASE WHEN json_valid(target_json) THEN json_extract(target_json, '$.type') END = 'lesson';
+  UPDATE feedback SET target_json = NULL WHERE CASE WHEN json_valid(target_json) THEN json_extract(target_json, '$.type') END = 'lesson';
+  UPDATE conversations SET scope_json = '{"type":"project"}' WHERE CASE WHEN json_valid(scope_json) THEN json_extract(scope_json, '$.type') END = 'lesson';
+  `,
+  // ---------------------------------------------------------------- v6
+  // When the user deleted what AI wrote about a project, the summary is never written again by itself. Before, this was
+  // read from the last runs, which are not kept for ever; a summary that was written once and is gone now was deleted.
+  `
+  ALTER TABLE projects ADD COLUMN ai_texts_deleted_at TEXT;
+  UPDATE projects SET ai_texts_deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  WHERE NOT EXISTS (SELECT 1 FROM ai_content c WHERE c.project_id = projects.id AND c.slot = 'project')
+    AND EXISTS (
+      SELECT 1 FROM ai_runs r, json_each(CASE WHEN json_valid(r.items_json) THEN r.items_json ELSE '[]' END) i
+      WHERE r.project_id = projects.id AND i.type = 'object'
+        AND CASE WHEN i.type = 'object' THEN json_extract(i.value, '$.slot') = 'project' AND json_extract(i.value, '$.status') = 'done' END
+    );
+  `,
 ];

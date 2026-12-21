@@ -12,46 +12,47 @@ Decisions and their trade-offs live in [`docs/decisions.md`](docs/decisions.md).
 | Server | Fastify 5, Zod validation, `node:sqlite` (built into Node ≥ 22.13) |
 | Storage | One SQLite DB in `data/` (projects, revisions, redacted file contents, analysis bundles as JSON, learning state) |
 | JS/TS parsing | TypeScript compiler API (`ts.createSourceFile`, syntax only — no type-check, no execution) |
-| Python parsing | CPython `ast` module in a subprocess, **parse-only** (never imports/executes analyzed code); regex fallback flagged in coverage |
+| Python parsing | CPython `ast` module in a subprocess, **parse-only** (never imports/executes analyzed code); simple fallback, said on the page |
 | Graph UI | React Flow (`@xyflow/react`) + ELK layered layout (`elkjs`) |
 | Code UI | CodeMirror 6, read-only |
-| AI | Optional Anthropic Claude (`@anthropic-ai/sdk`, default model `claude-opus-5-5`), **off by default**; offline mode composes answers from analysis facts + curated concept library, always labelled |
+| AI | Optional Anthropic Claude (`@anthropic-ai/sdk`, default model `claude-opus-5-5`), **off by default**; without it the app shows facts, quotes and the curated library only (D-020) |
 | Tests | Vitest (unit + integration), evaluation script over reviewed fixtures |
 
 ## 2. Repository layout and module ownership
 
 ```
-shared/src/model.ts      domain entities (BRD §14)              [contract — orchestrator]
-shared/src/parsed.ts     parser → builder intermediate facts      [contract — orchestrator]
-shared/src/api.ts        HTTP API contract + path helpers         [contract — orchestrator]
-server/src/config.ts     env config + limits                      [orchestrator]
-server/src/import/*      GitHub/ZIP/folder/local-path ingestion   [ingest]
-server/src/analysis/inventory.ts  classification, exclusion, secret redaction [ingest]
-server/src/analysis/parsers/*     TS/JS + Python + manifests/config/SQL/notebooks [parsers]
-server/src/analysis/build.ts, pipeline.ts, query.ts (+ helpers in analysis/*) [architecture]
-server/src/knowledge/index.ts, catalog.ts, detect.ts, concepts/{fundamentals,architecture}.ts [knowledge-core]
-server/src/knowledge/concepts/{web,backend,database,devops,security,testing}.ts [knowledge-web]
-server/src/knowledge/concepts/{ai-ml,data,statistics,math,distributed}.ts    [knowledge-ai]
-server/src/ai/*          provider, enrichment, usage/cost          [ai-explain]
-server/src/explain/*     explanations, inspector sections, Q&A    [ai-explain]
-server/src/learning/*    paths, checks, grading, mastery           [learning-export]
-server/src/export/*      Markdown/Mermaid/JSON export              [learning-export]
-server/src/db/*, routes/*, jobs/*, index.ts  Fastify app, persistence, job runner [server-api]
-web/src/layout/*, pages/{Library,Import,ProjectHome,Coverage,Changes,Workspace,Settings,Help,NotFound}Page.tsx, features/project/*, styles/app.css [web-shell]
-web/src/pages/ExplorerPage.tsx, features/graph/*  [web-explorer]
-web/src/pages/{FlowLab,Code,Knowledge,Learn}Page.tsx, features/{flow,code,concept,ask,learn}/* [web-learn]
-demo/*, fixtures/*       demo repos + evaluation fixtures with ground truth [demo-fixtures]
+shared/src/model.ts      domain entities (BRD §14)
+shared/src/parsed.ts     parser → builder intermediate facts
+shared/src/api.ts        HTTP API contract + path helpers
+shared/src/insight.ts    contract of everything the pages show; facts-text.ts words each fact once
+server/src/config.ts     env config + limits
+server/src/import/*      GitHub/ZIP/folder/local-path ingestion
+server/src/analysis/inventory*    classification, exclusion, secret redaction
+server/src/analysis/parsers/*     TS/JS + Python + manifests/config/SQL/notebooks
+server/src/analysis/build*        graph, entry points, start map, what was read
+server/src/analysis/flows*        steps from the call graph; outline and effects
+server/src/analysis/doors/*       "What it can do"
+server/src/analysis/facts/*       settings, data, services, start, checks, ...
+server/src/insight/*              answers for the pages (Overview, map boxes, doors, usual questions)
+server/src/knowledge/*            curated ideas, package catalog, detection with proof
+server/src/ai/*                   access, texts (slots), runner, verification, usage/cost
+server/src/explain/*              explanations and free questions (AI only)
+server/src/learning/*             tour, questions, mastery, review
+server/src/export/*               brief, Markdown/Mermaid/JSON
+server/src/db/*, routes/*, jobs/*, services/*, index.ts  persistence, API, job runner
+web/src/layout/*, pages/*, components/*, styles/*        shell, pages, design system
+web/src/features/*                one folder per page or panel
+scripts/*                starter, checks, secret scan
+demo/*, fixtures/*       practice projects + evaluation fixtures with ground truth
 ```
-
-Stubs with exact signatures exist for every server module. **Keep exported signatures**; add internal files freely inside your own directory.
 
 ## 3. Pipeline
 
 `import (RawSnapshot)` → `buildInventory` (classify, exclude, redact) → `parseAll` (deterministic facts) →
 `buildAnalysis` (components A1/A2, files A3, symbols A4, edges, entry points, flows, technologies, coverage, overview, lenses) →
-`detectConceptInstances` → optional `enrich` (AI, bounded, validated) → `validateBundle` (every SourceRef resolves or is flagged; no dangling edges) → persist.
+`detectConceptInstances` → insight (about, start map, doors, facts, reading) → `validateBundle` (every SourceRef resolves or is flagged; no dangling edges) → persist. AI texts are written later, on their own (D-020).
 
-Job states: queued → importing → inventorying → mapping → enriching → ready | partial | failed | canceled; older revisions become `stale`.
+Job states: queued → importing → inventorying → mapping → enriching → ready | failed | canceled; older revisions become `stale`.
 
 ## 4. Canonical concept ids (all `concept:<slug>`)
 
@@ -84,3 +85,4 @@ Cross-file prerequisites/related/alternatives MUST use only ids from this list.
 3. **Integration:** wire end to end, typecheck, run demo import, fix.
 4. **Verification:** evaluation over fixtures, security tests, browser walkthrough of the vertical slice, adversarial review.
 5. **Docs:** README, architecture, security/privacy, capability matrix, evaluation results, traceability, user guide, progress.
+6. **Redesign (December 2026):** facts without AI, six pages in plain words, brief for other AI tools; reviewed by newcomers, a developer, an accuracy audit and a code review (D-020 to D-024, see PROGRESS.md).

@@ -1,18 +1,16 @@
 /**
- * GitHub access status + "browse your repositories" picker (import wizard) and the shared status hook
- * (Settings → GitHub access). The token itself never reaches the browser: the server only reports
- * whether one is configured, where it comes from and whose account it belongs to.
+ * Private projects on GitHub: whether CodeAtlas may read them, and a list of the reader's own repositories to choose
+ * from. The token itself never reaches the browser: the server only says whether there is one and whose it is.
  */
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Globe, KeyRound, Lock, Search } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import type { GitHubRepoSummary, GitHubReposResponse, GitHubStatusResponse } from '@codeatlas/shared';
+import { Button, ErrorState, List, ListSkeleton, Notice, Row, Status } from '../../components/ui';
 import { api, errorMessage, getJson } from '../../lib/api';
-import { Button, Callout, ErrorState } from '../../components/ui';
-import { formatRelative } from './format';
+import { agoText, count } from '../../lib/words';
 import { parseGitHubInput } from './githubUrl';
-import './pages.css';
 
 export const GITHUB_STATUS_KEY = ['github-status'] as const;
 
@@ -28,124 +26,73 @@ export function useGitHubStatus(enabled = true) {
   });
 }
 
-export function tokenSourceLabel(source: GitHubStatusResponse['source'] | undefined): string {
-  return source === 'env' ? 'the CODEATLAS_GITHUB_TOKEN environment variable' : source === 'settings' ? 'a token saved in Settings' : 'no token';
-}
+const SETTINGS_PLACE = '/settings?tab=github';
 
-/**
- * Import wizard panel: whether private repositories can be imported, and (when they can) a picker
- * for the repositories the token can read.
- */
-export function GitHubAccessPanel({ onSelect }: { onSelect: (repo: GitHubRepoSummary) => void }) {
+/** One line about private projects; with a working token, a button that lists the reader's repositories. */
+export function GitHubAccess({ onSelect }: { onSelect: (repo: GitHubRepoSummary) => void }) {
   const status = useGitHubStatus();
   const [browsing, setBrowsing] = useState(false);
-  const pickerId = useId();
-
-  let body: ReactNode;
-  if (status.isLoading) {
-    body = (
-      <p className="small muted" style={{ margin: 0 }}>
-        Checking GitHub access…
-      </p>
-    );
-  } else if (status.error) {
-    const e = errorMessage(status.error);
-    body = (
-      <p className="small" style={{ margin: 0 }}>
-        Could not check GitHub access ({e.message}). Public repositories still work.{' '}
-        {e.recovery ? <span className="muted">{e.recovery} </span> : null}
-        <button type="button" className="link-button" onClick={() => void status.refetch()}>
-          Check again
-        </button>
-      </p>
-    );
-  } else if (status.data?.configured && status.data.error) {
-    body = (
-      <div className="col" style={{ gap: 6 }}>
-        <ErrorState title="GitHub access is set up but not working" message={status.data.error.message} recovery={status.data.error.recovery} onRetry={() => void status.refetch()} />
-        <p className="xs subtle" style={{ margin: 0 }}>
-          Public repositories still work. <Link to="/settings?tab=github">Open Settings → GitHub access</Link> to replace the token.
-        </p>
-      </div>
-    );
-  } else if (status.data?.configured) {
-    body = (
-      <div className="col" style={{ gap: 8 }}>
-        <p className="small" style={{ margin: 0 }}>
-          <Lock size={13} aria-hidden /> GitHub access:{' '}
-          {status.data.login ? (
-            <>
-              signed in as <strong>{status.data.login}</strong>
-            </>
-          ) : (
-            'a token is configured'
-          )}{' '}
-          <span className="xs subtle">(read-only token from {tokenSourceLabel(status.data.source)})</span>. Private repositories that the token can read can be imported.
-        </p>
-        <div>
-          <Button size="sm" aria-expanded={browsing} aria-controls={pickerId} onClick={() => setBrowsing((b) => !b)}>
-            <Search size={13} aria-hidden /> {browsing ? 'Hide your repositories' : 'Browse your repositories'}
-          </Button>
-        </div>
-        {browsing ? (
-          <div id={pickerId}>
-            <GitHubRepoPicker
-              onSelect={(r) => {
-                onSelect(r);
-                setBrowsing(false);
-              }}
-            />
-          </div>
-        ) : null}
-      </div>
-    );
-  } else {
-    body = (
-      <p className="small" style={{ margin: 0 }}>
-        <Globe size={13} aria-hidden /> Public repositories work without any GitHub access. To import a <strong>private</strong> repository, add a read-only access token
-        first.{' '}
-        <Link to="/settings?tab=github" className="nowrap">
-          <KeyRound size={12} aria-hidden /> Settings → GitHub access
-        </Link>
-        <span className="xs subtle block" style={{ marginTop: 4 }}>
-          Without a token GitHub also limits how often CodeAtlas may ask about repositories (about 60 requests an hour). If you hit the limit, wait a while, add a
-          token, or upload a ZIP of the repository instead.
-        </span>
+  const listId = useId();
+  if (status.isPending) return null;
+  if (!status.data?.configured) {
+    return (
+      <p className="repo-access">
+        Public projects work right away. For a private one, <Link to={SETTINGS_PLACE}>give CodeAtlas read access to GitHub</Link> first.
       </p>
     );
   }
+  if (status.data.error) {
+    const { message, recovery } = status.data.error;
+    return (
+      <Notice tone="warn" title="Private projects cannot be read right now">
+        {message} {recovery} <Link to={SETTINGS_PLACE}>Change the access to GitHub</Link>. Public projects still work.
+      </Notice>
+    );
+  }
   return (
-    <section className="gh-access" aria-label="GitHub access">
-      {body}
-    </section>
+    <div className="repo-access">
+      <Button size="sm" aria-expanded={browsing} aria-controls={listId} onClick={() => setBrowsing(!browsing)}>
+        {browsing ? 'Close the list' : 'Choose from my projects on GitHub'}
+      </Button>
+      {status.data.login ? <span>Signed in as {status.data.login}. CodeAtlas can only read.</span> : null}
+      <div id={listId} className="repo-access-list">
+        {browsing ? (
+          <GitHubRepoPicker
+            onSelect={(repo) => {
+              onSelect(repo);
+              setBrowsing(false);
+            }}
+          />
+        ) : null}
+      </div>
+    </div>
   );
 }
 
+const SEARCH_DELAY_MS = 350;
+
 /** The value, once it has stopped changing for `ms` milliseconds. */
-export function useDebounced<T>(value: T, ms: number): T {
-  const [v, setV] = useState(value);
+function useDebounced<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value);
   useEffect(() => {
-    const t = setTimeout(() => setV(value), ms);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(timer);
   }, [value, ms]);
-  return v;
+  return settled;
 }
 
 /** Only accept repository URLs that parse as plain github.com repository URLs. */
 function safeRepo(r: GitHubRepoSummary): GitHubRepoSummary | null {
   if (!r || typeof r.url !== 'string' || typeof r.fullName !== 'string') return null;
   const p = parseGitHubInput(r.url);
-  if (!p.ok || p.value.kind !== 'repo') return null;
-  return { ...r, url: p.value.repoUrl };
+  return p.ok && p.value.kind === 'repo' ? { ...r, url: p.value.repoUrl } : null;
 }
 
-/** Searchable, paginated list of the repositories the configured token can read (GET /api/github/repos). */
-export function GitHubRepoPicker({ onSelect }: { onSelect: (repo: GitHubRepoSummary) => void }) {
-  const searchId = useId();
-  const listId = useId();
+/** The repositories the token can read, page by page (GET /api/github/repos). */
+function GitHubRepoPicker({ onSelect }: { onSelect: (repo: GitHubRepoSummary) => void }) {
   const [text, setText] = useState('');
   const [page, setPage] = useState(1);
-  const q = useDebounced(text.trim().slice(0, 100), 350);
+  const q = useDebounced(text.trim(), SEARCH_DELAY_MS);
   useEffect(() => setPage(1), [q]);
 
   const repos = useQuery({
@@ -157,79 +104,48 @@ export function GitHubRepoPicker({ onSelect }: { onSelect: (repo: GitHubRepoSumm
     refetchOnWindowFocus: false,
   });
   const list = (repos.data?.repos ?? []).map(safeRepo).filter((r): r is GitHubRepoSummary => r !== null);
-  const pending = repos.isFetching || text.trim().slice(0, 100) !== q;
+  const waiting = repos.isFetching || text.trim() !== q;
 
   return (
-    <div className="gh-picker">
-      <label className="field" htmlFor={searchId}>
-        Search your repositories
-      </label>
-      <div className="row" style={{ gap: 8 }}>
-        <input
-          id={searchId}
-          className="input grow"
-          type="search"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder="Filter by name"
-          spellCheck={false}
-          autoComplete="off"
-          aria-controls={listId}
-          maxLength={100}
-        />
-      </div>
-      <div role="status" aria-live="polite" className="xs muted gh-picker-status">
-        {repos.isLoading
-          ? 'Loading repositories…'
-          : repos.error
-            ? ''
-            : pending
-              ? 'Updating…'
-              : `${list.length ? `${list.length} repositor${list.length === 1 ? 'y' : 'ies'}` : 'No repositories'} on page ${page}${q ? ` matching “${q}”` : ''}.`}
-      </div>
+    <div className="repo-picker">
+      <input className="input" type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Find by name" aria-label="Find one of your projects by name" spellCheck={false} autoComplete="off" maxLength={100} />
+      <span className="sr-only" role="status">
+        {waiting ? '' : `${count(list.length, 'project')} on this page`}
+      </span>
       {repos.error ? (
-        <ErrorState title="Could not list your repositories" {...errorMessage(repos.error)} onRetry={() => void repos.refetch()} />
-      ) : (
-        <ul id={listId} className="gh-repo-list" aria-label="Your repositories" aria-busy={pending || undefined}>
+        <ErrorState title="Your projects could not be listed" {...errorMessage(repos.error)} onRetry={() => void repos.refetch()} />
+      ) : repos.isPending ? (
+        <ListSkeleton rows={4} label="Loading your projects" />
+      ) : list.length ? (
+        <List label="Your projects on GitHub">
           {list.map((r) => (
-            <li key={r.fullName}>
-              <button type="button" className="gh-repo" onClick={() => onSelect(r)}>
-                <span className="gh-repo-head">
-                  <span className="gh-repo-name mono">{r.fullName}</span>
-                  {r.private ? (
-                    <span className="badge warn">
-                      <Lock size={10} aria-hidden /> private
-                    </span>
-                  ) : (
-                    <span className="badge">public</span>
-                  )}
-                </span>
-                {r.description ? <span className="gh-repo-desc small muted">{r.description}</span> : null}
-                <span className="xs subtle">
-                  Default branch <span className="mono">{r.defaultBranch || '—'}</span>
-                  {r.updatedAt ? ` · updated ${formatRelative(r.updatedAt)}` : ''}
-                </span>
-              </button>
-            </li>
+            <Row
+              key={r.fullName}
+              title={r.fullName}
+              note={r.description}
+              onOpen={() => onSelect(r)}
+              end={
+                <>
+                  {r.updatedAt ? <span className="repo-when">changed {agoText(r.updatedAt)}</span> : null}
+                  {r.private ? <Status icon={<Lock size={12} aria-hidden />}>Private</Status> : null}
+                </>
+              }
+            />
           ))}
-          {!list.length && !repos.isLoading ? (
-            <li className="small muted gh-repo-empty">
-              {q ? 'No repository matches this search.' : 'The token cannot read any repositories.'} Fine-grained tokens only see the repositories selected when the token
-              was created.
-            </li>
-          ) : null}
-        </ul>
+        </List>
+      ) : (
+        <p className="repo-none">{q ? 'None of your projects has this name.' : 'Your token cannot read any project.'} A token only sees the projects that were chosen when it was made.</p>
       )}
-      <div className="row" style={{ gap: 8, justifyContent: 'space-between' }}>
-        <Button size="sm" disabled={page <= 1 || pending} onClick={() => setPage((p) => Math.max(1, p - 1))}>
-          <ChevronLeft size={13} aria-hidden /> Previous
-        </Button>
-        <span className="xs subtle">Page {page}</span>
-        <Button size="sm" disabled={!repos.data?.hasMore || pending} onClick={() => setPage((p) => p + 1)}>
-          Next <ChevronRight size={13} aria-hidden />
-        </Button>
-      </div>
-      <Callout tone="info">Choosing a repository fills in its address and uses its default branch. Nothing is imported until you start the analysis.</Callout>
+      {page > 1 || repos.data?.hasMore ? (
+        <div className="ui-actions">
+          <Button size="sm" disabled={page <= 1 || waiting} onClick={() => setPage(page - 1)}>
+            Back
+          </Button>
+          <Button size="sm" disabled={!repos.data?.hasMore || waiting} onClick={() => setPage(page + 1)}>
+            More
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

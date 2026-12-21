@@ -1,0 +1,141 @@
+/* The Help page: running text, word lists and the keyboard, in one calm column beside the contents list. */
+.help-text {
+  max-width: var(--read-w);
+}
+.help-text p {
+  margin: 0 0 var(--s-3);
+}
+.help-steps,
+.help-list {
+  max-width: var(--read-w);
+  margin: 0 0 var(--s-4);
+  padding-left: 1.4em;
+}
+.help-steps li + li,
+.help-list li + li {
+  margin-top: var(--s-2);
+}
+.help-steps li::marker {
+  font-weight: 600;
+  color: var(--accent-text);
+}
+.help-sub {
+  margin: var(--s-6) 0 var(--s-2);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+/* a word or a page on the left, what it is on the right; one below the other on a phone */
+.help-terms {
+  margin: 0 0 var(--s-4);
+}
+.help-terms > div {
+  display: grid;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+  gap: var(--s-1) var(--s-6);
+  padding: var(--s-3) 0;
+  border-top: 1px solid var(--border);
+}
+.help-terms > div:last-child {
+  border-bottom: 1px solid var(--border);
+}
+.help-terms dt {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.help-terms dt > span {
+  display: block;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--text-2);
+}
+.help-terms dd {
+  max-width: var(--read-w);
+  margin: 0;
+  color: var(--text-2);
+}
+.help-reads > div {
+  grid-template-columns: minmax(0, 20rem) minmax(0, 1fr);
+}
+
+/* one fact line, as it looks on the pages */
+.help-example {
+  max-width: 44rem;
+  margin: var(--s-2) 0 var(--s-5);
+  padding: var(--s-3) var(--s-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.help-two {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--s-4) var(--s-8);
+  margin-bottom: var(--s-5);
+}
+.help-two h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin: 0 0 var(--s-2);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.help-two p,
+.help-two ul {
+  margin: 0;
+  color: var(--text-2);
+}
+.help-two ul {
+  padding-left: 1.2em;
+}
+.help-two li + li {
+  margin-top: var(--s-1);
+}
+
+.help-keys ul {
+  max-width: 40rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.help-keys li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-4);
+  padding: var(--s-2) 0;
+  border-top: 1px solid var(--border);
+}
+.help-keys li:last-child {
+  border-bottom: 1px solid var(--border);
+}
+.help-key-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s-1);
+  white-space: nowrap;
+}
+.help-key-group kbd {
+  font-size: var(--text-xs);
+}
+.help-key-join {
+  font-size: var(--text-xs);
+  color: var(--text-3);
+}
+
+@media (max-width: 640px) {
+  .help-terms > div,
+  .help-reads > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* a section reached from the contents list takes the keyboard along, without a frame around it */
+.ui-section[tabindex="-1"]:focus {
+  outline: none;
+}

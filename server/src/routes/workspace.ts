@@ -1,14 +1,14 @@
 /**
- * Personal workspace (FR-18): bookmarks, notes (user-authored, never mixed with generated facts),
- * node aliases (FR-06 P1: user display names for architecture nodes, never changing generated facts),
- * feedback with source pointers, exports, and revision diffs (FR-17).
- * Stale flags are computed against the ACTIVE revision: a target that no longer exists, or a line-anchored
- * code target whose file changed since the note/bookmark was made, is stale.
+ * What belongs to the user: saved places, notes, own names for parts of the project, reported mistakes, downloads, and
+ * the comparison of two versions. Nothing here changes a fact.
+ * `stale` is worked out against the version in use: the place no longer exists, or it is a line of a file that has
+ * changed since. Ids that a newer CodeAtlas gives another name are followed when that is certain (analysis/query/moved.ts).
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type {
   AliasesResponse,
+  AnalysisBundle,
   Bookmark,
   DiffResponse,
   ExportRequest,
@@ -20,6 +20,7 @@ import type {
   Note,
   Project,
 } from '@codeatlas/shared';
+import { writtenAboutProject } from '../ai/stored.js';
 import { diffBundles } from '../analysis/query.js';
 import { ALIAS_LIMIT_PER_PROJECT } from '../db/workspace.js';
 import { buildExport } from '../export/index.js';
@@ -59,16 +60,22 @@ export const aliasUpsertBody = z.object({
 });
 
 const aliasParams = z.object({ id: idParam, nodeId: entityId });
+/** what the address of a saved place opens: a part of the map, or a thing the project can do */
+const OPENS = { box: (insight: Insight, id: string) => [...insight.map.boxes, ...insight.map.asides].some((b) => b.id === id), door: (insight: Insight, id: string) => insight.doors.some((d) => d.id === id) };
+type Insight = NonNullable<AnalysisBundle['insight']>;
+
+/** does the address of a saved place still open something? Pages without an id of their own always do */
+function addressExists(insight: Insight | undefined, address: string): boolean {
+  const query = new URL(address, 'http://local').searchParams;
+  return !insight || (Object.keys(OPENS) as (keyof typeof OPENS)[]).every((key) => !query.has(key) || OPENS[key](insight, query.get(key)!));
+}
+
 const aliasQuery = z.object({ rev: idParam.optional() });
 
-type StaleCheck = (revisionId: string, target: NavTarget | null) => boolean;
+type StaleCheck = (revisionId: string, target: NavTarget | null, address?: string) => boolean;
 
 function staleChecker(ctx: AppContext, project: Project): StaleCheck {
   const active = activeScope(ctx, project);
-  const lessonExists = (pathId: string, lessonId: string) => {
-    const p = ctx.repos.learning.getPath(project.id, pathId);
-    return Boolean(p && p.lessons.some((l) => l.id === lessonId));
-  };
   const shaCache = new Map<string, Map<string, string> | null>();
   const shaOf = (revisionId: string, p: string): string | null => {
     if (!shaCache.has(revisionId)) {
@@ -77,10 +84,11 @@ function staleChecker(ctx: AppContext, project: Project): StaleCheck {
     }
     return shaCache.get(revisionId)?.get(p) ?? null;
   };
-  return (revisionId, target) => {
+  return (revisionId, target, address) => {
     if (!target) return false;
     if (!active) return false;
-    if (!targetExists(active.entry, target, lessonExists)) return true;
+    if (!targetExists(active.entry, target)) return true;
+    if (address && !addressExists(active.entry.bundle.insight, address)) return true;
     if (target.type === 'code' && target.startLine !== undefined && revisionId && revisionId !== active.revision.id) {
       const before = shaOf(revisionId, target.path);
       const now = shaOf(active.revision.id, target.path);
@@ -90,9 +98,30 @@ function staleChecker(ctx: AppContext, project: Project): StaleCheck {
   };
 }
 
+/**
+ * Two versions read by different versions of CodeAtlas: only their files can be compared. Parts, steps and ideas may
+ * differ only because they were read differently, so they are not offered as changes.
+ */
+function onlyFiles(diff: DiffResponse): DiffResponse {
+  const none = { added: [], removed: [] };
+  const { facts: _facts, ...rest } = diff;
+  return {
+    ...rest,
+    nodes: { ...none, changed: [] },
+    edges: none,
+    flows: { ...none, changed: [] },
+    technologies: none,
+    entryPoints: none,
+    newConcepts: [],
+    reviewFlags: [],
+    summary: diff.summary.filter((line) => line === diff.summary[0] || line.startsWith('The same content under another name')),
+    readByOtherCodeAtlas: true,
+  };
+}
+
 function requireActiveRevisionId(project: Project): string {
   if (!project.activeRevisionId) {
-    throw new ApiHttpError(409, 'no_active_revision', 'This project has no analyzed revision yet.', 'Wait for the analysis to finish.');
+    throw new ApiHttpError(409, 'no_active_revision', 'This project has not been read yet.', 'Wait until that has finished.');
   }
   return project.activeRevisionId;
 }
@@ -102,7 +131,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance, ctx: AppContext): 
   app.get('/api/projects/:id/bookmarks', async (req): Promise<{ bookmarks: Bookmark[] }> => {
     const project = projectFromParams(ctx, req);
     const stale = staleChecker(ctx, project);
-    return { bookmarks: ctx.repos.workspace.listBookmarks(project.id).map((b) => ({ ...b, stale: stale(b.revisionId, b.target) })) };
+    return { bookmarks: ctx.repos.workspace.listBookmarks(project.id).map((b) => ({ ...b, stale: stale(b.revisionId, b.target, b.url) })) };
   });
 
   app.post('/api/projects/:id/bookmarks', async (req, reply): Promise<Bookmark> => {
@@ -111,13 +140,13 @@ export function registerWorkspaceRoutes(app: FastifyInstance, ctx: AppContext): 
     const revisionId = requireActiveRevisionId(project);
     const b = ctx.repos.workspace.createBookmark({ projectId: project.id, revisionId, label: body.label, target: body.target as NavTarget, url: body.url });
     reply.status(201);
-    return { ...b, stale: staleChecker(ctx, project)(b.revisionId, b.target) };
+    return { ...b, stale: staleChecker(ctx, project)(b.revisionId, b.target, b.url) };
   });
 
   app.delete('/api/projects/:id/bookmarks/:bid', async (req): Promise<{ ok: true }> => {
     const p = parse(z.object({ id: idParam, bid: idParam }), req.params, 'params');
     const project = requireProject(ctx, p.id);
-    if (!ctx.repos.workspace.deleteBookmark(project.id, p.bid)) throw notFound('Bookmark');
+    if (!ctx.repos.workspace.deleteBookmark(project.id, p.bid)) throw notFound('This saved place');
     return { ok: true };
   });
 
@@ -142,14 +171,14 @@ export function registerWorkspaceRoutes(app: FastifyInstance, ctx: AppContext): 
     const project = requireProject(ctx, p.id);
     const body = parse(noteUpdateBody, req.body ?? {});
     const n = ctx.repos.workspace.updateNote(project.id, p.nid, { body: body.body, target: body.target as NavTarget | null | undefined });
-    if (!n) throw notFound('Note');
+    if (!n) throw notFound('This note');
     return { ...n, stale: staleChecker(ctx, project)(n.revisionId, n.target) };
   });
 
   app.delete('/api/projects/:id/notes/:nid', async (req): Promise<{ ok: true }> => {
     const p = parse(z.object({ id: idParam, nid: idParam }), req.params, 'params');
     const project = requireProject(ctx, p.id);
-    if (!ctx.repos.workspace.deleteNote(project.id, p.nid)) throw notFound('Note');
+    if (!ctx.repos.workspace.deleteNote(project.id, p.nid)) throw notFound('This note');
     return { ok: true };
   });
 
@@ -189,10 +218,10 @@ export function registerWorkspaceRoutes(app: FastifyInstance, ctx: AppContext): 
     // the node must exist in the revision being viewed (default: active); ids are stable across revisions
     const scope = requireAnalysis(ctx, project, q.rev ?? 'active');
     if (!scope.entry.ix.nodeById.has(p.nodeId)) {
-      throw new ApiHttpError(404, 'node_not_found', 'Node not found in this revision.', 'Select a part that is shown on the map of this revision and try again.');
+      throw new ApiHttpError(404, 'node_not_found', 'This part is not in this version of the project.', 'Choose a part that is shown on the map.');
     }
     if (!ctx.repos.workspace.getAlias(project.id, p.nodeId) && ctx.repos.workspace.countAliases(project.id) >= ALIAS_LIMIT_PER_PROJECT) {
-      throw new ApiHttpError(409, 'alias_limit', `A project can have at most ${ALIAS_LIMIT_PER_PROJECT} aliases.`, 'Remove aliases you no longer need, then try again.');
+      throw new ApiHttpError(409, 'alias_limit', `A project can have at most ${ALIAS_LIMIT_PER_PROJECT} names of your own.`, 'Remove names you no longer need, then try again.');
     }
     const note = body.note ? body.note : null;
     const { alias, created } = ctx.repos.workspace.upsertAlias(project.id, p.nodeId, body.alias, note);
@@ -205,7 +234,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance, ctx: AppContext): 
   app.delete('/api/projects/:id/aliases/:nodeId', async (req): Promise<{ ok: true }> => {
     const p = parse(aliasParams, req.params, 'params');
     const project = requireProject(ctx, p.id);
-    if (!ctx.repos.workspace.deleteAlias(project.id, p.nodeId)) throw notFound('Alias', 'It may already have been removed.');
+    if (!ctx.repos.workspace.deleteAlias(project.id, p.nodeId)) throw notFound('This name', 'It may already have been removed.');
     track(ctx, { name: 'alias', projectId: project.id, code: 'removed' });
     return { ok: true };
   });
@@ -219,7 +248,8 @@ export function registerWorkspaceRoutes(app: FastifyInstance, ctx: AppContext): 
     const notes = ctx.repos.workspace.listNotes(project.id).map((n) => ({ ...n, stale: stale(n.revisionId, n.target) }));
     const mastery = ctx.repos.learning.masteryForProject(project.id);
     const aliases = ctx.repos.workspace.listAliases(project.id);
-    const res = buildExport(knowledgeContext(ctx, scope, { withAi: false }), body, { notes, mastery, aliases });
+    const { number, commitSha, ref, label } = scope.revision;
+    const res = buildExport(knowledgeContext(ctx, scope, { withAi: false }), body, { notes, mastery, aliases, revision: { number, commitSha, ref, label }, ai: writtenAboutProject(ctx, scope) });
     track(ctx, { name: 'export', projectId: project.id, code: `${body.format}${body.includeSnippets ? '+snippets' : ''}` });
     return res;
   });
@@ -231,6 +261,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance, ctx: AppContext): 
     const from = requireAnalysis(ctx, project, q.from);
     const to = requireAnalysis(ctx, project, q.to);
     const diff = diffBundles(from.entry.bundle, to.entry.bundle, project.id);
+    if (from.entry.bundle.analysisVersion !== to.entry.bundle.analysisVersion) return onlyFiles(diff);
     try {
       diff.reviewFlags = reviewFlagsForDiff(diff, ctx.repos.learning.masteryForProject(project.id), { from: from.entry.bundle, to: to.entry.bundle });
     } catch {
@@ -246,7 +277,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance, ctx: AppContext): 
     const to = resolveRevision(ctx, project, q.to);
     const inFrom = ctx.bundles.get(project.id, from.id)?.bundle.inventory.some((f) => f.path === q.path) ?? false;
     const inTo = ctx.bundles.get(project.id, to.id)?.bundle.inventory.some((f) => f.path === q.path) ?? false;
-    if (!inFrom && !inTo) throw new ApiHttpError(404, 'file_not_found', 'The file is not part of either revision.');
+    if (!inFrom && !inTo) throw new ApiHttpError(404, 'file_not_found', 'This file is in neither of the two versions.');
     return {
       path: q.path,
       before: ctx.repos.projects.getFileContent(project.id, from.id, q.path),

@@ -5,11 +5,47 @@
  * ids removed, dangling edges dropped, missing parents / alsoIn / flow references cleaned,
  * flow steps referencing missing nodes flagged). Returns the problems found as issues.
  * Mutates the bundle in place; never throws on malformed content.
+ *
+ * The proof rule: a relationship is kept only when a line that shows it lies in one of its two ends, or in a settings
+ * file that names them. checkStartMap applies the same rule to the first map.
  */
-import type { AnalysisBundle, AnalysisIssue, Evidence, SourceRef } from '@codeatlas/shared';
+import type { AnalysisBundle, AnalysisIssue, ArchEdge, ArchNode, Evidence, FactRef, SourceRef, StartMap } from '@codeatlas/shared';
 import { countLines } from './util.js';
 
 const MAX_DETAILED_ISSUES = 25;
+
+/** settings may connect two parts without a line in either of them */
+const SETTINGS_REFS: ReadonlySet<SourceRef['kind']> = new Set(['config', 'manifest', 'ci', 'infra', 'schema']);
+
+/** files of a node with everything inside it */
+function filesByNode(nodes: ArchNode[]): Map<string, Set<string>> {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const out = new Map(nodes.map((n) => [n.id, new Set(n.files)]));
+  for (const n of nodes) {
+    for (let up = n.parentId ? byId.get(n.parentId) : undefined, steps = 0; up && steps < 10; up = up.parentId ? byId.get(up.parentId) : undefined, steps++) for (const f of n.files) out.get(up.id)!.add(f);
+  }
+  return out;
+}
+
+function hasProof(e: ArchEdge, files: Map<string, Set<string>>): boolean {
+  return e.evidence.refs.some((r) => SETTINGS_REFS.has(r.kind) || files.get(e.source)?.has(r.path) || files.get(e.target)?.has(r.path));
+}
+
+/** Keep only boxes with a line that shows them, and arrows with a line in one of their ends or in a settings file. */
+export function checkStartMap(map: StartMap, files: { contents: Map<string, string>; filesOf: (boxId: string) => string[]; isSettings: (path: string) => boolean }): StartMap {
+  const exists = (r: FactRef): boolean => {
+    const text = files.contents.get(r.path);
+    return text !== undefined && (r.line === null || (r.line >= 1 && r.line <= Math.max(1, countLines(text))));
+  };
+  const boxes = map.boxes.map((b) => ({ ...b, proof: b.proof.filter(exists), quote: b.quote && exists(b.quote.ref) ? b.quote : null })).filter((b) => b.proof.length > 0);
+  const ids = new Set(boxes.map((b) => b.id));
+  const arrows = map.arrows
+    .map((a) => ({ ...a, proof: a.proof.filter(exists) }))
+    .filter((a) => ids.has(a.from) && ids.has(a.to) && a.proof.some((r) => files.isSettings(r.path) || files.filesOf(a.from).includes(r.path) || files.filesOf(a.to).includes(r.path)));
+  return { ...map, boxes, arrows };
+}
+
+const NOT_FOLLOWED = 'What happens after this could not be followed.';
 
 export function validateBundle(bundle: AnalysisBundle, contents: Map<string, string>): AnalysisIssue[] {
   const issues: AnalysisIssue[] = [];
@@ -43,7 +79,7 @@ export function validateBundle(bundle: AnalysisBundle, contents: Map<string, str
     delete ref.note;
     if (ref.revisionId && ref.revisionId !== bundle.revisionId) {
       ref.status = 'stale';
-      ref.note = `Reference belongs to revision ${ref.revisionId}, not ${bundle.revisionId}.`;
+      ref.note = 'This line is from another version of the project.';
       unavailable++;
       return;
     }
@@ -53,9 +89,9 @@ export function validateBundle(bundle: AnalysisBundle, contents: Map<string, str
       ref.status = 'unavailable';
       ref.note = inv
         ? inv.status === 'excluded'
-          ? `File excluded from analysis${inv.reason ? ` (${inv.reason})` : ''}; content not stored.`
-          : 'File content is not stored for this revision.'
-        : 'File is not part of this snapshot.';
+          ? `This file was not opened${inv.reason ? ` (${inv.reason})` : ''}.`
+          : 'The text of this file is not stored.'
+        : 'This file is not in this version of the project.';
       unavailable++;
       if (unavailable <= MAX_DETAILED_ISSUES) issue('warning', 'ref-unavailable', `Reference to ${ref.path} cannot be resolved: ${ref.note}`, ref.path);
       return;
@@ -65,7 +101,7 @@ export function validateBundle(bundle: AnalysisBundle, contents: Map<string, str
       const end = ref.endLine ?? start;
       if (!Number.isInteger(start) || start < 1 || end < start || start > lines || end > lines) {
         ref.status = 'unavailable';
-        ref.note = `Line range ${start}-${end} is outside the file (${lines} lines).`;
+        ref.note = `The file has ${lines} lines, so line ${start} is not in it.`;
         unavailable++;
         issue('warning', 'ref-out-of-range', `Reference ${ref.path}:${start}-${end} is outside the file (${lines} lines).`, ref.path);
         return;
@@ -102,6 +138,7 @@ export function validateBundle(bundle: AnalysisBundle, contents: Map<string, str
 
   // ---- edges: duplicates and dangling endpoints -------------------------
   const seenEdges = new Set<string>();
+  const files = filesByNode(bundle.nodes);
   let dropped = 0;
   bundle.edges = (bundle.edges ?? []).filter((e) => {
     if (!e || typeof e.id !== 'string') return false;
@@ -112,6 +149,10 @@ export function validateBundle(bundle: AnalysisBundle, contents: Map<string, str
     if (!nodeIds.has(e.source) || !nodeIds.has(e.target)) {
       dropped++;
       issue('warning', 'dangling-edge', `Edge ${e.id} dropped: ${!nodeIds.has(e.source) ? `source ${e.source}` : `target ${e.target}`} does not exist.`);
+      return false;
+    }
+    if (!hasProof(e, files)) {
+      issue('warning', 'unproven-edge', `Relationship ${e.id} dropped: none of its lines lies in one of its two ends.`);
       return false;
     }
     seenEdges.add(e.id);
@@ -160,10 +201,10 @@ export function validateBundle(bundle: AnalysisBundle, contents: Map<string, str
     }
     if (ep.flowId && !flowIds.has(ep.flowId)) {
       ep.flowId = null;
-      ep.unmappedReason = ep.unmappedReason ?? 'The flow referenced by this entry point does not exist.';
+      ep.unmappedReason = ep.unmappedReason ?? NOT_FOLLOWED;
       issue('warning', 'entry-point-missing-flow', `Entry point ${ep.id} referenced a missing flow.`);
     }
-    if (ep.significant && !ep.flowId && !ep.unmappedReason) ep.unmappedReason = 'No flow could be traced from this entry point.';
+    if (ep.significant && !ep.flowId && !ep.unmappedReason) ep.unmappedReason = NOT_FOLLOWED;
   }
   const epIds = new Set((bundle.entryPoints ?? []).map((e) => e.id));
   for (const n of bundle.nodes) n.entryPoints = (n.entryPoints ?? []).filter((id) => epIds.has(id));
@@ -173,31 +214,12 @@ export function validateBundle(bundle: AnalysisBundle, contents: Map<string, str
   for (const t of bundle.technologies ?? []) {
     for (const r of t.declaredIn ?? []) checkRef(r);
     for (const r of t.usageSites ?? []) checkRef(r);
-    if (t.documentedRationale) checkRef(t.documentedRationale.ref);
     t.nodeIds = (t.nodeIds ?? []).filter((id) => nodeIds.has(id));
   }
   for (const ci of bundle.conceptInstances ?? []) {
     for (const r of ci.refs ?? []) checkRef(r);
     checkEvidence(ci.evidence);
     ci.nodeIds = (ci.nodeIds ?? []).filter((id) => nodeIds.has(id));
-  }
-  if (bundle.overview) {
-    checkEvidence(bundle.overview.purposeEvidence);
-    for (const c of bundle.overview.capabilities ?? []) {
-      checkEvidence(c.evidence);
-      if (c.flowId && !flowIds.has(c.flowId)) c.flowId = null;
-    }
-    bundle.overview.recommendedStart = (bundle.overview.recommendedStart ?? []).filter((r) => {
-      const t = r.target;
-      if (t.type === 'node') return nodeIds.has(t.nodeId);
-      if (t.type === 'flow') return flowIds.has(t.flowId);
-      if (t.type === 'edge') return edgeIds.has(t.edgeId);
-      return true;
-    });
-  }
-  for (const c of bundle.coverage?.contradictions ?? []) {
-    checkRef(c.claimRef);
-    for (const r of c.findingRefs ?? []) checkRef(r);
   }
   for (const u of bundle.deployment?.units ?? []) checkRef(u.ref);
   for (const e of bundle.dataModel?.entities ?? []) checkRef(e.ref);

@@ -83,11 +83,6 @@ export function detectPython(): Promise<PythonExe | null> {
   return cached;
 }
 
-/** Test hook: forget the cached interpreter. */
-export function resetPythonCache(): void {
-  cached = null;
-}
-
 export interface PyBatchItem {
   path: string;
   content: string;

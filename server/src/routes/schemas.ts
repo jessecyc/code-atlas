@@ -13,8 +13,6 @@ export const line = z.number().int().min(1).max(10_000_000);
 export const depth = z.number().int().min(0).max(5);
 
 export const lensId = z.enum(['system', 'flow', 'data', 'dependency', 'deployment', 'schema', 'state', 'knowledge', 'change']);
-export const goal = z.enum(['understand-app', 'learn-stack', 'trace-feature', 'maintain-debug', 'explain-project', 'prepare-change']);
-export const familiarity = z.enum(['none', 'some', 'comfortable', 'expert']);
 export const explanationStyle = z.enum(['analogy', 'balanced', 'formal']);
 export const uiLanguage = z.enum(['en', 'zh-Hant']);
 export const variant = z.enum(['default', 'simpler', 'deeper', 'concrete', 'formal', 'shorter', 'math', 'line-by-line']);
@@ -43,7 +41,6 @@ export const navTarget = z.discriminatedUnion('type', [
   z.object({ type: z.literal('flow'), flowId: entityId, stepId: entityId.optional() }),
   z.object({ type: z.literal('code'), path: filePath, startLine: line.optional(), endLine: line.optional() }),
   z.object({ type: z.literal('concept'), conceptId: entityId, depth: depth.optional() }),
-  z.object({ type: z.literal('lesson'), pathId: entityId, lessonId: entityId }),
   z.object({ type: z.literal('coverage'), section: z.string().max(100).optional() }),
   z.object({ type: z.literal('home') }),
 ]);
@@ -63,7 +60,6 @@ export const askScope = z.discriminatedUnion('type', [
   z.object({ type: z.literal('flow'), flowId: entityId, stepId: entityId.optional() }),
   z.object({ type: z.literal('code'), path: filePath, startLine: line.optional(), endLine: line.optional() }),
   z.object({ type: z.literal('concept'), conceptId: entityId }),
-  z.object({ type: z.literal('lesson'), pathId: entityId, lessonId: entityId }),
 ]);
 
 /** git ref: branch / tag / sha - conservative charset, no whitespace, no "..", no leading "-" */
@@ -139,6 +135,7 @@ export const explainBody = z.object({
   variant: variant.optional(),
   style: explanationStyle.optional(),
   language: uiLanguage.optional(),
+  rewrite: z.boolean().optional(),
 });
 
 export const askBody = z.object({
@@ -149,46 +146,20 @@ export const askBody = z.object({
   conversationId: idParam.optional(),
 });
 
-export const focusFlowBody = z.object({
-  startNodeId: entityId,
-  endNodeId: entityId.optional(),
-  name: z.string().trim().min(1).max(200).optional(),
-});
-
 const depthRecord = z.record(z.string().max(200), depth);
 
 export const profilePatch = z.object({
-  goals: z.array(goal).max(10).optional(),
   globalDepth: depth.optional(),
   domainDepth: z.partialRecord(conceptCategory, depth).optional(),
   conceptDepth: depthRecord.optional(),
   projectDepth: depthRecord.optional(),
-  familiarity: z.record(z.string().max(200), familiarity).optional(),
-  comfortWithCode: familiarity.optional(),
-  comfortWithMath: familiarity.optional(),
   style: explanationStyle.optional(),
   language: uiLanguage.optional(),
-  studyMinutesPerWeek: z.number().int().min(0).max(10_000).nullable().optional(),
-  onboardingSkipped: z.boolean().optional(),
-  onboardingCompleted: z.boolean().optional(),
-});
-
-export const createPathBody = z.object({ goal });
-
-export const pathOrderBody = z.object({ lessonIds: z.array(entityId).max(500) });
-
-export const lessonProgressBody = z.object({
-  pathId: entityId,
-  lessonId: entityId,
-  status: z.enum(['not-started', 'in-progress', 'completed', 'skipped']),
 });
 
 export const checkAnswerBody = z.object({
   optionIndex: z.number().int().min(0).max(100).optional(),
-  order: z.array(entityId).max(200).optional(),
-  location: z.object({ path: filePath, line }).optional(),
   text: z.string().max(10_000).optional(),
-  rubricCovered: z.array(z.number().int().min(0).max(100)).max(100).optional(),
 });
 
 export const progressUpdateBody = z
@@ -225,12 +196,16 @@ export const feedbackBody = z.object({
     .optional(),
 });
 
-export const exportBody = z.object({
-  sections: z.array(z.enum(['overview', 'architecture', 'flows', 'concepts', 'notes', 'progress', 'coverage'])).min(1).max(7),
-  includeSnippets: z.boolean(),
-  format: z.enum(['markdown', 'json', 'mermaid']),
-  revision: z.string().min(1).max(200).optional(),
-});
+export const exportBody = z
+  .object({
+    sections: z.array(z.enum(['overview', 'architecture', 'flows', 'concepts', 'notes', 'progress', 'coverage'])).max(7),
+    includeSnippets: z.boolean(),
+    format: z.enum(['markdown', 'json', 'mermaid', 'brief']),
+    maxTokens: z.number().int().min(500).max(100_000).optional(),
+    revision: z.string().min(1).max(200).optional(),
+  })
+  // the brief and the diagram have one fixed content
+  .refine((b) => b.sections.length > 0 || b.format === 'brief' || b.format === 'mermaid', { message: 'choose at least one part of the report', path: ['sections'] });
 
 export const settingsPatch = z.object({
   ai: z

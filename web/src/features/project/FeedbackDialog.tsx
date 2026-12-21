@@ -1,125 +1,83 @@
-/**
- * Report an inaccuracy / request reanalysis with a source pointer (BRD 13.2, P0).
- */
+/** "Note a mistake" in the project menu: a note to oneself that something on this page is wrong. Nobody is told. */
 import { useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Flag } from 'lucide-react';
-import type { Feedback, FeedbackCreate } from '@codeatlas/shared';
-import { api, errorMessage, postJson } from '../../lib/api';
-import { projectBase, targetLabel } from '../../lib/nav';
+import type { Feedback, FeedbackCreate, NavTarget } from '@codeatlas/shared';
 import { Button, ErrorState } from '../../components/ui';
+import { api, errorMessage, postJson } from '../../lib/api';
+import { useProjectParams } from '../../lib/hooks';
+import { projectBase } from '../../lib/nav';
+import { MISTAKE_KINDS } from '../saved/Mistakes';
 import { Dialog } from './Dialog';
-import { deriveViewTarget } from './viewTarget';
-import { parseSourcePointer } from './format';
+import { useTargetNames } from './names';
 import { toast } from './toast';
-
-const KINDS: { id: Feedback['kind']; label: string; hint: string }[] = [
-  { id: 'inaccurate', label: 'Something is inaccurate', hint: 'A component, relationship, flow step or explanation does not match the source.' },
-  { id: 'missing', label: 'Something is missing', hint: 'A component, entry point, flow or dependency was not found.' },
-  { id: 'confusing', label: 'An explanation is confusing', hint: 'Wording, depth or example did not help.' },
-  { id: 'reanalyze', label: 'Please reanalyze this', hint: 'The analysis looks outdated or incomplete for this part.' },
-  { id: 'other', label: 'Other', hint: 'Anything else about this view.' },
-];
+import { defaultViewLabel, deriveViewTarget } from './viewTarget';
 
 export function FeedbackDialog({ open, onClose, projectId }: { open: boolean; onClose: () => void; projectId: string }) {
+  const [message, setMessage] = useState('');
+  const close = () => {
+    setMessage('');
+    onClose();
+  };
   return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title="Report an inaccuracy"
-      icon={<Flag size={18} />}
-      description="Reports are stored locally with this project so you can review them in your Workspace. Nothing is sent anywhere."
-    >
-      <FeedbackForm projectId={projectId} onDone={onClose} />
+    <Dialog open={open} onClose={close} dirty={message.trim() !== ''} title="Note a mistake" description="A note for yourself. It stays on this computer and is sent to nobody.">
+      <MistakeForm projectId={projectId} message={message} onType={setMessage} onDone={close} />
     </Dialog>
   );
 }
 
-function FeedbackForm({ projectId, onDone }: { projectId: string; onDone: () => void }) {
-  const loc = useLocation();
-  const qc = useQueryClient();
-  const viewTarget = deriveViewTarget(loc.pathname, loc.search, loc.hash);
-  const [kind, setKind] = useState<Feedback['kind']>('inaccurate');
-  const [message, setMessage] = useState('');
-  const [pointer, setPointer] = useState(() => (viewTarget.type === 'code' ? `${viewTarget.path}${viewTarget.startLine ? `:${viewTarget.startLine}${viewTarget.endLine && viewTarget.endLine !== viewTarget.startLine ? `-${viewTarget.endLine}` : ''}` : ''}` : ''));
-  const [attach, setAttach] = useState(viewTarget.type !== 'home');
-  const parsed = parseSourcePointer(pointer);
-  const pointerInvalid = pointer.trim() !== '' && !parsed;
+/** the lines on the screen, when it is a file */
+function linesOf(target: NavTarget): FeedbackCreate['sourcePointer'] {
+  return target.type === 'code' ? { path: target.path, startLine: target.startLine, endLine: target.endLine } : undefined;
+}
 
-  const send = useMutation({
-    mutationFn: (body: FeedbackCreate) => postJson<Feedback>(api.feedback(projectId), body),
+function MistakeForm({ projectId, message, onType, onDone }: { projectId: string; message: string; onType: (text: string) => void; onDone: () => void }) {
+  const { pathname, search, hash } = useLocation();
+  const qc = useQueryClient();
+  const { rev } = useProjectParams();
+  const target = deriveViewTarget(pathname, search, hash);
+  const place = defaultViewLabel(pathname, search, hash, useTargetNames(projectId, rev, target));
+  const [kind, setKind] = useState<Feedback['kind']>('inaccurate');
+  const save = useMutation({
+    mutationFn: (mistake: FeedbackCreate) => postJson<Feedback>(api.feedback(projectId), mistake),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['project', projectId, 'feedback'] });
-      toast('Thanks — your report was saved.', { link: { to: `${projectBase(projectId)}/workspace#feedback`, label: 'View reports' } });
+      toast('The mistake is noted.', { link: { to: `${projectBase(projectId)}/saved`, label: 'See your notes' } });
       onDone();
     },
   });
-
   return (
     <form
       className="col"
-      style={{ gap: 'var(--s-3)' }}
+      style={{ gap: 'var(--s-4)' }}
       onSubmit={(e) => {
         e.preventDefault();
-        if (!message.trim() || pointerInvalid) return;
-        send.mutate({ target: attach ? viewTarget : null, kind, message: message.trim(), sourcePointer: parsed ?? undefined });
+        if (message.trim()) save.mutate({ target, kind, message: message.trim(), sourcePointer: linesOf(target) });
       }}
     >
+      <div className="small">
+        About <strong>{place}</strong>
+      </div>
       <fieldset className="fieldset">
-        <legend>What kind of problem?</legend>
-        <div className="col" style={{ gap: 4 }}>
-          {KINDS.map((k) => (
+        <legend>What kind of mistake?</legend>
+        <div className="col" style={{ gap: 'var(--s-2)' }}>
+          {MISTAKE_KINDS.map((k) => (
             <label key={k.id} className="choice">
-              <input type="radio" name="fb-kind" value={k.id} checked={kind === k.id} onChange={() => setKind(k.id)} />
-              <span>
-                <span className="choice-title">{k.label}</span>
-                <span className="xs subtle"> — {k.hint}</span>
-              </span>
+              <input type="radio" name="mistake-kind" checked={kind === k.id} onChange={() => setKind(k.id)} />
+              <span>{k.label}</span>
             </label>
           ))}
         </div>
       </fieldset>
       <label className="field">
-        Details
-        <textarea
-          className="textarea"
-          rows={4}
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          required
-          maxLength={4000}
-          placeholder="What did you expect, and what does the source actually show?"
-        />
+        What is wrong, and what would be right?
+        <textarea className="textarea" rows={4} value={message} onChange={(e) => onType(e.target.value)} required maxLength={4000} />
       </label>
-      <label className="field">
-        Source pointer (optional)
-        <input
-          className="input mono"
-          value={pointer}
-          onChange={(e) => setPointer(e.target.value)}
-          placeholder="src/routes/tasks.ts:12-30"
-          spellCheck={false}
-          aria-invalid={pointerInvalid || undefined}
-          aria-describedby="fb-pointer-hint"
-        />
-        <span id="fb-pointer-hint" className={`xs ${pointerInvalid ? '' : 'subtle'}`} style={pointerInvalid ? { color: 'var(--danger)' } : undefined}>
-          {pointerInvalid ? 'Use the form path/to/file.ext or path/to/file.ext:12-30.' : 'A file path, optionally with a line or line range, that shows the correct behaviour.'}
-        </span>
-      </label>
-      {viewTarget.type !== 'home' ? (
-        <label className="choice">
-          <input type="checkbox" checked={attach} onChange={(e) => setAttach(e.target.checked)} />
-          <span>
-            Attach the current view: <strong>{targetLabel(viewTarget)}</strong>
-          </span>
-        </label>
-      ) : null}
-      {send.error ? <ErrorState title="Could not save the report" {...errorMessage(send.error)} /> : null}
-      <div className="row" style={{ justifyContent: 'flex-end' }}>
+      {save.error ? <ErrorState title="The note could not be saved" {...errorMessage(save.error)} /> : null}
+      <div className="ui-actions" style={{ justifyContent: 'flex-end' }}>
         <Button onClick={onDone}>Cancel</Button>
-        <Button type="submit" variant="primary" loading={send.isPending} disabled={!message.trim() || pointerInvalid}>
-          Save report
+        <Button type="submit" variant="primary" loading={save.isPending} disabled={!message.trim()}>
+          Save
         </Button>
       </div>
     </form>

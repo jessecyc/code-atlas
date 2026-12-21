@@ -13,7 +13,7 @@ Each entry says what was decided, the alternatives considered, the trade-off, an
 ## D-002 TypeScript end to end; TypeScript 6.0.3 pinned
 
 - **Decision:** One language across shared contract, server and web. Pin `typescript@6.0.3`.
-- **Why:** One set of shared types (`shared/src/*.ts`) keeps graph, flow, code, concept and lesson entities consistent (§13.3). TypeScript 7 (the native port) ships no JavaScript compiler API. 6.0.3 is the newest release that still provides `ts.createSourceFile`, which the JS/TS parser needs.
+- **Why:** One set of shared types (`shared/src/*.ts`) keeps graph, flow, code and concept entities consistent (§13.3). TypeScript 7 (the native port) ships no JavaScript compiler API. 6.0.3 is the newest release that still provides `ts.createSourceFile`, which the JS/TS parser needs.
 - **Reversible:** Yes. Move to TS 7 for type-checking once a compiler API is available, or swap the parser to another JS/TS parser.
 
 ## D-003 SQLite via `node:sqlite` (no native addon)
@@ -35,6 +35,7 @@ Each entry says what was decided, the alternatives considered, the trade-off, an
 - **Why:** BRD FR-04 forbids an unvalidated free-form diagram from a single model response. Offline mode also delivers a working, credential-free demo (§22).
 - **Alternatives:** tree-sitter WASM for both languages. That gives uniform grammars, but CPython `ast` and the TS compiler are the reference parsers for their languages.
 - **Trade-off:** Without AI, explanations are composed from facts plus the curated concept library. They are accurate but less fluent, and the UI says so ("Offline mode").
+- **Changed on 2026-12-21 (D-020):** no explanations are composed without AI any more; the app shows facts and quotes, and evidence labels are gone.
 
 ## D-005 Python parsing runs CPython `ast` in a subprocess
 
@@ -78,6 +79,7 @@ Each entry says what was decided, the alternatives considered, the trade-off, an
   - After a refresh, project-specific mastery becomes *needs review* when its entities changed (including steps inside changed flows); general concept mastery is kept.
   - The per-check evidence is stored server-side only.
 - **Why:** FR-14 and AC-09 say opening a page must not count as mastery, and completion must be kept distinct from verified understanding.
+- **Changed on 2026-12-21 (D-020):** the checks are library questions and "in your own words"; the rules above stay, the screens only say "opened", "tried" and "know".
 
 ## D-012 Revisions are immutable snapshots; refresh creates a new revision
 
@@ -85,7 +87,7 @@ Each entry says what was decided, the alternatives considered, the trade-off, an
 
 ## D-013 Default AI model and cost controls
 
-- **Decision:** Default model is `claude-opus-5-5`, configurable. Server-side refusal fallback is used if the installed SDK supports it. Structured outputs come with schema validation. Spend is estimated per call from token usage, enforced against a monthly cap, and the number of calls per analysis is bounded. There are no unbounded agent loops.
+- **Decision:** Default model is `claude-opus-5-5`, configurable. Server-side refusal fallback is used if the installed SDK supports it. Structured outputs come with schema validation. Spend is estimated per call from token usage, enforced against a monthly cap, and there are no unbounded agent loops. Since 2026-12-21, only the summary of an allowed project is written by itself, once; everything else needs a press.
 
 ## D-014 Generous, configurable limits; security guards are not "limits"
 
@@ -133,3 +135,37 @@ Each entry says what was decided, the alternatives considered, the trade-off, an
 - **Decision:** `fixtures/`, the test folders, `*.test.ts`, the evaluation and its reports are git-ignored and stay on the maintainer's computer. `npm run check` runs the tests when they are present and says so when they are not. The demo apps in `demo/` stay published, with the few test files of their own: they are the practice projects, and CodeAtlas shows those files as part of the example.
 - **Why:** The owner wants the repository to hold only what people need to download. It also removes the fake secrets that GitHub's push protection stopped.
 - **Trade-off:** CI on GitHub no longer runs the tests, contributors cannot run them, and git no longer backs them up. They need a separate backup.
+
+## D-020 Facts without AI, judgement only with AI
+
+- **Decision:** Every sentence about a project is one of four kinds, and the page shows which: found in the code (with its place), the author's words (quoted, with their place), general knowledge from the curated library, or written by AI. Where a judgement would be needed, the page shows an "Available with AI" slot instead of a sentence put together by rules. The old summaries, "why it exists" texts, evidence labels (*source-confirmed*, *inferred*) and offline answers are gone.
+- **Why:** The owner's test showed a README excerpt presented as "what this project is", which was wrong. A guess that looks like a fact costs more trust than an empty place that says why it's empty.
+- **Consequences:**
+  - An effect that happens only under a condition is worded as such ("Can contact …"), alternatives are shown as alternatives, and what is decided while running is "could not be followed".
+  - What cannot be followed, and what is cut from a list, is said on the page. It is never dropped silently.
+  - Ideas are claimed only with a place in the code; the evaluation's expectations were changed accordingly.
+  - Focused flows, path finding, lesson paths, practice checks and recommendations were removed. They were built on inferred links or graded people on them.
+- **Alternatives:** Keep the labels and explain them (tried; nobody reads a legend). Always require AI (excludes everyone without a key).
+
+## D-021 Six pages, one dial, plain words
+
+- **Decision:** One page per question: Overview, Map, What it can do, Facts, Code, Learn, with Ask beside all of them. The levels A0–A4 and D0–D5 are gone from the screen; explanations have three levels with names. A test keeps internal words out of the visible texts, another keeps sizes and colours to the design tokens.
+- **Why:** The owner found the codes unintuitive, and so did both newcomers who tried the app.
+- **Trade-off:** The stored depths (1, 3, 5) and the graph levels remain inside, so old addresses and progress still work.
+
+## D-022 A brief for other AI tools
+
+- **Decision:** CodeAtlas offers its facts as one text of at most 6,000 tokens to paste into any AI chat: parts and connections, ways in, settings, data, services, checks, each with its place. Values from the project are quoted on one line.
+- **Why:** People will use general AI tools anyway. What those lack is a complete, checked inventory of the project; that is what CodeAtlas has.
+- **Trade-off:** The limit means that long lists are shortened. The brief says what was left out.
+
+## D-023 Copy before a database upgrade; old analyses are read again
+
+- **Decision:** Before the first migration of an existing database, the server writes a full copy next to it and refuses to start if it cannot. Analyses carry a version; those of an older version are read again from the stored files when the project is opened, unless a person stopped that.
+- **Why:** The new version removes tables and cannot be opened by the old one. People must be able to go back, and must not have to add their projects again.
+- **Trade-off:** The copy needs as much space as the database, and it keeps projects that are deleted later. The app says both.
+
+## D-024 "Before you run it" shows facts and never judges
+
+- **Decision:** A section lists what a project does on the computer (starts, installs, saves, deletes, sends, listens), secrets found in its files, and what its own security document says. Its first sentence says that CodeAtlas cannot tell whether a program is safe.
+- **Why:** "Is it safe to run?" was the first question of a newcomer who got a project from a friend, and nothing answered it. A verdict would be a guess with consequences.

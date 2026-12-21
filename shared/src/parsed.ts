@@ -23,6 +23,8 @@ export interface ParsedImport {
   /** true when the specifier is computed at runtime (dynamic import with non-literal) */
   isDynamic: boolean;
   typeOnly?: boolean;
+  /** the address is answered by a route of this project (`import "/vendor/marked.js"`): where that route is */
+  servedBy?: { path: string; line: number; route: string };
 }
 
 export interface ParsedCall {
@@ -36,6 +38,18 @@ export interface ParsedCall {
   /** argument preview (first ~80 chars), for flow step descriptions */
   argsPreview?: string;
   isAwait?: boolean;
+  /**
+   * Project functions handed over as arguments (`sse(work)`, `run({ onDone: finish })`): the callee may run them.
+   * `name` is the keyword or the property of an options object; `index` is null for a keyword argument.
+   */
+  passes?: { index: number | null; name: string | null; symbolId: string }[];
+  /** the callee is this parameter of the enclosing function: what runs is decided by the caller (match with `passes`) */
+  calleeParam?: { index: number; name: string };
+  /**
+   * The callee is a property of the enclosing component (`onSave(id)`) and the only place that uses the component hands
+   * in this function. Kept apart from `resolvedSymbolId`: the component does not depend on the code that uses it.
+   */
+  handedInSymbolId?: string;
 }
 
 export interface ParsedRoute {
@@ -56,6 +70,21 @@ export interface ParsedRoute {
    * the line range of the branch body that serves this route; flows start and end inside it.
    */
   bodyRange?: { startLine: number; endLine: number };
+  /** how many entries at the start of `middleware` apply to every route of the server or router (`app.use(fn)`) */
+  sharedMiddleware?: number;
+  /** the one file this route sends: a project file, or a file of an installed package */
+  serves?: { file: string | null; packageName: string | null };
+}
+
+/** An answer written in the code: `res.status(404).json({ error: "..." })`, `raise HTTPException(404, "...")`. */
+export interface ParsedResponse {
+  /** null when it is decided while running */
+  status: number | null;
+  /** literal text given to the caller; a part that is filled in while running is written as "…" */
+  message: string | null;
+  line: number;
+  /** function the answer is written in (a helper that only passes on its own parameters has one entry per caller) */
+  fromSymbolId: string | null;
 }
 
 export interface ParsedHttpCall {
@@ -66,6 +95,10 @@ export interface ParsedHttpCall {
   /** fetch | axios | requests | httpx | aiohttp | urllib | other */
   via: string;
   fromSymbolId: string | null;
+  /** the project function called on this line that sends the request; the request inside it is the same one */
+  wrapperSymbolId?: string;
+  /** inside such a function: the address is handed in by its callers, and each caller has its own entry */
+  addressFromCaller?: boolean;
 }
 
 export interface ParsedDataAccess {
@@ -78,6 +111,22 @@ export interface ParsedDataAccess {
   /** sqlite | better-sqlite3 | pg | mysql | prisma | sqlalchemy | sqlite3 | mongodb | redis | fs | pandas | other */
   via: string;
   fromSymbolId: string | null;
+  /** the data is removed (DELETE, unlink, removeItem); `kind` is 'write' then */
+  deletes?: boolean;
+}
+
+/** Another program started on the computer (child_process, subprocess, os.system ...). */
+export interface ParsedProcessStart {
+  /** program name when it is written in the code ("git", "npm", "node"); null when decided while running */
+  program: string | null;
+  /** command as written; a part that is filled in while running is written as "…" */
+  command: string | null;
+  /** project file the program runs, when known */
+  script: string | null;
+  line: number;
+  /** spawn | spawnSync | exec | subprocess.run | os.system ... */
+  via: string;
+  fromSymbolId: string | null;
 }
 
 export interface ParsedUiHandler {
@@ -88,10 +137,31 @@ export interface ParsedUiHandler {
   handlerSymbolId: string | null;
   handlerText: string;
   line: number;
-  /** visible label of the control when known: button/link text, aria-label, title, placeholder */
+  /** visible label of the control, exactly as written: button/link text, aria-label, title, placeholder */
   label?: string | null;
-  /** true for DOM/intrinsic elements (lowercase JSX tags, DOM nodes); false for props passed to custom components */
+  /** where the label is written; 'label' is the text of a <label> that belongs to the field */
+  labelFrom?: 'text' | 'aria-label' | 'title' | 'placeholder' | 'label' | 'value' | 'alt' | null;
+  labelLine?: number;
+  /** the file `labelLine` is in, when the text is written in another file: a shared button component, a page found by id */
+  labelPath?: string;
+  /** the texts the control switches between (`busy ? "Saving" : "Save"`); `label` joins them with " / " */
+  labelOptions?: string[];
+  /** part of the text is filled in while running and is missing from `label` */
+  labelPartial?: boolean;
+  /**
+   * true for a real control on the page: a DOM element, or a component of the project that was followed to the DOM
+   * element it draws (see `control`); false for a property handed to any other component
+   */
   intrinsic?: boolean;
+  /** HTML tag of the control when known: "button", "input", "form" ... */
+  control?: string | null;
+  /**
+   * the handler is only a property (or parameter) of the enclosing component or function: what happens is decided where
+   * it is used. Those places have their own entries when the property was followed to this control
+   */
+  fromProp?: string | null;
+  /** the lines that run when there is no handler function (`if st.button("Ask"):`) */
+  bodyRange?: { startLine: number; endLine: number };
   /** enclosing UI component name (React component / Vue component) when known */
   componentName?: string | null;
   /** false for trivial local-state handlers that should not become significant entry points */
@@ -104,13 +174,20 @@ export interface ParsedCliCommand {
   framework: string;
   handlerSymbolId: string | null;
   line: number;
+  /** the author's help text, exactly as written (help=, description, or the first paragraph of the docstring) */
+  help?: string | null;
+  helpLine?: number;
+  /** program or command group this is a command of ("notes_evals" for `notes_evals run`) */
+  parent?: string | null;
+  /** the branch that runs this command when all commands share one function (`if args.command == "run":`) */
+  bodyRange?: { startLine: number; endLine: number };
 }
 
 export interface ParsedJob {
   name: string;
   /** cron expression / schedule text when literal */
   schedule: string | null;
-  /** airflow | celery | apscheduler | node-cron | setInterval | github-actions | other */
+  /** airflow | celery | apscheduler | node-cron | github-actions | other; 'timer' for setInterval, which is not a scheduled job */
   framework: string;
   handlerSymbolId: string | null;
   line: number;
@@ -127,12 +204,20 @@ export interface ParsedMessaging {
 }
 
 export interface ParsedAiCall {
-  /** anthropic | openai | langchain | langgraph | huggingface | sentence-transformers | other */
+  /**
+   * The service or model family the call is proven to go to: the receiver was created from an import of its package.
+   * anthropic | openai | google | cohere | mistral | groq | huggingface | sentence-transformers | other ...
+   * Libraries such as LangChain or LangGraph are never a provider.
+   */
   provider: string;
   /** e.g. "messages.create", "embeddings" */
   operation: string | null;
   line: number;
   fromSymbolId: string | null;
+  /** model name when it is written in the code (directly or through a constant) */
+  model?: string | null;
+  /** the library runs the model on this computer; nothing is sent to a service */
+  runsLocally?: boolean;
 }
 
 export interface ParsedEnvVar {
@@ -224,6 +309,8 @@ export interface ParsedFile {
   envVars: ParsedEnvVar[];
   branches: ParsedBranch[];
   errorHandling: ParsedErrorHandling[];
+  responses?: ParsedResponse[];
+  processStarts?: ParsedProcessStart[];
   /** all conditional constructs with arm line ranges (optional: older parsers may omit) */
   conditionals?: ParsedConditional[];
   /** try/catch/finally regions with exact line ranges (optional) */
@@ -255,7 +342,14 @@ export interface ManifestInfo {
   description: string | null;
   dependencies: ManifestDependency[];
   /** npm scripts / console_scripts / Makefile targets: name -> command text (never executed) */
-  scripts: { name: string; command: string; line: number | null }[];
+  scripts: {
+    name: string;
+    command: string;
+    line: number | null;
+    /** commands declared as "package.module:function": the project file and function they run */
+    targetPath?: string | null;
+    targetSymbolId?: string | null;
+  }[];
   /** bin / main / module / entry fields resolved to paths */
   entryFiles: string[];
   /** workspaces (npm) or packages (monorepo) */

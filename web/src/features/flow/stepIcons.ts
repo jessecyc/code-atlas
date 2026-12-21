@@ -1,0 +1,40 @@
+/** One icon per kind of step. It always stands beside its word. */
+import {
+  AppWindow,
+  Bot,
+  BookOpen,
+  CircleHelp,
+  CircleX,
+  Clock3,
+  CornerDownLeft,
+  CornerDownRight,
+  Flag,
+  Globe,
+  ListChecks,
+  Repeat,
+  Save,
+  Send,
+  Trash2,
+  Wrench,
+  type LucideIcon,
+} from 'lucide-react';
+import type { StepWord } from '@codeatlas/shared';
+
+export const STEP_ICONS: Record<StepWord, LucideIcon> = {
+  'Starts here': Flag,
+  Runs: CornerDownRight,
+  Asks: Send,
+  Checks: ListChecks,
+  Prepares: Wrench,
+  Reads: BookOpen,
+  Saves: Save,
+  Deletes: Trash2,
+  Answers: CornerDownLeft,
+  'Stops with an error': CircleX,
+  'Continues in the background': Clock3,
+  Shows: AppWindow,
+  'Asks an outside service': Globe,
+  'Asks AI': Bot,
+  Repeats: Repeat,
+  'Could not be followed': CircleHelp,
+};

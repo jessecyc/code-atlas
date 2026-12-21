@@ -28,6 +28,9 @@ const SECRET_KEY_NAME =
   '(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token)' +
   '(?:[_-]?(?:key|value|token|base|str|string))?';
 
+/** "DB_" in "DB_PASSWORD" */
+const ANY_PREFIX = '[A-Za-z0-9_.-]{0,60}?';
+
 export const DEFENSE_PATTERNS: DefensePattern[] = [
   { re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, replace: DEFENSE_REDACTED },
   { re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, replace: DEFENSE_REDACTED },
@@ -49,6 +52,26 @@ export const DEFENSE_PATTERNS: DefensePattern[] = [
   { re: new RegExp(`(;\\s*(?:password|pwd)=)${NOT_REDACTED}(\\{[^}\\r\\n]{1,300}\\}|[^;"'\`\\s]{4,300})`, 'gi'), replace: `$1${DEFENSE_REDACTED}` },
   { re: new RegExp(`((?:^|["'\`{\\s])(?:password|pwd)=)${NOT_REDACTED}(\\{[^}\\r\\n]{1,300}\\}|[^;"'\`\\s]{4,300})(?=;)`, 'gim'), replace: `$1${DEFENSE_REDACTED}` },
   { re: new RegExp(`\\b((?:AccountKey|SharedAccessKey)\\s*=\\s*)${NOT_REDACTED}([A-Za-z0-9+/]{16,}={0,2})`, 'gi'), replace: `$1${DEFENSE_REDACTED}` },
+  // the default of a setting with a secret-looking name: os.getenv("DB_PASSWORD", "..."), config.get('api_key', default='...')
+  {
+    re: new RegExp(`(\\b(?:getenv|environ\\.get|environ\\.setdefault|env\\.get|env\\.str|config\\.get|settings\\.get|getEnv|get_env|env)\\s*\\(\\s*["']${ANY_PREFIX}${SECRET_KEY_NAME}["']\\s*,\\s*(?:default\\s*=\\s*)?["'\`])${NOT_REDACTED}([^"'\`\\s]{6,500})(["'\`])`, 'gi'),
+    replace: `$1${DEFENSE_REDACTED}$3`,
+  },
+  // what is used when such a setting is missing: process.env.API_KEY || "...", password: process.env.X ?? '...'
+  {
+    re: new RegExp(`((?:\\b(?:getenv\\(|env(?:iron)?(?:\\.get\\(|\\.|\\[))\\s*["']?${ANY_PREFIX}${SECRET_KEY_NAME}["']?\\s*[)\\]]?|${SECRET_KEY_NAME}["']?\\s*[:=]\\s*[^\\r\\n"'\`,;{}]{1,120}?)\\s*(?:\\|\\||\\?\\?|\\bor\\b)\\s*["'\`])${NOT_REDACTED}([^"'\`\\s]{6,500})(["'\`])`, 'gi'),
+    replace: `$1${DEFENSE_REDACTED}$3`,
+  },
+  // the value of a password field of a page, before or behind its type or name
+  {
+    re: new RegExp(`(<input\\b(?=[^>]{0,2000}\\b(?:type\\s*=\\s*["']?password\\b|(?:name|id)\\s*=\\s*["']?${ANY_PREFIX}${SECRET_KEY_NAME}["'\\s>]))[^>]{0,2000}?\\bvalue\\s*=\\s*["'])${NOT_REDACTED}([^"'\\r\\n]{6,500})(["'])`, 'gi'),
+    replace: `$1${DEFENSE_REDACTED}$3`,
+  },
+  // name and password written as a pair: auth=("admin", "..."), HTTPBasicAuth('admin', '...')
+  {
+    re: new RegExp(`((?:\\b(?:auth|basic_auth|http_auth)\\s*=\\s*[([]|\\b(?:HTTPBasicAuth|HTTPDigestAuth|HTTPProxyAuth|BasicAuth)\\s*\\()\\s*["'][^"'\\r\\n]{0,200}["']\\s*,\\s*["'])${NOT_REDACTED}([^"'\\r\\n]{6,500})(["'])`, 'gi'),
+    replace: `$1${DEFENSE_REDACTED}$3`,
+  },
   // secret-looking assignments to quoted literals: SECRET_KEY = '...', "apiKey": "...", password: '...'
   {
     re: new RegExp(`(${SECRET_KEY_NAME}["']?\\s*(?:=>|:=|=|:)\\s*["'\`])${NOT_REDACTED}([^"'\`\\s]{6,})(["'\`])`, 'gi'),

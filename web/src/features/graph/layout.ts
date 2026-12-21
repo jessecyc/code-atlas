@@ -1,44 +1,29 @@
 /**
- * ELK 'layered' layout for the visible graph.
- *  - Runs in a Web Worker (elkjs elk-api + elk-worker) so the main thread stays responsive;
- *    falls back to the bundled (main-thread) ELK, then to a simple grid if ELK fails.
- *  - hierarchyHandling INCLUDE_CHILDREN: open groups are laid out with their children inside.
- *  - Results are memoized per layout key (visible nodes + open state + edges + direction), so selection,
- *    hover, highlight and flow overlays never trigger a re-layout.
+ * Places of the boxes and lines of the detailed diagram, worked out by ELK (a layout library) in a background worker.
+ * Open boxes are laid out with their contents inside, and lines get corners that lead them around the boxes. Results are
+ * kept by what is drawn, so choosing something never moves anything. When ELK fails, the boxes are put in plain rows.
  */
 import type { ELK, ElkExtendedEdge, ElkNode } from 'elkjs/lib/elk-api';
-import type { LayoutBox, LayoutDirection, LayoutResult, VisibleGraph, VisibleNode } from './types';
+import { contentsLabel } from './model';
+import type { LayoutBox, LayoutDirection, LayoutResult, Point, VisibleGraph, VisibleNode } from './types';
+import { contentBounds, fitZoom, type Size } from './viewport';
+import { kindWord } from './words';
 
 export type ElkLike = Pick<ELK, 'layout'>;
 
-export const NODE_SIZE = { w: 228, h: 74 };
-export const FILE_SIZE = { w: 208, h: 52 };
-export const PLACEHOLDER_GROUP = { w: 264, h: 112 };
-export const GROUP_PADDING = { top: 52, side: 18, bottom: 18 };
-/** extra height of a card that shows a user alias (alias + generated name + "your alias" marker) */
-export const ALIAS_EXTRA_H = 16;
+const NODE_SIZE = { w: 216, h: 64 };
+const FILE_SIZE = { w: 208, h: 46 };
+/** an open box with nothing (yet) inside */
+const EMPTY_GROUP = { w: 264, h: 112 };
+const GROUP_PADDING = { top: 54, side: 18, bottom: 18 };
 
-/** user alias of a node id (display only; null when none) */
-export type AliasOf = (id: string) => string | null | undefined;
-
-export function leafSize(v: VisibleNode, aliasOf?: AliasOf): { w: number; h: number } {
-  if (v.open) return PLACEHOLDER_GROUP; // open but pending / all children hidden
-  const extra = aliasOf?.(v.id) ? ALIAS_EXTRA_H : 0;
-  if (v.node.kind === 'file') return { w: FILE_SIZE.w, h: FILE_SIZE.h + extra };
-  return extra ? { w: NODE_SIZE.w, h: NODE_SIZE.h + extra } : NODE_SIZE;
+function leafSize(v: VisibleNode): { w: number; h: number } {
+  return v.open ? EMPTY_GROUP : v.node.kind === 'file' ? FILE_SIZE : NODE_SIZE;
 }
 
-export function layoutKey(vg: VisibleGraph, dir: LayoutDirection, aliasOf?: AliasOf): string {
-  const parts: string[] = [dir];
-  for (const v of vg.nodes) {
-    const state = v.open ? (v.pending ? 'p' : v.allChildrenHidden ? 'h' : 'o') : v.node.kind === 'file' ? 'f' : 'c';
-    // an alias changes the card height / group header width, so it is part of the key (length is enough)
-    const alias = aliasOf?.(v.id);
-    parts.push(`${v.id}:${v.parentId ?? ''}:${state}${alias ? `:a${alias.length}` : ''}`);
-  }
-  parts.push('#');
-  for (const e of vg.edges) parts.push(`${e.source}>${e.target}`);
-  return parts.join('|');
+function layoutKey(vg: VisibleGraph, dir: LayoutDirection): string {
+  const state = (v: VisibleNode) => (v.open ? (v.pending ? 'p' : v.allChildrenHidden ? 'h' : 'o') : v.node.kind === 'file' ? 'f' : 'c');
+  return [dir, ...vg.nodes.map((v) => `${v.id}:${v.parentId ?? ''}:${state(v)}:${v.node.name.length}`), '#', ...vg.edges.map((e) => e.id)].join('|');
 }
 
 function childrenIndex(vg: VisibleGraph): Map<string | null, VisibleNode[]> {
@@ -51,15 +36,13 @@ function childrenIndex(vg: VisibleGraph): Map<string | null, VisibleNode[]> {
   return byParent;
 }
 
-/** Rough header width so group titles are not truncated (name + kind + counts + collapse button). */
-export function groupMinWidth(v: VisibleNode, contents: string | null, alias?: string | null): number {
-  // an aliased group shows the alias, the generated name in smaller text and the "your alias" marker
-  const title = alias ? alias.length * 7.6 + v.node.name.length * 6.2 + 92 : v.node.name.length * 7.6;
-  const est = 64 + title + (v.node.kind === 'system' ? 15 : v.node.kind.length + 2) * 6.6 + (contents ? contents.length * 6.2 + 20 : 0);
-  return Math.round(Math.min(alias ? 640 : 560, Math.max(PLACEHOLDER_GROUP.w, est)));
+/** Wide enough for the whole heading of an open box: its name, what it is and what is in it. */
+function groupMinWidth(v: VisibleNode): number {
+  const words = v.node.name.length * 8.2 + (kindWord(v.node.kind).length + contentsLabel(v.node).length) * 7;
+  return Math.round(Math.min(560, Math.max(EMPTY_GROUP.w, words + 110)));
 }
 
-export function toElkGraph(vg: VisibleGraph, dir: LayoutDirection, contentsOf?: (v: VisibleNode) => string | null, aliasOf?: AliasOf): ElkNode {
+export function toElkGraph(vg: VisibleGraph, dir: LayoutDirection): ElkNode {
   const byParent = childrenIndex(vg);
   const build = (v: VisibleNode): ElkNode => {
     const kids = byParent.get(v.id) ?? [];
@@ -69,12 +52,12 @@ export function toElkGraph(vg: VisibleGraph, dir: LayoutDirection, contentsOf?: 
         layoutOptions: {
           'elk.padding': `[top=${GROUP_PADDING.top},left=${GROUP_PADDING.side},bottom=${GROUP_PADDING.bottom},right=${GROUP_PADDING.side}]`,
           'elk.nodeSize.constraints': 'MINIMUM_SIZE',
-          'elk.nodeSize.minimum': `(${groupMinWidth(v, contentsOf ? contentsOf(v) : null, aliasOf?.(v.id))}, ${PLACEHOLDER_GROUP.h})`,
+          'elk.nodeSize.minimum': `(${groupMinWidth(v)}, ${EMPTY_GROUP.h})`,
         },
         children: kids.map(build),
       };
     }
-    const s = leafSize(v, aliasOf);
+    const s = leafSize(v);
     return { id: v.id, width: s.w, height: s.h };
   };
   const edges: ElkExtendedEdge[] = vg.edges.map((e) => ({ id: e.id, sources: [e.source], targets: [e.target] }));
@@ -84,10 +67,16 @@ export function toElkGraph(vg: VisibleGraph, dir: LayoutDirection, contentsOf?: 
       'elk.algorithm': 'layered',
       'elk.direction': dir,
       'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '76',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '64',
       'elk.spacing.nodeNode': '30',
       'elk.spacing.componentComponent': '56',
       'elk.spacing.edgeNode': '18',
+      'elk.spacing.edgeEdge': '12',
+      'elk.layered.spacing.edgeNodeBetweenLayers': '22',
+      'elk.layered.spacing.edgeEdgeBetweenLayers': '12',
+      // arrows to the same box join before they reach it
+      'elk.layered.mergeEdges': 'true',
+      'elk.json.edgeCoords': 'ROOT',
       'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
       'elk.edgeRouting': 'ORTHOGONAL',
@@ -98,24 +87,30 @@ export function toElkGraph(vg: VisibleGraph, dir: LayoutDirection, contentsOf?: 
   };
 }
 
-function collect(root: ElkNode): { boxes: Map<string, LayoutBox>; absolute: Map<string, { x: number; y: number }> } {
+type Places = Pick<LayoutResult, 'boxes' | 'absolute' | 'ways'>;
+
+function collect(root: ElkNode): Places {
   const boxes = new Map<string, LayoutBox>();
-  const absolute = new Map<string, { x: number; y: number }>();
+  const absolute = new Map<string, Point>();
   const walk = (n: ElkNode, ox: number, oy: number) => {
     for (const c of n.children ?? []) {
-      const x = c.x ?? 0;
-      const y = c.y ?? 0;
+      const [x, y] = [c.x ?? 0, c.y ?? 0];
       boxes.set(c.id, { x, y, width: c.width ?? NODE_SIZE.w, height: c.height ?? NODE_SIZE.h });
       absolute.set(c.id, { x: ox + x, y: oy + y });
       walk(c, ox + x, oy + y);
     }
   };
   walk(root, 0, 0);
-  return { boxes, absolute };
+  const ways = new Map<string, Point[]>();
+  for (const e of root.edges ?? []) {
+    const points = (e.sections ?? []).flatMap((s) => [s.startPoint, ...(s.bendPoints ?? []), s.endPoint]);
+    if (points.length > 1) ways.set(e.id, points);
+  }
+  return { boxes, absolute, ways };
 }
 
-/** Deterministic shelf-packing fallback (used when ELK is unavailable or fails). */
-export function gridLayout(vg: VisibleGraph, aliasOf?: AliasOf): { boxes: Map<string, LayoutBox>; absolute: Map<string, { x: number; y: number }> } {
+/** Boxes in plain rows, for when ELK cannot be used. The lines then run straight. */
+export function gridLayout(vg: VisibleGraph): Places {
   const byParent = childrenIndex(vg);
   const boxes = new Map<string, LayoutBox>();
   const size = new Map<string, { w: number; h: number }>();
@@ -154,26 +149,26 @@ export function gridLayout(vg: VisibleGraph, aliasOf?: AliasOf): { boxes: Map<st
         boxes.set(k.id, { ...b, x: b.x + GROUP_PADDING.side, y: b.y + GROUP_PADDING.top });
       }
       d = {
-        w: Math.max(PLACEHOLDER_GROUP.w, inner.w + GROUP_PADDING.side * 2),
-        h: Math.max(PLACEHOLDER_GROUP.h, inner.h + GROUP_PADDING.top + GROUP_PADDING.bottom),
+        w: Math.max(EMPTY_GROUP.w, inner.w + GROUP_PADDING.side * 2),
+        h: Math.max(EMPTY_GROUP.h, inner.h + GROUP_PADDING.top + GROUP_PADDING.bottom),
       };
-    } else d = leafSize(v, aliasOf);
+    } else d = leafSize(v);
     size.set(v.id, d);
     return d;
   };
   pack(byParent.get(null) ?? []);
-  const absolute = new Map<string, { x: number; y: number }>();
+  const absolute = new Map<string, Point>();
   for (const v of vg.nodes) {
     const b = boxes.get(v.id)!;
     const p = v.parentId ? absolute.get(v.parentId) : undefined;
     absolute.set(v.id, { x: (p?.x ?? 0) + b.x, y: (p?.y ?? 0) + b.y });
   }
-  return { boxes, absolute };
+  return { boxes, absolute, ways: new Map() };
 }
 
-// ---------------------------------------------------------------------------
-// ELK loading (worker first, main-thread fallback)
-// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------------------------
+// ELK: in a worker, else on the page
+// ---------------------------------------------------------------------------------------------------------------
 
 let workerElk: Promise<ElkLike> | null = null;
 let mainElk: Promise<ElkLike> | null = null;
@@ -213,16 +208,17 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 const cache = new Map<string, LayoutResult>();
 const CACHE_LIMIT = 40;
 
-export function cachedLayout(key: string): LayoutResult | undefined {
+function cachedLayout(key: string): LayoutResult | undefined {
   const hit = cache.get(key);
   if (hit) {
+    // the one used last is dropped last
     cache.delete(key);
     cache.set(key, hit);
   }
   return hit;
 }
 
-function remember(r: LayoutResult) {
+function remember(r: LayoutResult): void {
   cache.set(r.key, r);
   while (cache.size > CACHE_LIMIT) {
     const first = cache.keys().next().value;
@@ -231,42 +227,37 @@ function remember(r: LayoutResult) {
   }
 }
 
-export async function computeLayout(
-  vg: VisibleGraph,
-  dir: LayoutDirection,
-  opts: { elk?: ElkLike; timeoutMs?: number; key?: string; contentsOf?: (v: VisibleNode) => string | null; aliasOf?: AliasOf } = {},
-): Promise<LayoutResult> {
-  const key = opts.key ?? layoutKey(vg, dir, opts.aliasOf);
+export async function computeLayout(vg: VisibleGraph, dir: LayoutDirection, opts: { elk?: ElkLike; timeoutMs?: number } = {}): Promise<LayoutResult> {
+  const key = layoutKey(vg, dir);
   const hit = cachedLayout(key);
   if (hit) return { ...hit, vg };
-  if (!vg.nodes.length) {
-    const empty: LayoutResult = { key, vg, direction: dir, boxes: new Map(), absolute: new Map(), engine: 'elk' };
-    return empty;
-  }
-  const graph = toElkGraph(vg, dir, opts.contentsOf, opts.aliasOf);
-  const attempts: (() => Promise<ElkLike>)[] = opts.elk
-    ? [() => Promise.resolve(opts.elk!)]
-    : workerBroken
-      ? [loadMainElk]
-      : [loadWorkerElk, loadMainElk];
-  let lastError = '';
-  for (let i = 0; i < attempts.length; i++) {
+  const base = { key, vg, direction: dir };
+  if (!vg.nodes.length) return { ...base, boxes: new Map(), absolute: new Map(), ways: new Map() };
+  const graph = toElkGraph(vg, dir);
+  const loaders = opts.elk ? [() => Promise.resolve(opts.elk!)] : workerBroken ? [loadMainElk] : [loadWorkerElk, loadMainElk];
+  for (const load of loaders) {
     try {
-      const elk = await attempts[i]();
-      const out = await withTimeout(elk.layout(structuredClone(graph)), opts.timeoutMs ?? 12_000);
-      const { boxes, absolute } = collect(out);
-      if (vg.nodes.every((v) => boxes.has(v.id))) {
-        const r: LayoutResult = { key, vg, direction: dir, boxes, absolute, engine: 'elk' };
-        remember(r);
-        return r;
+      const elk = await load();
+      const places = collect(await withTimeout(elk.layout(structuredClone(graph)), opts.timeoutMs ?? 12_000));
+      if (vg.nodes.every((v) => places.boxes.has(v.id))) {
+        const result = { ...base, ...places };
+        remember(result);
+        return result;
       }
-      lastError = 'Layout result was incomplete';
-    } catch (e) {
-      lastError = e instanceof Error ? e.message : String(e);
-      if (!opts.elk && i === 0 && attempts.length > 1) workerBroken = true;
+    } catch {
+      if (load === loadWorkerElk) workerBroken = true;
     }
   }
-  const { boxes, absolute } = gridLayout(vg, opts.aliasOf);
-  const r: LayoutResult = { key, vg, direction: dir, boxes, absolute, engine: 'grid', error: lastError };
-  return r;
+  return { ...base, ...gridLayout(vg) };
+}
+
+/** Left to right or top to bottom, whichever can be shown larger in the space there is. */
+export async function bestLayout(vg: VisibleGraph, size: Size, opts: { elk?: ElkLike } = {}): Promise<LayoutResult> {
+  const both = await Promise.all((['RIGHT', 'DOWN'] as const).map((dir) => computeLayout(vg, dir, opts)));
+  const zoom = (r: LayoutResult) => {
+    const bounds = contentBounds(r);
+    return bounds ? fitZoom(bounds, size) : 0;
+  };
+  // people read from left to right: the other way has to be clearly better
+  return zoom(both[1]) > zoom(both[0]) * 1.1 ? both[1] : both[0];
 }

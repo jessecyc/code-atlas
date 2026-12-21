@@ -1,156 +1,130 @@
 /**
- * Portable exports (FR-18): Markdown project overview, architecture summary, flow walkthroughs,
- * concept notes, notes, progress, coverage; Mermaid diagram; JSON analysis.
- * Exports include revision, coverage/limitations; content is already redacted; snippets opt-in.
- * A final safety pass runs the secret redactor over the finished output, and the content of
- * excluded files is never included.
+ * Everything that leaves CodeAtlas as a file (FR-18): the brief for an AI tool, the full report, the map as a
+ * Mermaid diagram, and the facts as JSON. All of them are built from facts, quotes and the ways into the program.
+ * Text was already cleaned of secrets when it was read; a last pass runs over the finished file, and the content
+ * of files that were left closed is never part of it.
  */
-import type { ExportRequest, ExportResponse, MasteryRecord, NodeAlias, Note } from '@codeatlas/shared';
+import { createHash } from 'node:crypto';
+import type { AnalysisBundle, ExportRequest, ExportResponse, MasteryRecord, NodeAlias, Note } from '@codeatlas/shared';
+import type { StoredText } from '../ai/stored.js';
 import type { KnowledgeContext } from '../explain/types.js';
-import { parseSubjectId, primaryPath, rankFlows, shortHash, slugify, sourceExcerpt } from '../learning/util.js';
-import { aliasIndex, ALL_SECTIONS, buildMarkdown, EVIDENCE_LEGEND, limitationsText, revisionLabel, type AliasIndex, type ExportSection, type RevisionInfo } from './markdown.js';
-import { architectureMermaid } from './mermaid.js';
+import { shortHash, slugify, sourceExcerpt } from '../learning/util.js';
+import { ApiHttpError } from '../routes/errors.js';
+import { buildBrief } from './brief.js';
+import { aliasIndex, ALL_SECTIONS, buildMarkdown, limitsText, NEEDS_UPDATE, ownProgress, SNIPPET_LINES, type AliasIndex, type ExportSection, type RevisionInfo } from './markdown.js';
+import { mapMermaid } from './mermaid.js';
 import { deepSafety, finalSafetyPass } from './safety.js';
 
 export type { RevisionInfo } from './markdown.js';
-export { architectureMermaid } from './mermaid.js';
 export { finalSafetyPass } from './safety.js';
 
 export interface ExportExtras {
   notes: Note[];
   mastery: MasteryRecord[];
-  /** user aliases of this project's nodes (user annotations, shown next to the generated names) */
+  /** names the user gave to parts of this project */
   aliases?: NodeAlias[];
-  /** revision metadata for the header and file name (number, commit); optional */
+  /** number and commit of the version, for the header and the file name */
   revision?: RevisionInfo | null;
-  /** override the generated timestamp (tests) */
+  /** what AI wrote about the project, when there is any */
+  ai?: StoredText<'project'> | null;
+  /** override the time of creation (tests) */
   generatedAt?: string;
 }
 
-export function buildExport(ctx: KnowledgeContext, req: ExportRequest, extras: ExportExtras): ExportResponse {
-  const requested = (req.sections ?? []).filter((s): s is ExportSection => ALL_SECTIONS.includes(s));
-  const sections = requested.length ? ALL_SECTIONS.filter((s) => requested.includes(s)) : ALL_SECTIONS.slice();
-  const revision = extras.revision ?? null;
-  const generatedAt = extras.generatedAt ?? new Date().toISOString();
-  const revPart = revision?.number ? `r${revision.number}` : `r-${shortHash(ctx.revisionId, 8)}`;
-  const base = `codeatlas-${slugify(ctx.projectName)}-${revPart}`;
-  const notes = extras.notes.filter((n) => n.projectId === ctx.projectId || !n.projectId);
-  const mastery = extras.mastery;
-  const aliases = aliasIndex(extras.aliases, ctx.projectId);
+const MAX_JSON_SNIPPETS = 40;
 
-  if (req.format === 'mermaid') {
-    const fileName = `${base}.mmd`;
-    const safe = finalSafetyPass(architectureMermaid(ctx.bundle, aliases) + '\n', fileName);
-    return { fileName, mimeType: 'text/plain; charset=utf-8', content: safe.text, includesSnippets: false, revisionId: ctx.revisionId };
-  }
-
-  if (req.format === 'json') {
-    const fileName = `${base}.json`;
-    const data = jsonExport(ctx, sections, req.includeSnippets, notes, mastery, revision, generatedAt, aliases);
-    const acc = { redactions: 0, primary: true };
-    const safeData = deepSafety(data, fileName, acc);
-    return {
-      fileName,
-      mimeType: 'application/json; charset=utf-8',
-      content: JSON.stringify(safeData, null, 2) + '\n',
-      includesSnippets: req.includeSnippets,
-      revisionId: ctx.revisionId,
-    };
-  }
-
-  const fileName = `${base}.md`;
-  const markdown = buildMarkdown({ ctx, sections, includeSnippets: req.includeSnippets, notes, mastery, revision, generatedAt, aliases });
-  const safe = finalSafetyPass(markdown, fileName);
-  return { fileName, mimeType: 'text/markdown; charset=utf-8', content: safe.text, includesSnippets: req.includeSnippets, revisionId: ctx.revisionId };
+/** Changes only when the content of a file changes, so the same code always gives the same brief. */
+export function codeFingerprint(bundle: AnalysisBundle): string {
+  const lines = bundle.inventory.filter((f) => f.status !== 'excluded').map((f) => `${f.path}:${f.sha}`);
+  return createHash('sha256').update(lines.sort().join('\n')).digest('hex').slice(0, 12);
 }
 
-function jsonExport(
-  ctx: KnowledgeContext,
-  sections: ExportSection[],
-  includeSnippets: boolean,
-  notes: Note[],
-  mastery: MasteryRecord[],
-  revision: RevisionInfo | null,
-  generatedAt: string,
-  aliases: AliasIndex,
-): Record<string, unknown> {
-  const b = ctx.bundle;
-  const out: Record<string, unknown> = {
-    format: 'codeatlas-export',
-    formatVersion: 1,
-    project: ctx.projectName,
-    revision: { id: ctx.revisionId, number: revision?.number ?? null, commitSha: revision?.commitSha ?? null, ref: revision?.ref ?? null, label: revision?.label ?? null },
-    generatedAt,
-    analysisVersion: b.analysisVersion,
-    evidenceLegend: EVIDENCE_LEGEND,
-    limitations: limitationsText(b, revisionLabel(ctx.revisionId, revision)),
-    includesSnippets: includeSnippets,
-    sections,
-  };
-  const relevantMastery = mastery.filter((m) => {
-    const p = parseSubjectId(m.subjectId, ctx.projectId);
-    return p.scope === 'concept' || (p.scope === 'project' && p.projectId === ctx.projectId);
+export function buildExport(ctx: KnowledgeContext, req: ExportRequest, extras: ExportExtras): ExportResponse {
+  const revision = extras.revision ?? null;
+  const base = `codeatlas-${slugify(ctx.projectName)}-${revision?.number ? `v${revision.number}` : `v-${shortHash(ctx.revisionId, 8)}`}`;
+  const aliases = aliasIndex(extras.aliases, ctx.projectId);
+  const file = (fileName: string, mimeType: string, text: string, includesSnippets = false): ExportResponse => ({
+    fileName,
+    mimeType: `${mimeType}; charset=utf-8`,
+    content: finalSafetyPass(text, fileName).text,
+    includesSnippets,
+    revisionId: ctx.revisionId,
   });
-  for (const s of sections) {
-    switch (s) {
-      case 'overview':
-        out.overview = b.overview;
-        break;
-      case 'architecture': {
-        const nodes = b.nodes.filter((n) => n.level !== 'A4');
-        const ids = new Set(nodes.map((n) => n.id));
-        out.architecture = { nodes, edges: b.edges.filter((e) => ids.has(e.source) && ids.has(e.target)), note: 'Symbols (A4) omitted; relationships are static, not runtime-observed.' };
-        // user aliases are kept apart from the generated nodes (which keep their generated names)
-        out.userAliases = [...aliases.values()].map((a) => ({
-          ...a,
-          generatedName: b.nodes.find((n) => n.id === a.nodeId)?.name ?? null,
-          label: 'User alias (your own display name, not generated analysis)',
-        }));
-        break;
-      }
-      case 'flows':
-        out.flows = b.flows;
-        out.entryPoints = b.entryPoints;
-        break;
-      case 'concepts':
-        out.concepts = b.conceptInstances.map((i) => ({
-          instance: i,
-          mastery: relevantMastery.find((m) => m.subjectId === i.conceptId) ?? null,
-        }));
-        out.technologies = b.technologies;
-        break;
-      case 'notes':
-        out.notes = notes.map((n) => ({ ...n, author: 'user', label: 'User note (not generated analysis)' }));
-        break;
-      case 'progress':
-        out.progress = relevantMastery;
-        break;
-      case 'coverage': {
-        const groups = new Map<string, string[]>();
-        for (const f of b.inventory.filter((x) => x.status === 'excluded')) {
-          const r = f.reason || 'no reason recorded';
-          groups.set(r, [...(groups.get(r) ?? []), f.path]);
-        }
-        out.coverage = {
-          ledger: b.coverage,
-          exclusions: [...groups.entries()].map(([reason, paths]) => ({ reason, paths: paths.sort() })),
-          issues: b.issues,
-          note: 'Excluded file contents are never included; only paths and reasons.',
-        };
-        break;
-      }
-    }
+
+  if (req.format === 'brief') {
+    const { about, facts, doors, twins, reading, map } = readyInsight(ctx);
+    const { text } = buildBrief({ projectName: ctx.projectName, fingerprint: codeFingerprint(ctx.bundle), about, facts, map, doors, twins, reading, getFileContent: ctx.getFileContent, maxTokens: req.maxTokens });
+    return file(`${base}-brief.md`, 'text/markdown', text);
   }
-  if (includeSnippets) {
-    const snippets: { path: string; startLine: number; endLine: number; revisionId: string; label: string; text: string }[] = [];
-    for (const f of rankFlows(b).slice(0, 20)) {
-      for (const st of primaryPath(f).slice(0, 4)) {
-        if (snippets.length >= 40) break;
-        const ex = sourceExcerpt(b, ctx.getFileContent, st.ref, 15);
-        if (ex && st.ref) snippets.push({ path: st.ref.path, startLine: ex.startLine, endLine: ex.endLine, revisionId: ctx.revisionId, label: `${f.name}: ${st.title}`, text: ex.text });
-      }
-    }
-    out.snippets = snippets;
-  }
-  return out;
+  if (req.format === 'mermaid') return file(`${base}.mmd`, 'text/plain', `${mapMermaid(readyInsight(ctx).map, aliases)}\n`);
+
+  const requested = ALL_SECTIONS.filter((s) => req.sections?.includes(s));
+  const input = {
+    ctx,
+    sections: requested.length ? requested : ALL_SECTIONS,
+    includeSnippets: req.includeSnippets,
+    notes: extras.notes.filter((n) => n.projectId === ctx.projectId || !n.projectId),
+    mastery: extras.mastery,
+    revision,
+    generatedAt: extras.generatedAt ?? new Date().toISOString(),
+    aliases,
+    ai: extras.ai ?? null,
+  };
+  if (req.format === 'markdown') return file(`${base}.md`, 'text/markdown', buildMarkdown(input), req.includeSnippets);
+  const data = deepSafety(jsonExport(input), `${base}.json`, { redactions: 0, primary: true });
+  return { fileName: `${base}.json`, mimeType: 'application/json; charset=utf-8', content: `${JSON.stringify(data, null, 2)}\n`, includesSnippets: req.includeSnippets, revisionId: ctx.revisionId };
+}
+
+/** the brief and the diagram are nothing but facts, so they need a version that has them */
+function readyInsight(ctx: KnowledgeContext): NonNullable<AnalysisBundle['insight']> {
+  if (!ctx.bundle.insight) throw new ApiHttpError(409, 'needs_update', NEEDS_UPDATE, 'Open the project, wait until it has been read again, then try once more.');
+  return ctx.bundle.insight;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// JSON
+// ---------------------------------------------------------------------------------------------------------------
+
+type JsonInput = Parameters<typeof buildMarkdown>[0];
+
+function jsonExport(input: JsonInput): Record<string, unknown> {
+  const { ctx, sections, includeSnippets, revision } = input;
+  const insight = ctx.bundle.insight;
+  const parts: Record<ExportSection, () => Record<string, unknown>> = {
+    overview: () => ({ about: insight?.about ?? null, facts: insight?.facts ?? null, writtenByAi: input.ai?.content ?? null }),
+    architecture: () => ({ map: insight?.map ?? null, ownNames: ownNames(ctx, input.aliases) }),
+    flows: () => ({ doors: insight?.doors ?? null, twinServers: insight?.twins ?? null }),
+    concepts: () => ({ ideas: ctx.bundle.conceptInstances.filter((i) => i.evidence.status === 'source-confirmed').map((i) => ({ conceptId: i.conceptId, refs: i.refs })) }),
+    notes: () => ({ notes: input.notes.map((n) => ({ ...n, author: 'user' })) }),
+    progress: () => ({ progress: ownProgress(input.mastery, ctx.projectId) }),
+    coverage: () => ({ reading: insight?.reading ?? null }),
+  };
+  return {
+    format: 'codeatlas-export',
+    formatVersion: 2,
+    project: ctx.projectName,
+    version: { id: ctx.revisionId, number: revision?.number ?? null, commitSha: revision?.commitSha ?? null, ref: revision?.ref ?? null, label: revision?.label ?? null, fingerprint: codeFingerprint(ctx.bundle) },
+    createdAt: input.generatedAt,
+    analysisVersion: ctx.bundle.analysisVersion,
+    notice: insight ? limitsText(ctx) : [NEEDS_UPDATE, ...limitsText(ctx)],
+    sections,
+    ...Object.assign({}, ...sections.map((s) => parts[s]())),
+    ...(includeSnippets ? { snippets: jsonSnippets(ctx) } : {}),
+  };
+}
+
+/** kept apart from the parts, which keep the names they have in the project */
+function ownNames(ctx: KnowledgeContext, aliases: AliasIndex): Record<string, unknown>[] {
+  return [...aliases.values()].map((a) => ({ nodeId: a.nodeId, ownName: a.alias, note: a.note, nameInProject: ctx.bundle.nodes.find((n) => n.id === a.nodeId)?.name ?? null }));
+}
+
+function jsonSnippets(ctx: KnowledgeContext): Record<string, unknown>[] {
+  const places = (ctx.bundle.insight?.doors ?? []).filter((d) => d.hidden === null).flatMap((d) => d.answeredBy.slice(0, 1).map((a) => ({ label: d.literal, ref: a.ref })));
+  return places
+    .flatMap(({ label, ref }) => {
+      if (ref.line === null) return [];
+      const ex = sourceExcerpt(ctx.bundle, ctx.getFileContent, { revisionId: ctx.revisionId, path: ref.path, startLine: ref.line, endLine: ref.line + SNIPPET_LINES - 1, kind: 'code' }, SNIPPET_LINES);
+      return ex ? [{ path: ref.path, startLine: ex.startLine, endLine: ex.endLine, label, text: ex.text }] : [];
+    })
+    .slice(0, MAX_JSON_SNIPPETS);
 }
