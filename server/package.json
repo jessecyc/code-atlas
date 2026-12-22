@@ -9,12 +9,12 @@
     "start": "tsx src/index.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.21.0",
+    "@anthropic-ai/sdk": "^1.23.0",
     "@codeatlas/shared": "0.1.0",
     "@fastify/multipart": "^10.1.10",
     "@fastify/static": "^11.0.0",
-    "fastify": "^5.12.9",
-    "ignore": "^7.0.17",
+    "fastify": "^5.12.10",
+    "ignore": "^7.0.18",
     "smol-toml": "^1.9.1",
     "typescript": "6.0.3",
     "yaml": "^2.9.1",
