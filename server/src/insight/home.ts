@@ -1,7 +1,6 @@
-/** GET .../home: everything the Overview shows, in one request. Every sentence is put together from stored facts. */
+/** GET .../home: what the project is and what changed, in one request. Every sentence is put together from stored facts. */
 import type { AnalysisBundle, Door, FactRef, FactsSection, GlanceRow, HomeResponse, InventoryFile, ProjectFacts, Quote, ServerFact, TwinServers } from '@codeatlas/shared';
-import { chosenFolderText, count, fileText, howToStartText, isContacted, keptInBrowser, licenseText, mainPorts, needShortText, onlyWhenText, onYourComputer, plainText } from '@codeatlas/shared';
-import type { FactText } from '@codeatlas/shared';
+import { count, howToStartText, isContacted, keptInBrowser, licenseText, mainPorts, needShortText, onlyWhenText, onYourComputer, plainText } from '@codeatlas/shared';
 import { diffBundles } from '../analysis/query.js';
 import { isFolderEntry } from '../analysis/inventory.js';
 import { languageName } from '../analysis/inventory/kinds.js';
@@ -50,7 +49,7 @@ export function firstFiles({ about, doors, facts, files }: NonNullable<AnalysisB
   return picks.filter((p, i) => open.has(p.path) && picks.findIndex((q) => q.path === p.path) === i).slice(0, FIRST_FILES);
 }
 
-export function countByKind(doors: Door[]): HomeResponse['doorCounts'] {
+function countByKind(doors: Door[]): HomeResponse['doorCounts'] {
   const counts: HomeResponse['doorCounts'] = {};
   for (const d of doors) counts[d.kind] = (counts[d.kind] ?? 0) + 1;
   return counts;
@@ -100,11 +99,11 @@ function startRow({ start }: ProjectFacts): Found {
   return { text: `${plainText(main)}${order ? ` The author writes: "${order.text}"` : ''}`, refs: [...startRefs(start), ...(order ? [order.ref] : [])] };
 }
 
-/** The author's first sentence about the order in which files are run, or about what it takes to run them; the Facts page has all of them. */
-export const startNote = ({ notes = [] }: ProjectFacts['start'], about: 'order' | 'needs'): Quote | null => notes.find((n) => n.about === about) ?? null;
+/** The author's first sentence about the order in which files are run, or about what it takes to run them. */
+const startNote = ({ notes = [] }: ProjectFacts['start'], about: 'order' | 'needs'): Quote | null => notes.find((n) => n.about === about) ?? null;
 
 /** the places behind howToStartText: the usual way, and what has to be typed before it */
-export function startRefs({ starts, first = [] }: ProjectFacts['start']): FactRef[] {
+function startRefs({ starts, first = [] }: ProjectFacts['start']): FactRef[] {
   return [...starts.filter((s) => s.main || s.page).map((s) => s.ref), ...first.map((f) => f.ref)];
 }
 
@@ -116,7 +115,6 @@ function needsRow({ start }: ProjectFacts): Found {
   return { text: note ? `${written ? `${written}. ` : ''}The author writes: "${note.text}"` : written, refs: [...start.needs.flatMap((n) => [n.ref, ...(n.canInstall ?? []).map((c) => c.ref)]), ...(note ? [note.ref] : [])] };
 }
 
-/** the ports of the main way to start; the others are on the Facts page */
 function portsRow({ start }: ProjectFacts): Found {
   const ports = mainPorts(start);
   const one = (p: (typeof ports)[number], i: number) => `${i ? 'port' : 'Port'} ${p.port}${p.command && ports.length > 1 ? ` with ${p.command}` : ''}${p.changeWith ? `, unless ${p.changeWith} is set` : ''}`;
@@ -155,25 +153,9 @@ function servicesRow({ services }: ProjectFacts): Found {
 type SavedFile = ProjectFacts['data']['files']['items'][number];
 
 /** Files the project writes: the ones that most of the code works with first, hidden files last. */
-export function savedFiles({ data }: ProjectFacts): SavedFile[] {
+function savedFiles({ data }: ProjectFacts): SavedFile[] {
   const uses = (f: SavedFile) => fileCount([...f.writtenAt, ...f.readAt, ...f.deletedAt]) - (f.place.startsWith('.') ? 100 : 0);
   return data.files.items.filter((f) => f.writtenAt.length > 0).sort((a, b) => uses(b) - uses(a));
-}
-
-/** Sentences about the files it writes, at most `max` of them. A folder the reader can choose is said once, before its files. */
-export function savedFileFacts(facts: ProjectFacts, max: number): { text: FactText; refs: FactRef[] }[] {
-  const shown = savedFiles(facts).slice(0, max);
-  const line = (f: SavedFile) => ({ text: fileText({ ...f, orInside: null }), refs: f.writtenAt.slice(0, 2) });
-  const settings = [...new Set(shown.flatMap((f) => f.orInside ?? []))];
-  return [
-    ...settings.flatMap((name) => {
-      const inside = shown.filter((f) => f.orInside === name);
-      if (inside.length === 1) return [{ text: fileText(inside[0]), refs: inside[0].writtenAt.slice(0, 2) }];
-      const readAt = facts.settings.items.find((s) => s.name === name)?.readAt.slice(0, 1);
-      return [{ text: chosenFolderText(name), refs: readAt ?? inside[0].writtenAt.slice(0, 1) }, ...inside.map(line)];
-    }),
-    ...shown.filter((f) => !f.orInside).map(line),
-  ];
 }
 
 /** "SQLite database (data/app.db); Redis when CACHE is redis; 2 tables; files: data/sessions/*.json; your browser (3 values)" */
@@ -219,7 +201,7 @@ function licenseRow({ shape }: ProjectFacts): Found {
 const MAX_LANGUAGES = 4;
 
 /** "155 files: 53 Python, 38 JavaScript, 25 JSON, 24 Markdown and 15 others"; also counts the files left closed */
-export function madeOfText(inventory: InventoryFile[]): string {
+function madeOfText(inventory: InventoryFile[]): string {
   const files = inventory.filter((f) => !isFolderEntry(f));
   const languages = new Map<string, number>();
   for (const f of files) {
@@ -254,7 +236,7 @@ async function changedSince(app: AppContext, scope: RevisionScope): Promise<Chan
   await app.bundles.load(scope.project.id, before.id);
   const previous = app.bundles.get(scope.project.id, before.id);
   if (!previous) return null;
-  const diff = diffBundles(previous.bundle, bundle, scope.project.id);
+  const diff = diffBundles(previous.bundle, bundle);
   const files = [...diff.files.added, ...diff.files.removed, ...diff.files.changed].filter((path) => !isFolderEntry({ path })).length;
   const changed: Changed = { previousRevisionId: before.id, previousNumber: before.number, files, facts: diff.facts?.length ?? 0 };
   compared.set(bundle, new Map([[before.id, changed]]));

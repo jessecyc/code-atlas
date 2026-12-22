@@ -3,7 +3,7 @@
  * project, its versions, and the way to other projects.
  */
 import { Link, useLocation } from 'react-router-dom';
-import { Bookmark, Check, ChevronsUpDown, FileDown, Flag, GitCompare, NotebookPen, Plus, RefreshCw, Settings2, type LucideIcon } from 'lucide-react';
+import { Check, ChevronsUpDown, Code2, Plus, RefreshCw, Settings2, type LucideIcon } from 'lucide-react';
 import type { ProjectDetailResponse, Revision } from '@codeatlas/shared';
 import { Button } from '../components/Button';
 import { describeSource, isRunning } from '../features/project/format';
@@ -72,11 +72,7 @@ function ThisProject({ data, rev, close }: { data: ProjectDetailResponse; rev: s
       </div>
       {activeRevision ? (
         <ul className="menu-list">
-          <MenuLink to={`${base}/changes`} Icon={GitCompare} label="What changed" close={close} />
-          <MenuAction Icon={Bookmark} label="Save this place" onClick={run('save')} />
-          <MenuLink to={`${base}/saved`} Icon={NotebookPen} label="Saved places and notes" close={close} />
-          <MenuAction Icon={FileDown} label="Brief and report" onClick={run('download')} />
-          <MenuAction Icon={Flag} label="Note a mistake" onClick={run('mistake')} />
+          <MenuLink to={`${base}/code`} Icon={Code2} label="Code" close={close} />
           <MenuLink to={`${base}/settings`} Icon={Settings2} label="Project settings" close={close} />
         </ul>
       ) : null}

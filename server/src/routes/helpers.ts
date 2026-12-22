@@ -3,16 +3,13 @@
  * revision belonging to another project is always a 404, never a leak.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import type { Concept, ConceptSummary, MasteryRecord, NavTarget, Project } from '@codeatlas/shared';
-import { getConcept } from '../knowledge/index.js';
+import { z } from 'zod';
+import type { Project } from '@codeatlas/shared';
 import type { RevisionRow } from '../db/index.js';
 import type { IndexedBundle } from '../services/bundles.js';
-import { buildKnowledgeContext, type ContextOptions } from '../services/knowledge-context.js';
 import type { AppContext } from '../services/types.js';
-import type { KnowledgeContext } from '../explain/types.js';
 import { ApiHttpError, parse } from './errors.js';
 import { idParam } from './schemas.js';
-import { z } from 'zod';
 
 export interface RevisionScope {
   project: Project;
@@ -34,7 +31,7 @@ export function projectFromParams(app: AppContext, req: FastifyRequest): Project
 }
 
 /** resolve ':rev' (a revision id or the literal 'active') inside the project */
-export function resolveRevision(app: AppContext, project: Project, rev: string): RevisionRow {
+function resolveRevision(app: AppContext, project: Project, rev: string): RevisionRow {
   if (rev === 'active') {
     if (!project.activeRevisionId) {
       throw new ApiHttpError(
@@ -52,23 +49,8 @@ export function resolveRevision(app: AppContext, project: Project, rev: string):
   return r;
 }
 
-/** project + revision + indexed bundle; 409 when the revision has no completed analysis */
-export function requireAnalysis(app: AppContext, project: Project, rev: string): RevisionScope {
-  const revision = resolveRevision(app, project, rev);
-  const entry = app.bundles.get(project.id, revision.id);
-  if (!entry) {
-    throw new ApiHttpError(
-      409,
-      'revision_not_ready',
-      `Version ${revision.number} has not been read yet.`,
-      'Wait until that has finished, or try again.',
-    );
-  }
-  return { project, revision, entry };
-}
-
 /** project routes that work without the analysis result */
-const WITHOUT_ANALYSIS = /^\/api\/projects\/:id(\/(jobs|refresh|ai)\b|\/revisions\/:rev$|$)/;
+const WITHOUT_ANALYSIS = /^\/api\/projects\/:id(\/(jobs|refresh|ai)\b|\/revisions\/:rev(\/ai)?$|$)/;
 
 /**
  * Reads the result a request needs into memory before its route runs, in small steps: the result of a big project
@@ -87,80 +69,24 @@ export function registerAnalysisPreload(server: FastifyInstance, app: AppContext
 
 const scopeParams = z.object({ id: idParam, rev: idParam });
 
-export function revisionScope(app: AppContext, req: FastifyRequest): RevisionScope {
+/** the project and version of the address, for what does not need the analysis result */
+export function revisionFromParams(app: AppContext, req: FastifyRequest): Pick<RevisionScope, 'project' | 'revision'> {
   const { id, rev } = parse(scopeParams, req.params, 'params');
   const project = requireProject(app, id);
-  return requireAnalysis(app, project, rev);
+  return { project, revision: resolveRevision(app, project, rev) };
 }
 
-export function knowledgeContext(app: AppContext, scope: RevisionScope, opts?: ContextOptions): KnowledgeContext {
-  return buildKnowledgeContext(app, scope.project, scope.revision, scope.entry, opts);
-}
-
-/** active revision scope or null (used by workspace views that degrade gracefully) */
-export function activeScope(app: AppContext, project: Project): RevisionScope | null {
-  if (!project.activeRevisionId) return null;
-  const revision = app.repos.projects.getRevision(project.id, project.activeRevisionId);
-  if (!revision) return null;
+/** project + revision + indexed bundle; 409 when the revision has no completed analysis */
+export function revisionScope(app: AppContext, req: FastifyRequest): RevisionScope {
+  const { project, revision } = revisionFromParams(app, req);
   const entry = app.bundles.get(project.id, revision.id);
-  return entry ? { project, revision, entry } : null;
-}
-
-// ---------------------------------------------------------------- concepts
-
-export function safeConcept(id: string): Concept | undefined {
-  try {
-    return getConcept(id);
-  } catch {
-    return undefined;
+  if (!entry) {
+    throw new ApiHttpError(
+      409,
+      'revision_not_ready',
+      `Version ${revision.number} has not been read yet.`,
+      'Wait until that has finished, or try again.',
+    );
   }
-}
-
-export function conceptSummary(c: Concept): ConceptSummary {
-  return { id: c.id, name: c.name, category: c.category, summary: c.summary, prerequisites: [...(c.prerequisites ?? [])] };
-}
-
-export function summaryOf(id: string): ConceptSummary | null {
-  const c = safeConcept(id);
-  return c ? conceptSummary(c) : null;
-}
-
-export function masteryIndex(records: MasteryRecord[]): Map<string, MasteryRecord> {
-  return new Map(records.map((m) => [m.subjectId, m]));
-}
-
-// ---------------------------------------------------------------- stale targets
-
-/** does a navigation target still exist in the given (active) analysis? */
-export function targetExists(entry: IndexedBundle | null, target: NavTarget | null): boolean {
-  if (!target) return true;
-  switch (target.type) {
-    case 'home':
-    case 'coverage':
-      return true;
-    case 'concept':
-      return safeConcept(target.conceptId) !== undefined;
-    default:
-      break;
-  }
-  if (!entry) return false;
-  const { ix, bundle } = entry;
-  switch (target.type) {
-    case 'node':
-      return ix.nodeById.has(target.nodeId);
-    case 'edge':
-      return ix.edgeById.has(target.edgeId);
-    case 'flow': {
-      const f = ix.flowById.get(target.flowId);
-      if (!f) return false;
-      return !target.stepId || f.steps.some((s) => s.id === target.stepId);
-    }
-    case 'code': {
-      const file = bundle.inventory.find((f) => f.path === target.path);
-      if (!file) return false;
-      if (target.startLine && file.lines && target.startLine > file.lines) return false;
-      return true;
-    }
-  }
-  return true;
+  return { project, revision, entry };
 }

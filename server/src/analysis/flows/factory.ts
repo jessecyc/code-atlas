@@ -23,7 +23,7 @@ import { isPageOpening } from '../build/entrypoints.js';
 import { resourceForMessaging } from '../resources.js';
 import { AddressNames } from './address-names.js';
 import { assembleFlow, type BuiltFlow } from './assemble.js';
-import { cleanConcepts, isBuiltinRoot } from './classify.js';
+import { isBuiltinRoot } from './classify.js';
 import { effectSentence, reachOf, type Reach } from './effects.js';
 import { ParsedFactProvider } from './facts-parsed.js';
 import { GraphContext } from './graph-context.js';
@@ -325,12 +325,6 @@ export class FlowFactory {
     const trigger = this.triggerStep(sg, ep, {
       title: `Receive ${label}`,
       description: `The ${framework === 'http' ? 'HTTP server' : capitalize(framework)} route registered at ${ep.ref.path}:${ep.ref.startLine ?? '?'} handles ${label} by running ${where}.`,
-      concepts: cleanConcepts([
-        'rest-api',
-        'http',
-        framework === 'express' ? 'express-framework' : null,
-        ['flask', 'fastapi', 'django', 'aiohttp'].includes(framework) ? 'python-web-frameworks' : null,
-      ]),
     });
     const preconditions = this.runMiddleware(sg, ep);
     if (!body && route && this.sharesHandler(route, ep.ref.path)) {
@@ -351,7 +345,6 @@ export class FlowFactory {
         nodeId: this.graph.nodeFor(scope.symbol?.id ?? null, scope.path),
         componentId: this.graph.componentOf(scope.path),
         ref: endRef,
-        concepts: cleanConcepts(['http']),
         evidence: { status: 'inferred', method: 'heuristic', refs: [endRef], rationale: 'Assumed end of the request handler; no response call found.' },
       });
     }
@@ -414,7 +407,6 @@ export class FlowFactory {
         : isAuth
           ? `Check authentication (${name} middleware)`
           : `Run the ${name} middleware`;
-    const concepts = cleanConcepts(['middleware', isValid ? 'input-validation' : null, isAuth ? 'authentication' : null]);
     const site = this.ref(ep.ref.path, line, line);
     if (scope) {
       const step = sg.primary({
@@ -424,7 +416,6 @@ export class FlowFactory {
         nodeId: this.graph.nodeFor(scope.symbol?.id ?? null, scope.path),
         componentId: this.graph.componentOf(scope.path),
         ref: this.ref(scope.path, scope.startLine, scope.endLine, scope.qualifiedName),
-        concepts,
         evidence: { status: 'source-confirmed', method: 'deterministic', refs: [site, this.ref(scope.path, scope.startLine, scope.endLine)] },
       });
       this.walker(sg, 'server', ep.id, MIDDLEWARE_STEPS).walk({ scopeId: scope.id, frameStepId: step.id });
@@ -441,7 +432,6 @@ export class FlowFactory {
       nodeId: this.triggerNode(ep),
       componentId: this.graph.componentOf(ep.ref.path),
       ref: site,
-      concepts,
       evidence: library
         ? { status: 'source-confirmed', method: 'deterministic', refs: [site], rationale: 'Middleware registration found; implementation is external.' }
         : { status: 'unknown', method: 'deterministic', refs: [site], rationale: 'Middleware definition not resolved.' },
@@ -464,12 +454,10 @@ export class FlowFactory {
     const element = uh?.element ?? null;
     const sg = new StepGraph();
     const walker = this.walker(sg, 'client', ep.id);
-    const jsx = /\.(jsx|tsx)$/.test(ep.ref.path);
     const triggerText = uh?.label ? labelTrigger(event, uh.label) : uiTriggerSentence(event, element);
     const trigger = this.triggerStep(sg, ep, {
       title: triggerText,
       description: `A "${event}" listener${element ? ` on \`${element}\`` : ''} registered at ${ep.ref.path}:${ep.ref.startLine ?? '?'} runs \`${scope.qualifiedName}\`.`,
-      concepts: cleanConcepts(['dom-and-events', jsx ? 'react-components' : null]),
     });
     walker.walk({ scopeId: scope.id, frameStepId: trigger.id, inferred: h.inferred, window: h.window });
     const stitched = sg.steps.some((s) => s.kind === 'request') && sg.steps.some((s) => s.title.startsWith('Server receives'));
@@ -509,7 +497,6 @@ export class FlowFactory {
       side: 'other',
       triggerTitle: `Operator runs \`${ep.name}\``,
       triggerDescription: `Command \`${name}\` (${cmd?.framework ?? 'command line'}) is registered at ${ep.ref.path}:${ep.ref.startLine ?? '?'}.`,
-      concepts: ['cli-applications'],
       name: ep.name,
       technicalName: `cli: ${name}`,
       category: 'cli',
@@ -526,7 +513,6 @@ export class FlowFactory {
       side: 'server',
       triggerTitle: `Start ${base}`,
       triggerDescription: `\`${ep.ref.path}\` is run as a program (${ep.kind === 'script' ? 'script' : 'main module'}).`,
-      concepts: [],
       name: ep.name,
       technicalName: `${ep.kind}: ${ep.ref.path}`,
       category: 'startup',
@@ -543,7 +529,6 @@ export class FlowFactory {
       side: 'other',
       triggerTitle: `Run the notebook ${base} top to bottom`,
       triggerDescription: `Notebook \`${ep.ref.path}\`; cells are assumed to run in order (execution order is not recorded in source).`,
-      concepts: [],
       name: base,
       technicalName: `notebook: ${ep.ref.path}`,
       category: 'pipeline',
@@ -573,7 +558,6 @@ export class FlowFactory {
       side: 'other',
       triggerTitle: `Scheduler runs ${code(name)}${job?.schedule ? ` (${job.schedule})` : ''}`,
       triggerDescription: `Job \`${name}\` (${job?.framework ?? 'scheduler'})${job?.schedule ? ` scheduled as \`${job.schedule}\`` : ''} is registered at ${ep.ref.path}:${ep.ref.startLine ?? '?'}.`,
-      concepts: ['workflow-orchestration'],
       name: job?.schedule ? `${name} (${job.schedule})` : name,
       technicalName: `job: ${name}${job?.schedule ? ` (${job.schedule})` : ''}`,
       category: 'job',
@@ -595,7 +579,6 @@ export class FlowFactory {
         side: 'other',
         triggerTitle: `Message arrives on ${channel}`,
         triggerDescription: `A ${res?.name ?? 'message broker'} consumer for ${channel} is set up at ${ep.ref.path}:${fact?.line ?? ep.ref.startLine ?? '?'}; it runs whenever a message is delivered, independently of the producer.`,
-        concepts: ['message-brokers', 'event-driven-architecture', 'asynchronous-programming'],
         name: fact?.channel ? `Messages on "${fact.channel}"` : 'Incoming messages',
         technicalName: `consume: ${fact?.channel ?? '?'} (${fact?.via ?? 'messaging'})`,
         category: 'event',
@@ -613,7 +596,6 @@ export class FlowFactory {
       side: 'server' | 'client' | 'other';
       triggerTitle: string;
       triggerDescription: string;
-      concepts: string[];
       name: string;
       technicalName: string;
       category: Flow['category'];
@@ -625,7 +607,7 @@ export class FlowFactory {
     const { scope } = h;
     const sg = new StepGraph();
     const walker = this.walker(sg, o.side, ep.id);
-    const trigger = this.triggerStep(sg, ep, { title: o.triggerTitle, description: o.triggerDescription, concepts: cleanConcepts(o.concepts) });
+    const trigger = this.triggerStep(sg, ep, { title: o.triggerTitle, description: o.triggerDescription });
     walker.walk({ scopeId: scope.id, frameStepId: trigger.id, inferred: h.inferred, window: h.window, fromLine, skipLines: fromLine ? [fromLine] : undefined });
     const built = assembleFlow(
       {
@@ -664,7 +646,6 @@ export class FlowFactory {
     const fileNode = this.graph.nodeFor(null, file.path);
     const comp = this.graph.componentOf(file.path);
     const dagRef = this.ref(file.path, dag.line ?? ep?.ref.startLine, dag.line ?? ep?.ref.startLine);
-    const etl = dag.tasks.some((t) => /extract|transform|load|ingest/i.test(t.id));
     const trigger = sg.primary({
       title: `Scheduler starts the ${dag.dagId} DAG${dag.schedule ? ` (${dag.schedule})` : ''}`,
       description: `Airflow DAG \`${dag.dagId}\` defined in ${file.path}${dag.line ? `:${dag.line}` : ''}. Airflow runs each task once its upstream tasks have succeeded; tasks without a dependency between them may run in parallel.`,
@@ -672,7 +653,6 @@ export class FlowFactory {
       nodeId: ep ? this.triggerNode(ep) : fileNode,
       componentId: comp,
       ref: dagRef,
-      concepts: cleanConcepts(['workflow-orchestration', etl ? 'etl-pipelines' : null]),
       evidence: { status: 'source-confirmed', method: 'deterministic', refs: [dagRef], rationale: 'DAG definition found in source.' },
     });
     const ids = dag.tasks.map((t) => t.id);
@@ -717,7 +697,6 @@ export class FlowFactory {
         nodeId: scope ? this.graph.nodeFor(scope.symbol?.id ?? null, scope.path) : fileNode,
         componentId: scope ? this.graph.componentOf(scope.path) : comp,
         ref: taskRef,
-        concepts: cleanConcepts(['workflow-orchestration']),
         evidence: task
           ? { status: 'source-confirmed', method: 'deterministic', refs: [taskRef, ...(scope ? [this.ref(scope.path, scope.startLine, scope.endLine)] : [])] }
           : { status: 'unknown', method: 'deterministic', refs: [dagRef], rationale: 'Task referenced but not defined in the parsed facts.' },
@@ -780,7 +759,6 @@ export class FlowFactory {
       nodeId: fileNode,
       componentId: comp,
       ref: gRef,
-      concepts: cleanConcepts(['agent-orchestration-graphs', 'ai-agents', 'graphs-and-graph-theory']),
       evidence: { status: 'source-confirmed', method: 'deterministic', refs: [gRef], rationale: 'Graph definition found in source.' },
     });
     // `self.plan` is a method of the class the graph is put together in
@@ -802,7 +780,6 @@ export class FlowFactory {
           nodeId: fileNode,
           componentId: comp,
           ref: gRef,
-          concepts: [],
           evidence: { status: 'source-confirmed', method: 'deterministic', refs: [gRef] },
         }).id;
       }
@@ -820,7 +797,6 @@ export class FlowFactory {
         nodeId: res ? this.graph.nodeFor(res.scope.symbol?.id ?? null, res.scope.path) : fileNode,
         componentId: res ? this.graph.componentOf(res.scope.path) : comp,
         ref: nRef,
-        concepts: cleanConcepts(['agent-orchestration-graphs']),
         evidence: res?.inferred
           ? { status: 'inferred', method: 'heuristic', refs: [nRef], rationale: 'Node function matched by name.' }
           : { status: 'source-confirmed', method: 'deterministic', refs: [nRef] },
@@ -877,7 +853,6 @@ export class FlowFactory {
         nodeId: router ? this.graph.nodeFor(router.scope.symbol?.id ?? null, router.scope.path) : fileNode,
         componentId: router ? this.graph.componentOf(router.scope.path) : comp,
         ref: rRef,
-        concepts: cleanConcepts(['agent-orchestration-graphs']),
         evidence: { status: 'source-confirmed', method: 'deterministic', refs: [rRef], rationale: 'Conditional edge declared in the graph definition.' },
       });
       decisionOrder.push(decision.id);

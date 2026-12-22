@@ -10,7 +10,7 @@ import { api, errorMessage, getJson, postJson } from '../../lib/api';
 import { agoText, count, READING_STEPS, readingTimeText, STATUS_WORDS } from '../../lib/words';
 import { Button } from '../../components/Button';
 import { ErrorState, Notice, Status } from '../../components/feedback';
-import { Breakable } from '../flow/Breakable';
+import { Breakable } from '../../components/Breakable';
 import { isRunning } from './format';
 import './project.css';
 
@@ -206,7 +206,7 @@ function JobWarnings({ job }: { job: AnalysisJob }) {
           </li>
         ))}
       </ul>
-      {warnings.length > MAX_WARNINGS ? <p className="small muted">The other {warnings.length - MAX_WARNINGS} are listed under Facts, What was read.</p> : null}
+      {warnings.length > MAX_WARNINGS ? <p className="small muted">The other {warnings.length - MAX_WARNINGS} are not shown here.</p> : null}
     </details>
   );
 }

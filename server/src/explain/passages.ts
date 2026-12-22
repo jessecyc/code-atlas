@@ -3,8 +3,8 @@
  * decides which code the model gets to read, and the model can ask for more.
  */
 import type { Door, FileClass } from '@codeatlas/shared';
-import type { SlotContext } from '../ai/slots/types.js';
-import type { Span } from '../ai/slots/material.js';
+import type { AiContext } from '../ai/context.js';
+import type { Span } from '../ai/material.js';
 import { ext } from '../analysis/query/ext-index.js';
 
 interface Term {
@@ -77,7 +77,7 @@ interface Place extends Span {
   score: number;
 }
 
-export function findPassages(ctx: SlotContext, contents: ReadonlyMap<string, string>, terms: Term[], max: number): Span[] {
+export function findPassages(ctx: AiContext, contents: ReadonlyMap<string, string>, terms: Term[], max: number): Span[] {
   const files = [...contents].flatMap(([path, text]) => {
     const factor = CLASS_FACTOR[ctx.source.file(path)?.fileClass ?? 'other'];
     return factor ? [searched(path, factor, text)] : [];
@@ -157,7 +157,7 @@ function bestPlaces(file: SearchedFile, hits: Map<number, Set<Term>>, terms: Ter
 const sum = (terms: Term[]): number => terms.reduce((n, t) => n + t.weight, 0);
 
 /** The smallest function around the middle of the place, when it is short enough to be shown completely. */
-function wholeFunction(ctx: SlotContext, { path, from, to }: Place): Span {
+function wholeFunction(ctx: AiContext, { path, from, to }: Place): Span {
   const middle = (from + to) / 2;
   const [enclosing] = (ext(ctx.scope.entry.ix).symbolsByPath.get(path) ?? [])
     .filter((s) => s.startLine <= middle && s.endLine >= middle && s.endLine - s.startLine < WHOLE_FUNCTION_LINES)

@@ -57,7 +57,7 @@ export function DeleteProjectDialog({ project, open, onClose }: { project: Proje
         </>
       }
     >
-      <p>CodeAtlas deletes its copy of the files, everything it found in them, and your notes, saved places, questions and progress for this project. This cannot be undone.</p>
+      <p>CodeAtlas deletes its copy of the files, everything it found in them, all versions, and your questions with their answers. This cannot be undone.</p>
       <p>Your own folder, ZIP file or repository stays as it is.</p>
       {project.aiConsent ? <p>Texts that were already sent to Anthropic cannot be called back from here.</p> : null}
       {remove.error ? <ErrorState title="The project could not be deleted" {...errorMessage(remove.error)} /> : null}

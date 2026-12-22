@@ -17,7 +17,6 @@
  *   ep:<kind>:<path>#<name>   entry point
  *   flow:<slug>               flow
  *   tech:<slug>               technology
- *   concept:<slug>            concept (library-wide, not project-specific)
  *   edge ids:                 <kind>|<source>|<target>
  */
 
@@ -115,8 +114,6 @@ export interface Project {
   aiConsent: boolean;
   /** e.g. ["TypeScript", "Express", "SQLite"] */
   stackSummary: string[];
-  /** learning progress summary 0..1 (demonstrated concepts / tracked concepts) */
-  learningProgress: number;
   /** last viewed location inside the app (for "resume") */
   lastView: string | null;
 }
@@ -362,8 +359,6 @@ export interface ArchNode {
   tags: string[];
   /** technology ids used by this node */
   technologies: string[];
-  /** concept ids relevant to this node */
-  concepts: string[];
   /** files belonging to this node (for A1/A2/A3) */
   files: string[];
   /** symbol ids belonging to this node (A3 files) */
@@ -507,7 +502,6 @@ export interface FlowStep {
   substeps: string[];
   /** true when this step only exists inside an expanded parent */
   isSubstep: boolean;
-  concepts: string[];
   evidence: Evidence;
 }
 
@@ -562,7 +556,7 @@ export interface Flow {
 }
 
 // ---------------------------------------------------------------------------
-// Technologies and concepts (BRD FR-11)
+// Technologies (BRD FR-11)
 // ---------------------------------------------------------------------------
 
 export type TechCategory =
@@ -593,81 +587,11 @@ export interface TechnologyInstance {
   declaredIn: SourceRef[];
   usageSites: SourceRef[];
   nodeIds: string[];
-  conceptIds: string[];
   /** "declared but not referenced", "referenced but not declared", ... */
   notes: string[];
 }
 
 export type Depth = 0 | 1 | 2 | 3 | 4 | 5;
-
-export type ConceptCategory =
-  | 'language'
-  | 'web'
-  | 'backend'
-  | 'frontend'
-  | 'data'
-  | 'database'
-  | 'ai-ml'
-  | 'statistics'
-  | 'distributed-systems'
-  | 'devops'
-  | 'security'
-  | 'testing'
-  | 'programming-fundamentals'
-  | 'math'
-  | 'architecture';
-
-export interface ConceptReference {
-  title: string;
-  url: string;
-  /** official docs vs other reliable reference */
-  kind: 'official' | 'reference';
-}
-
-export interface Concept {
-  id: string;
-  name: string;
-  aliases: string[];
-  category: ConceptCategory;
-  /** one-line definition */
-  summary: string;
-  /** general-knowledge depth content (markdown). Missing depth => not meaningful (see depthNotes) */
-  depths: Partial<Record<Depth, string>>;
-  /** explanation when a depth is not meaningful for this concept */
-  depthNotes?: Partial<Record<Depth, string>>;
-  prerequisites: string[];
-  related: string[];
-  alternatives: string[];
-  misconceptions: string[];
-  tradeoffs: string[];
-  failureModes: string[];
-  references: ConceptReference[];
-  /** curated multiple-choice checks, general knowledge */
-  checks: ConceptCheck[];
-  source: 'curated' | 'ai';
-}
-
-export interface ConceptCheck {
-  id: string;
-  prompt: string;
-  options: string[];
-  /** index into options */
-  answerIndex: number;
-  explanation: string;
-  depth: Depth;
-}
-
-/** Project-specific application of a concept */
-export interface ConceptInstance {
-  conceptId: string;
-  revisionId: string;
-  /** how this concept appears in this project (repo-specific, evidence-backed) */
-  role: string;
-  nodeIds: string[];
-  technologyIds: string[];
-  refs: SourceRef[];
-  evidence: Evidence;
-}
 
 // ---------------------------------------------------------------------------
 // Overview and lenses
@@ -715,7 +639,6 @@ export interface AnalysisBundle {
   entryPoints: EntryPoint[];
   flows: Flow[];
   technologies: TechnologyInstance[];
-  conceptInstances: ConceptInstance[];
   coverage: CoverageLedger;
   overview: ProjectOverview;
   lenses: LensAvailability[];
@@ -764,7 +687,7 @@ export interface DataModelFacts {
 }
 
 // ---------------------------------------------------------------------------
-// Navigation targets (used by answers, saved places, notes and reports of mistakes)
+// Navigation targets (used by search results, answers, and what was kept with an earlier CodeAtlas)
 // ---------------------------------------------------------------------------
 
 export type NavTarget =
@@ -777,97 +700,22 @@ export type NavTarget =
   | { type: 'home' };
 
 // ---------------------------------------------------------------------------
-// Learner profile, learning, mastery (BRD FR-12 .. FR-14)
+// How texts are written for the reader (BRD FR-12)
 // ---------------------------------------------------------------------------
 
 export type ExplanationStyle = 'analogy' | 'balanced' | 'formal';
 
 export type UiLanguage = 'en' | 'zh-Hant';
 
-/** An older CodeAtlas stored more about the reader (goals, familiarity); those values stay in the database, unread. */
+/** An older CodeAtlas stored more about the reader (goals, familiarity, depths per topic); those values stay in the database, unread. */
 export interface LearnerProfile {
   /** global starting depth */
   globalDepth: Depth;
-  /** domain (ConceptCategory) -> depth override */
-  domainDepth: Partial<Record<ConceptCategory, Depth>>;
-  /** concept id -> depth override (highest precedence after per-explanation choice) */
-  conceptDepth: Record<string, Depth>;
   /** project id -> depth override */
   projectDepth: Record<string, Depth>;
   style: ExplanationStyle;
   language: UiLanguage;
   updatedAt: string;
-}
-
-export type MasteryState = 'not-explored' | 'explored' | 'self-reported' | 'practiced' | 'demonstrated' | 'needs-review';
-
-export interface MasteryRecord {
-  /** concept id or "project:<projectId>:<nodeId|flowId>" for project-specific mastery */
-  subjectId: string;
-  projectId: string | null;
-  state: MasteryState;
-  /** human-readable assessment basis: "Correct answers on 2 deterministic checks" */
-  basis: string;
-  attempts: number;
-  correct: number;
-  updatedAt: string;
-  /** revision the evidence belongs to (project-specific mastery) */
-  revisionId: string | null;
-  /** spaced review: when this subject is next due for a short review (ISO), null when not scheduled */
-  nextReviewAt?: string | null;
-  /** spaced review: current interval in days (grows after successful reviews) */
-  reviewIntervalDays?: number | null;
-}
-
-/** A user-defined display name for an architecture node (never changes code or generated facts). */
-export interface NodeAlias {
-  projectId: string;
-  nodeId: string;
-  alias: string;
-  /** optional user note explaining the alias */
-  note: string | null;
-  createdAt: string;
-  updatedAt: string;
-  /** always 'user' — aliases are user annotations, distinct from generated/source facts */
-  author: 'user';
-}
-
-/** a question of the library with one right answer, or "say it in your own words" (AI feedback) */
-export type CheckKind = 'multiple-choice' | 'self-explain';
-
-/** Client-visible check (answer never included) */
-export interface PracticeCheck {
-  id: string;
-  kind: CheckKind;
-  prompt: string;
-  options?: string[];
-  hints: string[];
-  conceptId?: string;
-  /** evaluation method disclosed to the user */
-  evaluation: 'deterministic' | 'ai-graded';
-  depth: Depth;
-}
-
-export interface CheckAnswer {
-  /** multiple-choice: option index */
-  optionIndex?: number;
-  /** self-explain: the reader's own words */
-  text?: string;
-}
-
-export interface CheckResult {
-  checkId: string;
-  correct: boolean | null;
-  /** null for ungraded/self-assessed */
-  score: number | null;
-  feedback: string;
-  /** misconception correction, if any */
-  misconception?: string;
-  evidence: SourceRef[];
-  evaluation: PracticeCheck['evaluation'];
-  /** disclosed uncertainty for AI/rubric grading */
-  uncertainty?: string;
-  mastery: MasteryRecord | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -887,8 +735,7 @@ export type ExplainSubject =
   | { type: 'node'; nodeId: string }
   | { type: 'edge'; edgeId: string }
   | { type: 'flow-step'; flowId: string; stepId: string }
-  | { type: 'code'; path: string; startLine: number; endLine: number }
-  | { type: 'concept'; conceptId: string };
+  | { type: 'code'; path: string; startLine: number; endLine: number };
 
 export type ExplainVariant = 'default' | 'simpler' | 'deeper' | 'concrete' | 'formal' | 'shorter' | 'math' | 'line-by-line';
 
@@ -901,11 +748,9 @@ export interface Explanation {
   blocks: AnswerBlock[];
   /** navigation jumps relevant to this explanation */
   jumps: { label: string; target: NavTarget }[];
-  /** prerequisite concepts to open */
-  prerequisites: string[];
-  /** 'ai' when a model produced it; 'offline' when composed from analysis facts and curated content */
+  /** 'offline': kept from an earlier CodeAtlas, put together without a model */
   mode: 'ai' | 'offline';
-  /** honest note about mode, e.g. "Composed from static analysis facts; no AI model was used." */
+  /** which model wrote it, and whether the code has changed since */
   modeNote: string;
   cached: boolean;
   revisionId: string;
@@ -920,6 +765,7 @@ export type AskScope =
   | { type: 'edge'; edgeId: string }
   | { type: 'flow'; flowId: string; stepId?: string }
   | { type: 'code'; path: string; startLine?: number; endLine?: number }
+  /** only in conversations of an earlier CodeAtlas */
   | { type: 'concept'; conceptId: string };
 
 export interface Answer {
@@ -940,78 +786,6 @@ export interface Answer {
 }
 
 // ---------------------------------------------------------------------------
-// Personal workspace (BRD FR-18)
-// ---------------------------------------------------------------------------
-
-export interface Bookmark {
-  id: string;
-  projectId: string;
-  revisionId: string;
-  label: string;
-  target: NavTarget;
-  /** app-internal URL to restore the exact view */
-  url: string;
-  createdAt: string;
-  /** computed: target no longer exists in the active revision */
-  stale?: boolean;
-}
-
-export interface Note {
-  id: string;
-  projectId: string;
-  revisionId: string;
-  target: NavTarget | null;
-  body: string;
-  createdAt: string;
-  updatedAt: string;
-  stale?: boolean;
-  /** user annotation, never mixed with generated facts */
-  author: 'user';
-}
-
-export interface Feedback {
-  id: string;
-  projectId: string;
-  revisionId: string;
-  target: NavTarget | null;
-  kind: 'inaccurate' | 'missing' | 'confusing' | 'reanalyze' | 'other';
-  message: string;
-  sourcePointer: { path: string; startLine?: number; endLine?: number } | null;
-  status: 'open' | 'reviewed' | 'resolved';
-  createdAt: string;
-}
-
-// ---------------------------------------------------------------------------
-// Revision diff (BRD FR-17, P1)
-// ---------------------------------------------------------------------------
-
-export interface RevisionDiff {
-  projectId: string;
-  fromRevisionId: string;
-  toRevisionId: string;
-  files: { added: string[]; removed: string[]; changed: string[] };
-  nodes: { added: string[]; removed: string[]; changed: string[] };
-  edges: { added: string[]; removed: string[] };
-  flows: { added: string[]; removed: string[]; changed: string[] };
-  technologies: { added: string[]; removed: string[] };
-  entryPoints: { added: string[]; removed: string[] };
-  /** concepts newly relevant in the new revision */
-  newConcepts: string[];
-  /** mastery records flagged needs-review because linked entities changed */
-  reviewFlags: { subjectId: string; reason: string }[];
-  /** possible renames (uncertain) */
-  possibleRenames: { from: string; to: string; similarity: number }[];
-  summary: string[];
-  /** facts that appeared, disappeared or changed (both versions read by analysis version 2 or later) */
-  facts?: import('./insight.js').FactChange[];
-  /**
-   * the two versions were read by different versions of CodeAtlas: only their files are compared, because parts, steps
-   * and ideas may differ only in how they were read (facts, nodes, edges, flows, ideas and review flags are left empty)
-   */
-  readByOtherCodeAtlas?: boolean;
-}
-
-// ---------------------------------------------------------------------------
 // Settings, AI provider, usage (BRD sections 16, 17)
 // ---------------------------------------------------------------------------
 
@@ -1026,8 +800,6 @@ export interface AiSettings {
   credentialSource: 'env' | 'settings' | 'none';
   /** USD cap for estimated spend per calendar month; null = no cap (still metered) */
   monthlySpendCapUsd: number | null;
-  /** max AI calls during one analysis job */
-  maxCallsPerAnalysis: number;
   /** user acknowledged the data-handling disclosure */
   disclosureAccepted: boolean;
   /** can AI be used, and what is the next step (for the app as a whole; a project's own answer is in AiStateResponse) */

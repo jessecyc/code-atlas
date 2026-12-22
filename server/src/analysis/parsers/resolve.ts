@@ -317,6 +317,3 @@ export function pythonPackageName(module: string): string {
   return PY_STDLIB.has(top) ? `python:${top}` : top;
 }
 
-export function isPythonStdlib(module: string): boolean {
-  return PY_STDLIB.has(module.split('.')[0]);
-}

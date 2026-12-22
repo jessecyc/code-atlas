@@ -6,7 +6,6 @@
  *   <ExplainPanel projectId={projectId} rev={rev} subject={{ type: 'node', nodeId }} title="Explain this part" />
  */
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { LEVEL_DEPTH, TEXT_LEVELS, type AiAccessInfo, type ExplainRequest, type ExplainResponse, type ExplainSubject, type ExplainVariant, type TextLevel } from '@codeatlas/shared';
 import { Button, ErrorState, LevelSwitch, Skeleton } from '../../components/ui';
@@ -15,7 +14,6 @@ import { useTextLevel } from '../../lib/hooks';
 import { dayText } from '../../lib/words';
 import { AiLocked, AiMark } from '../ai/AiSlot';
 import { useAiState } from '../ai/aiState';
-import { useConceptHref, useConceptNames } from '../concept/links';
 import { AiCouldNotTell, AiStatements, quotesLeftOut } from './AiStatements';
 import './ask.css';
 
@@ -46,8 +44,6 @@ function subjectKey(s: ExplainSubject): string {
       return `step|${s.flowId}|${s.stepId}`;
     case 'code':
       return `code|${s.path}|${s.startLine}|${s.endLine}`;
-    case 'concept':
-      return `concept|${s.conceptId}`;
   }
 }
 
@@ -146,8 +142,6 @@ function NotExplained({ title, error, onRetry }: { title: string; error: unknown
 }
 
 function Explanation({ data }: { data: ExplainResponse }) {
-  const ideaHref = useConceptHref();
-  const ideaName = useConceptNames();
   const leftOut = quotesLeftOut(data.droppedCitations);
   // the server says so when it shows a text that was written from older code
   const older = /the code has changed/i.test(data.modeNote);
@@ -155,16 +149,6 @@ function Explanation({ data }: { data: ExplainResponse }) {
     <div className="explain-text">
       <AiStatements blocks={data.blocks} />
       <AiCouldNotTell blocks={data.blocks} />
-      {data.prerequisites.length ? (
-        <p className="explain-ideas">
-          Ideas used here:{' '}
-          {data.prerequisites.map((id) => (
-            <Link key={id} className="ui-link" to={ideaHref(id)}>
-              {ideaName(id)}
-            </Link>
-          ))}
-        </p>
-      ) : null}
       <div className="ui-ai-foot">
         <AiMark size={14} />
         <span>

@@ -1,6 +1,6 @@
-/** Health, demos, settings, usage and privacy routes. */
+/** Routes of the app as a whole: health, demos, settings, how texts are written for the reader, usage and privacy. */
 import type { FastifyInstance } from 'fastify';
-import type { AiTestResponse, AppSettings, HealthResponse, PrivacyResponse, SettingsPatch, UsageResponse } from '@codeatlas/shared';
+import type { AiTestResponse, AppSettings, HealthResponse, LearnerProfile, PrivacyResponse, SettingsPatch, UsageResponse } from '@codeatlas/shared';
 import { ANALYSIS_VERSION, APP_VERSION } from '@codeatlas/shared';
 import { parserAvailability } from '../analysis/parsers/index.js';
 import { REPO_ROOT, folderId } from '../config.js';
@@ -8,7 +8,7 @@ import { listDemos } from '../jobs/demos.js';
 import { buildPrivacy } from '../services/privacy.js';
 import type { AppContext } from '../services/types.js';
 import { parse } from './errors.js';
-import { settingsPatch } from './schemas.js';
+import { profilePatch, settingsPatch } from './schemas.js';
 
 let parserCache: { at: number; value: HealthResponse['parsers'] } | null = null;
 
@@ -55,6 +55,17 @@ export function registerMetaRoutes(app: FastifyInstance, ctx: AppContext): void 
    * never contains the key; provider failures come back as { ok: false, error: { code, message, recovery } }.
    */
   app.post('/api/settings/ai/test', async (): Promise<AiTestResponse> => ctx.settings.testAi());
+
+  app.get('/api/profile', async (): Promise<LearnerProfile> => ctx.repos.learning.getProfile());
+
+  app.put('/api/profile', async (req): Promise<LearnerProfile> => {
+    const patch = parse(profilePatch, req.body ?? {});
+    const next: LearnerProfile = { ...ctx.repos.learning.getProfile() };
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) (next as unknown as Record<string, unknown>)[k] = v;
+    }
+    return ctx.repos.learning.saveProfile(next);
+  });
 
   app.get('/api/usage', async (): Promise<UsageResponse> => ctx.settings.usage());
 

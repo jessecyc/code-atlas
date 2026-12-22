@@ -21,7 +21,6 @@ export interface JobRow extends AnalysisJob {
 }
 
 export const ACTIVE_STATUSES: AnalysisStatus[] = ['queued', 'importing', 'inventorying', 'mapping', 'enriching'];
-export const TERMINAL_STATUSES: AnalysisStatus[] = ['ready', 'partial', 'failed', 'canceled'];
 
 export interface JobPatch {
   status?: AnalysisStatus;

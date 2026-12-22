@@ -1,27 +1,24 @@
 /**
- * The Ask panel. With AI: a question in one's own words, about the project or what is selected on the page. Without AI:
- * the usual questions answered from the files, and search. An answer written before is always there, AI or not.
+ * The Ask panel: a question in one's own words, about the project or what is selected on the page. It needs AI; an answer
+ * written before is always there, AI or not.
  */
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { Plus, X } from 'lucide-react';
-import type { AiAccessInfo, HomeResponse } from '@codeatlas/shared';
+import type { AiAccessInfo, BlueprintResponse } from '@codeatlas/shared';
 import { Button, ErrorState, Skeleton } from '../../components/ui';
 import { errorMessage } from '../../lib/api';
-import { useHome, useProject, useProjectParams } from '../../lib/hooks';
+import { useProject, useProjectParams } from '../../lib/hooks';
 import { useUi } from '../../state/ui';
 import { AiLocked } from '../ai/AiSlot';
 import { useAiState } from '../ai/aiState';
+import { useBlueprint } from '../blueprint/data';
 import type { Lines } from '../code/fileFacts';
-import { SearchField, TextResults } from '../code/TextSearch';
-import { useConceptNames } from '../concept/links';
-import { Breakable } from '../flow/Breakable';
+import { Breakable } from '../../components/Breakable';
 import { AskBox, useSelection } from './AskBox';
 import { EMPTY_CONVERSATION, useAskStore, useConversationOnScreen, WHOLE_PROJECT, type About } from './askStore';
 import { AskThread, Questions } from './AskThread';
 import { EarlierQuestions } from './EarlierQuestions';
-import { OnTheseLines } from './OnTheseLines';
-import { QuickAnswers } from './QuickAnswers';
 import { suggestedQuestions } from './suggestions';
 import { useAsk } from './useAsk';
 import './ask.css';
@@ -57,26 +54,6 @@ function useOpenFromAddress(): boolean {
   return showEarlier;
 }
 
-/** An idea shown on top of the page gives its place to the panel, and is what the question is about. */
-function useTakeOverIdea() {
-  const [sp, setSp] = useSearchParams();
-  const nameOf = useConceptNames();
-  const idea = useRef(sp.get('concept'));
-  useEffect(() => {
-    const conceptId = idea.current;
-    if (!conceptId) return;
-    idea.current = null;
-    useUi.getState().setAskScope({ type: 'concept', conceptId }, nameOf(conceptId));
-    setSp((before) => {
-      const next = new URLSearchParams(before);
-      for (const key of ['concept', 'text', 'cdepth']) next.delete(key);
-      return next;
-    });
-    // only when the panel opens
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-}
-
 /** Keyboard users start in the panel and return to where they were. */
 function useFocusReturn() {
   const panel = useRef<HTMLElement>(null);
@@ -96,14 +73,13 @@ const BESIDE_THE_PAGE = '(min-width: 1180px)';
 function AskPanel({ projectId, showEarlier }: { projectId: string; showEarlier: boolean }) {
   const { rev } = useProjectParams();
   const project = useProject(projectId);
-  const home = useHome(projectId, rev).data;
+  const blueprint = useBlueprint(projectId, rev).data;
   const ai = useAiState(projectId, rev);
   const talk = useConversationOnScreen(projectId);
   const asking = useAsk(projectId, rev);
   const setOpen = useUi((s) => s.setAskOpen);
   const [about, setAbout] = useAbout();
   const panel = useFocusReturn();
-  useTakeOverIdea();
 
   const access = ai.data?.access;
   const waiting = talk.turns.some((t) => t.status === 'pending');
@@ -112,7 +88,7 @@ function AskPanel({ projectId, showEarlier }: { projectId: string; showEarlier: 
     if ((e.target as HTMLElement).closest('a[href^="/"]') && !window.matchMedia(BESIDE_THE_PAGE).matches) setOpen(false);
   };
   const box = (ready: AiAccessInfo) => (
-    <AskBox projectId={projectId} about={about} onAbout={setAbout} home={home} access={ready} waiting={waiting} onAsk={(q) => asking.ask(q, about)} next={talking} />
+    <AskBox projectId={projectId} about={about} onAbout={setAbout} blueprint={blueprint} access={ready} waiting={waiting} onAsk={(q) => asking.ask(q, about)} next={talking} />
   );
   const canAsk = access?.state === 'ready';
   const place = linesOf(about);
@@ -150,17 +126,16 @@ function AskPanel({ projectId, showEarlier }: { projectId: string; showEarlier: 
           <Skeleton lines={7} label="Opening" />
         ) : (
           <>
-            {access && canAsk ? <StartWithAi box={box(access)} home={home} about={about} onChoose={(q) => asking.ask(q, about)} /> : null}
+            {access && canAsk ? <StartWithAi box={box(access)} blueprint={blueprint} about={about} onChoose={(q) => asking.ask(q, about)} /> : null}
             {ai.error && !access ? <ErrorState title="It is not known whether AI can be used" {...errorMessage(ai.error)} onRetry={() => void ai.refetch()} /> : null}
-            {canAsk ? <EarlierQuestions projectId={projectId} home={home} showAll={showEarlier} /> : null}
-            {place && !canAsk ? <OnTheseLines path={place.path} lines={place.lines} /> : null}
-            <section className="ask-part">
-              <h3>{place ? 'About the whole project' : 'Answered from the files'}</h3>
-              <p className="ask-part-note">{canAsk ? 'These need no AI and cost nothing.' : 'No AI is needed for these. Every answer shows the lines it comes from.'}</p>
-              <QuickAnswers />
-            </section>
-            <FindInstead />
-            {canAsk ? null : <EarlierQuestions projectId={projectId} home={home} showAll={showEarlier} />}
+            {canAsk ? <EarlierQuestions projectId={projectId} showAll={showEarlier} /> : null}
+            {canAsk ? null : (
+              <p className="ask-part-note">
+                With AI you can ask anything about how your project is built, and every answer names the files and lines it comes from. Without it, the drawings and tables show the same
+                connections.
+              </p>
+            )}
+            {canAsk ? null : <EarlierQuestions projectId={projectId} showAll={showEarlier} />}
           </>
         )}
       </div>
@@ -192,8 +167,8 @@ function useAbout(): [About, (about: About) => void] {
   return [chosen ?? selection ?? WHOLE_PROJECT, setChosen];
 }
 
-function StartWithAi({ box, home, about, onChoose }: { box: ReactNode; home: HomeResponse | undefined; about: About; onChoose: (question: string) => void }) {
-  const questions = suggestedQuestions(home, about);
+function StartWithAi({ box, blueprint, about, onChoose }: { box: ReactNode; blueprint: BlueprintResponse | undefined; about: About; onChoose: (question: string) => void }) {
+  const questions = suggestedQuestions(blueprint, about);
   return (
     <>
       {box}
@@ -207,14 +182,3 @@ function StartWithAi({ box, home, about, onChoose }: { box: ReactNode; home: Hom
   );
 }
 
-function FindInstead() {
-  const [query, setQuery] = useState('');
-  return (
-    <section className="ask-part">
-      <h3>Find a name or a word</h3>
-      <SearchField value={query} onChange={setQuery} label="Search in all files" />
-      <QuickAnswers about={query} />
-      <TextResults query={query} names />
-    </section>
-  );
-}

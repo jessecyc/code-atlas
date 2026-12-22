@@ -1,16 +1,15 @@
 /**
  * Code explorer support (BRD FR-15): what architecture nodes, routes, data access, HTTP/AI
- * calls, flow steps, entry points and concepts point at line ranges of a file, and the
+ * calls, flow steps and entry points point at line ranges of a file, and the
  * caller/callee/import context of a symbol.
  */
 import type { CodeAnnotation, SourceRef, SymbolDetailResponse } from '@codeatlas/shared';
 import { stepNumbering } from '../flows/assemble.js';
 import { plainRoute } from '../flows/route-table.js';
-import { conceptName } from '../../learning/util.js';
 import type { BundleIndex } from '../query.js';
 import { ext, flowSummary, isResourceNode } from './ext-index.js';
 
-const KIND_ORDER: CodeAnnotation['kind'][] = ['entry-point', 'route', 'node', 'flow-step', 'data-access', 'http-call', 'ai-call', 'concept'];
+const KIND_ORDER: CodeAnnotation['kind'][] = ['entry-point', 'route', 'node', 'flow-step', 'data-access', 'http-call', 'ai-call'];
 
 /** what a line does, in front of the name of what it does it with */
 const EDGE_WORDS: Partial<Record<string, string>> = { reads: 'reads', writes: 'saves to', publishes: 'sends messages to', consumes: 'gets messages from', http: 'sends a request to', 'invokes-ai': 'asks' };
@@ -93,13 +92,6 @@ export function annotations(ix: BundleIndex, path: string): CodeAnnotation[] {
       numbers ??= stepNumbering(f);
       const n = numbers.get(s.id)?.label ?? 'branch step';
       add({ ...l, kind: 'flow-step', label: `${f.name}: ${n} - ${s.title}`, target: { type: 'flow', flowId: f.id, stepId: s.id } });
-    }
-  }
-  for (const c of b.conceptInstances) {
-    for (const r of c.refs) {
-      const l = r.path === path ? lines(r) : null;
-      if (!l) continue;
-      add({ ...l, kind: 'concept', label: conceptName(c.conceptId), target: { type: 'concept', conceptId: c.conceptId } });
     }
   }
   return out.sort((a, b) => a.startLine - b.startLine || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.endLine - b.endLine);

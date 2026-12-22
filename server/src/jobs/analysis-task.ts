@@ -5,12 +5,11 @@
  * in the task, what it finds out goes through the host, and the stored projects can only be read.
  */
 import { createHash } from 'node:crypto';
-import type { AnalysisBundle, AnalysisIssue, InventoryFile, JobProgress, JobStage, MasteryRecord, NavTarget } from '@codeatlas/shared';
+import type { AnalysisBundle, AnalysisIssue, InventoryFile, JobProgress, JobStage, NavTarget } from '@codeatlas/shared';
 import { ANALYSIS_VERSION } from '@codeatlas/shared';
 import { incompleteReasons } from '../analysis/build/completeness.js';
 import { SECRET_REASONS } from '../analysis/inventory.js';
 import { analyzeSnapshot, type FirstReading } from '../analysis/pipeline.js';
-import { diffBundles } from '../analysis/query.js';
 import { movedTargets, type MovedTarget } from '../analysis/query/moved.js';
 import { encodeAnalysis, type AnalysisPiece } from '../db/analysis-parts.js';
 import type { AsideFile, ProjectRepo } from '../db/index.js';
@@ -37,8 +36,6 @@ export interface PreviousVersion {
   revisionId: string;
   /** finish early when the files are still these; null always reads them all */
   sourceKey: string | null;
-  /** what the user learned about this project, to find out which of it has changed */
-  learned: MasteryRecord[];
 }
 
 export type StoredProjects = Pick<ProjectRepo, 'loadAnalysis' | 'storedFiles' | 'storedResult'>;
@@ -65,13 +62,10 @@ export interface ReadResult {
   fileCount: number;
   /** "CodeAtlas read all 155 files." */
   sentence: string;
-  conceptIds: string[];
   stack: string[];
   parsers: Record<string, string>;
   /** warnings and errors only */
   issues: AnalysisIssue[];
-  /** learned things whose code changed */
-  toReview: { subjectId: string; reason: string }[];
   /** saved parts that have another id now */
   moved: MovedTarget[];
   /** what happens to files whose text was stored already */
@@ -124,11 +118,10 @@ export async function runAnalysisTask(task: AnalysisTask, store: StoredProjects,
     });
     if (input.before && quality(bundle) < input.before) return { status: 'worse', issues: notable(bundle.issues) };
     host.report('finalizing', 'Saving', null);
-    const toReview = await changedLearning(task, store, bundle);
     const moved = movedPlaces(task, store, bundle);
     const stored = await handOverFiles(bundle, contents, input, host);
     const chars = await handOverResult(bundle, host, task.maxResultChars);
-    return { status: 'read', result: { ...describeResult(bundle), fingerprint, sourceKey, rootName: input.snapshot.rootName, chars, toReview, moved, stored } };
+    return { status: 'read', result: { ...describeResult(bundle), fingerprint, sourceKey, rootName: input.snapshot.rootName, chars, moved, stored } };
   } catch (err) {
     if (err instanceof Unchanged) return { status: 'unchanged' };
     throw err;
@@ -204,7 +197,6 @@ function describeResult(bundle: AnalysisBundle) {
     outcome: computeOutcome(bundle),
     fileCount: real.length,
     sentence: bundle.insight?.reading.sentence || `CodeAtlas read ${read} of ${real.length} files.`,
-    conceptIds: [...new Set(bundle.conceptInstances.map((c) => c.conceptId))],
     stack: bundle.overview.stack.slice(0, 10),
     parsers: bundle.coverage.parsers,
     issues: notable(bundle.issues),
@@ -213,18 +205,6 @@ function describeResult(bundle: AnalysisBundle) {
 
 function notable(issues: AnalysisIssue[]): AnalysisIssue[] {
   return issues.filter((i) => i.severity !== 'info');
-}
-
-/** Learned things about this project whose code is not the same any more. */
-async function changedLearning(task: AnalysisTask, store: StoredProjects, bundle: AnalysisBundle): Promise<ReadResult['toReview']> {
-  const { previous } = task;
-  if (!previous?.learned.length) return [];
-  const before = store.loadAnalysis(task.projectId, previous.revisionId);
-  // read by another CodeAtlas: what looks changed may only have been read differently
-  if (!before || before.analysisVersion !== bundle.analysisVersion) return [];
-  // loaded only when there is something to compare: it would make the start of every job half a second longer
-  const { reviewFlagsForDiff } = await import('../learning/index.js');
-  return reviewFlagsForDiff(diffBundles(before, bundle, task.projectId), previous.learned, { from: before, to: bundle });
 }
 
 /** Saved parts that this reading gave another id; the old result is only needed when one of them is not there any more. */

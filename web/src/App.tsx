@@ -5,15 +5,12 @@ import { projectBase } from './lib/nav';
 import { newAddress, OLD_PAGES, type OldPage } from './lib/oldAddresses';
 import { LibraryPage } from './pages/LibraryPage';
 import { ImportPage } from './pages/ImportPage';
-import { ProjectHomePage } from './pages/ProjectHomePage';
-import { DoorsPage } from './pages/DoorsPage';
-import { FactsPage } from './pages/FactsPage';
-import { MapPage } from './pages/MapPage';
+import { ArchitecturePage } from './pages/ArchitecturePage';
+import { FeaturesPage } from './pages/FeaturesPage';
+import { FilesPage } from './pages/FilesPage';
+import { DataPage } from './pages/DataPage';
 import { CodePage } from './pages/CodePage';
-import { LearnPage } from './pages/LearnPage';
-import { ChangesPage } from './pages/ChangesPage';
 import { ProjectSettingsPage } from './pages/ProjectSettingsPage';
-import { SavedPage } from './pages/SavedPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { HelpPage } from './pages/HelpPage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -21,8 +18,8 @@ import { NotFoundPage } from './pages/NotFoundPage';
 /** A page of an earlier version: go to where its content is now, without leaving a step in the browser's history. */
 function OldAddress({ page }: { page: OldPage }) {
   const { projectId = '' } = useParams();
-  const { search, hash } = useLocation();
-  return <Navigate replace to={newAddress(projectBase(projectId), page, search, hash)} />;
+  const { search } = useLocation();
+  return <Navigate replace to={newAddress(projectBase(projectId), page, search)} />;
 }
 
 export function App() {
@@ -34,15 +31,12 @@ export function App() {
         <Route path="settings" element={<SettingsPage />} />
         <Route path="help" element={<HelpPage />} />
         <Route path="p/:projectId" element={<ProjectLayout />}>
-          <Route index element={<ProjectHomePage />} />
-          <Route path="explore" element={<MapPage />} />
-          <Route path="flows" element={<DoorsPage />} />
-          <Route path="flows/:flowId" element={<DoorsPage />} />
-          <Route path="facts" element={<FactsPage />} />
+          <Route index element={<ArchitecturePage />} />
+          <Route path="features" element={<FeaturesPage />} />
+          <Route path="files" element={<FilesPage />} />
+          <Route path="data" element={<DataPage />} />
+          <Route path="flows/:flowId" element={<OldAddress page="flows" />} />
           <Route path="code" element={<CodePage />} />
-          <Route path="learn" element={<LearnPage />} />
-          <Route path="changes" element={<ChangesPage />} />
-          <Route path="saved" element={<SavedPage />} />
           <Route path="settings" element={<ProjectSettingsPage />} />
           {OLD_PAGES.map((page) => (
             <Route key={page} path={page} element={<OldAddress page={page} />} />

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "description": "CodeAtlas - interactive, evidence-linked codebase understanding and learning workspace",
+  "description": "CodeAtlas - shows people who build with AI how their project is put together: files, layers, features and data",
   "keywords": [
     "code-understanding",
     "codebase-visualization",

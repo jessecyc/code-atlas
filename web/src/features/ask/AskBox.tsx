@@ -1,6 +1,6 @@
 /** Where a question is typed, and the one line that says what it is about. */
 import { useEffect, useId, useRef, type KeyboardEvent } from 'react';
-import type { AiAccessInfo, HomeResponse } from '@codeatlas/shared';
+import { BLUEPRINT_LAYERS, type AiAccessInfo, type BlueprintResponse } from '@codeatlas/shared';
 import { Button } from '../../components/ui';
 import { dollars } from '../../lib/words';
 import { useUi } from '../../state/ui';
@@ -17,17 +17,16 @@ export function useSelection(): About | null {
   return scope.type === 'project' ? null : { scope, label };
 }
 
-/** "About: server/index.js" with the other things a question can be about: what is selected, the whole project, or one part. */
-export function AboutChoice({ about, onChange, home }: { about: About; onChange: (about: About) => void; home: HomeResponse | undefined }) {
+/** "About: server/index.js" with the other things a question can be about: what is selected, the whole project, or one file. */
+export function AboutChoice({ about, onChange, blueprint }: { about: About; onChange: (about: About) => void; blueprint: BlueprintResponse | undefined }) {
   const id = useId();
   const selection = useSelection();
-  const parts = (home?.map?.boxes ?? []).filter((b) => b.nodeIds.length && b.column !== 'people');
   const { scope } = about;
-  const value = scope.type === 'project' ? PROJECT : selection && scope === selection.scope ? HERE : scope.type === 'node' ? scope.nodeId : HERE;
+  const value = scope.type === 'project' ? PROJECT : selection && scope === selection.scope ? HERE : scope.type === 'code' ? scope.path : HERE;
   const choose = (next: string) => {
-    const part = parts.find((b) => b.nodeIds[0] === next);
-    if (part) onChange({ scope: { type: 'node', nodeId: part.nodeIds[0] }, label: part.title });
-    else onChange(next === HERE && selection ? selection : WHOLE_PROJECT);
+    if (next === PROJECT) onChange(WHOLE_PROJECT);
+    else if (next === HERE) onChange(selection ?? WHOLE_PROJECT);
+    else onChange({ scope: { type: 'code', path: next }, label: next });
   };
   return (
     <div className="ask-about">
@@ -35,16 +34,18 @@ export function AboutChoice({ about, onChange, home }: { about: About; onChange:
       <select id={id} className="select" value={value} onChange={(e) => choose(e.target.value)}>
         {selection ? <option value={HERE}>{selection.label}</option> : null}
         <option value={PROJECT}>{WHOLE_PROJECT.label}</option>
-        {parts.length ? (
-          <optgroup label="One part">
-            {parts.map((b) => (
-              <option key={b.id} value={b.nodeIds[0]}>
-                {b.title}
-                {b.sub ? ` (${b.sub})` : ''}
-              </option>
-            ))}
-          </optgroup>
-        ) : null}
+        {BLUEPRINT_LAYERS.map((layer) => {
+          const files = (blueprint?.files ?? []).filter((f) => f.layer === layer.id);
+          return files.length ? (
+            <optgroup key={layer.id} label={layer.label}>
+              {files.map((f) => (
+                <option key={f.path} value={f.path}>
+                  {f.path}
+                </option>
+              ))}
+            </optgroup>
+          ) : null;
+        })}
       </select>
     </div>
   );
@@ -54,7 +55,7 @@ interface AskBoxProps {
   projectId: string;
   about: About;
   onAbout: (about: About) => void;
-  home: HomeResponse | undefined;
+  blueprint: BlueprintResponse | undefined;
   access: AiAccessInfo;
   waiting: boolean;
   onAsk: (question: string) => void;
@@ -62,7 +63,7 @@ interface AskBoxProps {
   next?: boolean;
 }
 
-export function AskBox({ projectId, about, onAbout, home, access, waiting, onAsk, next = false }: AskBoxProps) {
+export function AskBox({ projectId, about, onAbout, blueprint, access, waiting, onAsk, next = false }: AskBoxProps) {
   const id = useId();
   const field = useRef<HTMLTextAreaElement>(null);
   const draft = useAskStore((s) => s.byProject[projectId]?.draft ?? '');
@@ -105,7 +106,7 @@ export function AskBox({ projectId, about, onAbout, home, access, waiting, onAsk
         onKeyDown={onKey}
       />
       <div className="ask-box-end">
-        <AboutChoice about={about} onChange={onAbout} home={home} />
+        <AboutChoice about={about} onChange={onAbout} blueprint={blueprint} />
         <Button type="submit" variant="primary" disabled={!draft.trim() || waiting}>
           Ask
         </Button>

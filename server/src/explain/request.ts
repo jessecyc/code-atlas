@@ -1,13 +1,13 @@
 /** One request to the AI provider that somebody is waiting for: permission first, then the request, then the check. */
 import type { AiAccessInfo } from '@codeatlas/shared';
 import type { z } from 'zod';
-import { mayAskFor } from '../ai/access.js';
+import { mayAsk } from '../ai/access.js';
+import { aiContext, type AiContext } from '../ai/context.js';
 import { AiUnavailableError } from '../ai/errors.js';
 import type { AiClient } from '../ai/index.js';
 import { estimateCostUsd, estimateTokens } from '../ai/pricing.js';
 import { describeProblem } from '../ai/problems.js';
 import { SAFETY_PREAMBLE } from '../ai/prompts.js';
-import { slotContext, type SlotContext } from '../ai/slots/index.js';
 import { ApiHttpError } from '../routes/errors.js';
 import { requireProject, type RevisionScope } from '../routes/helpers.js';
 import type { AppContext } from '../services/types.js';
@@ -34,11 +34,11 @@ export interface Written<T> {
 }
 
 /** What AI works from. A project stored by an older CodeAtlas does not have it: it is read again when it is opened. */
-export function requireMaterial(app: AppContext, scope: RevisionScope): SlotContext {
-  const ctx = slotContext(app, scope);
+export function requireMaterial(app: AppContext, scope: RevisionScope): AiContext {
+  const ctx = aiContext(app, scope);
   if (ctx) return ctx;
   const access = app.settings.access(scope.project);
-  if (!mayAskFor(access, 'user')) throw new AiLockedError(access);
+  if (!mayAsk(access)) throw new AiLockedError(access);
   throw new ApiHttpError(409, 'needs_update', 'This project has to be read again first.', 'Open the project; CodeAtlas reads it again by itself.');
 }
 
@@ -64,7 +64,7 @@ function permittedClient(app: AppContext, projectId: string, prompt: Sent): AiCl
   const project = requireProject(app, projectId);
   const access = app.settings.access(project, estimateUsd(app, prompt));
   const { client } = app.settings.aiForProject(project);
-  if (!client || !mayAskFor(access, 'user')) throw new AiLockedError(access);
+  if (!client || !mayAsk(access)) throw new AiLockedError(access);
   return client;
 }
 
@@ -78,6 +78,6 @@ function estimateUsd(app: AppContext, { purpose, system, user, typicalOutputToke
 function reported(app: AppContext, projectId: string, error: AiUnavailableError): ApiHttpError {
   const problem = describeProblem(error);
   const access = app.settings.access(requireProject(app, projectId));
-  if (problem.kind === 'lasting' && access.state !== 'ready') return new AiLockedError(access);
+  if (problem.lasting && access.state !== 'ready') return new AiLockedError(access);
   return new ApiHttpError(503, problem.error.code, problem.error.message, problem.error.recovery);
 }

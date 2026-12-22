@@ -46,26 +46,6 @@ export interface ParseOptions {
   onProgress?: (done: number, total: number) => void;
 }
 
-/**
- * Capability of each parser id (BRD §15.1 capability matrix). `tier` matches
- * LanguageCoverage.capability: full = symbols + relationships + calls/flows,
- * symbols = declarations only, inventory = file is listed but not parsed.
- */
-export const PARSER_CAPABILITIES: Record<string, { tier: 'full' | 'symbols' | 'inventory'; extracts: string[]; limits: string }> = {
-  [PARSER.ts]: { tier: 'full', extracts: ['imports', 'exports', 'symbols', 'calls (resolved across files)', 'routes', 'http calls', 'data access', 'messaging', 'AI calls', 'jobs', 'CLI', 'controls on the page with their exact text (JSX, element helpers, DOM listeners, components followed to the element they draw)', 'answers (status and literal message)', 'programs started', 'env vars', 'branches', 'conditionals (if/else-if/else, switch, ternary, short-circuit) with arm line ranges', 'try/catch/finally regions', 'error handling', 'dynamic constructs', 'receivers known to be builtins or external clients'], limits: 'Syntax only: no type checker, so calls through untyped values, callbacks and dynamic dispatch can stay unresolved. Conditional containment is by line range, so arms written on one line (one-line ternaries) cannot be told apart.' },
-  [PARSER.html]: { tier: 'full', extracts: ['inline <script> code (as JS)', '<script src> imports', 'inline/Vue/Svelte event handlers', '<form> submissions'], limits: 'Templates are scanned with patterns; template expressions are not evaluated.' },
-  [PARSER.python]: { tier: 'full', extracts: ['imports', 'symbols', 'calls (resolved across files)', 'routes (Flask, FastAPI, Django, aiohttp)', 'CLI (argparse, click, typer) with the author\'s help text', 'answers (status and literal message)', 'programs started', 'buttons (Streamlit, Gradio, Tkinter, Qt)', 'jobs (Airflow, Celery, APScheduler, schedule)', 'messaging (Kafka, RabbitMQ, Redis, Celery)', 'data access', 'HTTP calls', 'AI calls', 'LangGraph graphs', 'env vars', 'branches', 'conditionals (if/elif/else, match/case, conditional expressions, and/or) with arm line ranges', 'try/except/finally regions with exception types', 'error handling', 'dynamic constructs'], limits: 'Parse-only (ast): no type inference; dynamic attribute access and monkey patching are not followed.' },
-  [PARSER.pythonHeuristic]: { tier: 'symbols', extracts: ['imports', 'functions/classes', 'route decorators', '__main__ guard'], limits: 'Regex fallback used when Python 3.8+ is unavailable or a file does not parse: no call graph.' },
-  [PARSER.notebook]: { tier: 'full', extracts: ['code cells via the Python extractor, lines mapped to the .ipynb file', 'cell counts'], limits: 'IPython magics and shell escapes are skipped.' },
-  [PARSER.notebookHeuristic]: { tier: 'symbols', extracts: ['functions/classes/imports of code cells'], limits: 'Regex fallback (no Python available).' },
-  [PARSER.sql]: { tier: 'symbols', extracts: ['CREATE TABLE columns/keys', 'indexes', 'views', 'statement read/write classification'], limits: 'Tolerant reader, not a full SQL grammar; procedural SQL is not analysed.' },
-  [PARSER.manifest]: { tier: 'symbols', extracts: ['dependencies with scope', 'scripts', 'entry files', 'workspaces'], limits: 'Scripts are recorded as text and never executed.' },
-  [PARSER.dockerfile]: { tier: 'symbols', extracts: ['base images', 'stages', 'EXPOSE', 'CMD/ENTRYPOINT', 'ENV/ARG keys (never values)'], limits: 'Build arguments and variable substitution are not evaluated.' },
-  [PARSER.compose]: { tier: 'symbols', extracts: ['services', 'images/builds', 'ports', 'depends_on', 'environment keys (never values)', 'volumes'], limits: 'Extends/anchors are read as written; profiles are not evaluated.' },
-  [PARSER.ci]: { tier: 'symbols', extracts: ['triggers', 'cron schedules', 'jobs/steps', 'actions used', 'env keys and referenced secret names (never values)'], limits: 'Expressions (${{ }}) are not evaluated.' },
-  [PARSER.heuristic]: { tier: 'symbols', extracts: ['function/class/type declarations', 'relative C/C++ includes and Ruby require_relative'], limits: 'Regex based; no call graph or flows for these languages.' },
-};
-
 type Kind = 'js' | 'python' | 'notebook' | 'sql' | 'html' | 'manifest' | 'infra' | 'heuristic' | 'skip';
 
 const JS_EXT = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);

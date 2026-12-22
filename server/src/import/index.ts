@@ -17,12 +17,10 @@ import { importUploadedFileList } from './folder.js';
 import { importLocalDirectory } from './local.js';
 import { normalizeSubdir, scopeSnapshot, withSubdirScope } from './subdir.js';
 
-export type { ImportOptions, RawSnapshot, RawFile } from './types.js';
-export type { GitHubLocation, GitHubTarget, GitHubView } from './github.js';
+export type { ImportOptions, RawSnapshot } from './types.js';
 export { ImportError } from './errors.js';
 export { isPrivateAddress } from './net.js';
-export { validateRef, resolveGitHubTarget } from './github.js';
-export { normalizeSubdir } from './subdir.js';
+export { validateRef } from './github.js';
 
 /** Validate and normalize a GitHub repository URL. Throws ImportError on invalid input. */
 export function parseGitHubUrl(url: string): GitHubLocation {

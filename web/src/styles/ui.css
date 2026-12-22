@@ -355,16 +355,6 @@ span.ui-place {
   color: var(--info);
   background: var(--info-soft);
 }
-.ui-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px var(--s-3);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: var(--text-sm);
-  color: var(--text-2);
-}
 .ui-count {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
@@ -461,19 +451,6 @@ span.ui-place {
 .ui-ai-foot > span:only-of-type {
   flex: 1 1 0;
   min-width: 0;
-}
-.ui-claim {
-  margin: 0;
-  max-width: var(--read-w);
-  text-wrap: pretty;
-}
-.ui-claims {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.ui-claims > li + li {
-  margin-top: var(--s-3);
 }
 /* the sources of one claim, opened in place */
 .ui-cite {

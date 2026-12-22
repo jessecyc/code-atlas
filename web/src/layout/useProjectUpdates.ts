@@ -2,15 +2,14 @@
  * Keeps an open project up to date without the reader doing anything:
  *  - when a reading finishes (here or in another tab), everything that belongs to the project is fetched again;
  *  - the version in use, read by an older CodeAtlas, is read again once, from the stored files, while the reader keeps
- *    browsing. After that was stopped or did not work, it is read again only when the reader asks for it;
- *  - the AI summary is asked for when the project is opened; the server writes it only when that is allowed.
+ *    browsing. After that was stopped or did not work, it is read again only when the reader asks for it.
  */
 import { useEffect, useRef } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ANALYSIS_VERSION, type AnalysisJob, type ProjectDetailResponse, type ReanalyzeRequest, type Revision } from '@codeatlas/shared';
 import { isRunning } from '../features/project/format';
 import { toast } from '../features/project/toast';
-import { api, insightApi, postJson } from '../lib/api';
+import { api, postJson } from '../lib/api';
 import { useProject, useProjectParams } from '../lib/hooks';
 
 /** "1.10.0" is newer than "1.9.0". Exported for its test. */
@@ -50,7 +49,6 @@ export function readingAgain(data: Pick<ProjectDetailResponse, 'latestJob' | 'an
 
 /** asked for once per page load: a version that cannot be read again must not be tried in a loop */
 const requestedVersions = new Set<string>();
-const requestedTexts = new Set<string>();
 
 /** Reads a version again from its stored files and shows the reading at once. */
 export function useReadAgain(projectId: string) {
@@ -106,21 +104,7 @@ function useRefetchWhenRead(projectId: string, data: ProjectDetailResponse | und
   }, [projectId, data, finished, activeId, job, qc]);
 }
 
-function useEnsureTexts(projectId: string, data: ProjectDetailResponse | undefined) {
-  const qc = useQueryClient();
-  const versionId = data?.project.aiConsent && !isRunning(data.latestJob?.status) ? data.activeRevision?.id : undefined;
-  useEffect(() => {
-    if (!versionId || requestedTexts.has(versionId)) return;
-    requestedTexts.add(versionId);
-    postJson<unknown>(insightApi.aiEnsure(projectId)).then(
-      () => void qc.invalidateQueries({ queryKey: ['ai', projectId] }),
-      () => undefined,
-    );
-  }, [projectId, versionId, qc]);
-}
-
 export function useProjectUpdates(projectId: string, data: ProjectDetailResponse | undefined, viewed: Revision | null | undefined): void {
   useRefetchWhenRead(projectId, data);
   useReadAgainWhenOutdated(projectId, data, viewed);
-  useEnsureTexts(projectId, data);
 }

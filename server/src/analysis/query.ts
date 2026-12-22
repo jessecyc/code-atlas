@@ -5,38 +5,21 @@
  * additional indexes are built lazily and cached per BundleIndex (see query/ext-index.ts).
  *
  * Implementation lives in ./query/*:
- *   architecture.ts  whole-system map, children, breadcrumbs
- *   lens.ts          lens graphs (system, dependency, data, deployment, schema, state, flow, knowledge, change)
+ *   architecture.ts  what is inside a part, breadcrumbs
  *   graph.ts         impact, edge detail
  *   search.ts        ranked search with navigation targets
  *   annotations.ts   code annotations and symbol detail
- *   coverage.ts      flow summaries and drillable coverage
- *   diff.ts          revision comparison
+ *   diff.ts          comparison of two versions
  */
-import type {
-  AnalysisBundle,
-  ArchitectureResponse,
-  ChildrenResponse,
-  CodeAnnotation,
-  CoverageResponse,
-  FlowSummary,
-  LensId,
-  LensResponse,
-  RevisionDiff,
-  SearchResult,
-  SymbolDetailResponse,
-  ArchNode,
-  ArchEdge,
-  Flow,
-} from '@codeatlas/shared';
+import type { AnalysisBundle, ArchEdge, ArchNode, CodeAnnotation, Flow, FlowSummary, SearchResult, SymbolDetailResponse } from '@codeatlas/shared';
 import { annotations, symbolInfo } from './query/annotations.js';
-import { architecture, children, crumbs } from './query/architecture.js';
-import { coverage, summaries } from './query/coverage.js';
-import { diff } from './query/diff.js';
+import { children, crumbs } from './query/architecture.js';
+import { diff, type VersionChanges } from './query/diff.js';
+import { flowSummary } from './query/ext-index.js';
 import { edgeDetail, impact, type EdgeDetail } from './query/graph.js';
-export type { EdgeDetail } from './query/graph.js';
-import { lens } from './query/lens.js';
 import { searchBundle } from './query/search.js';
+
+export type { EdgeDetail } from './query/graph.js';
 
 /** Indexed, cached view of a bundle (build once per revision, reuse across requests) */
 export interface BundleIndex {
@@ -55,22 +38,12 @@ export function indexBundle(bundle: AnalysisBundle): BundleIndex {
   };
 }
 
-/** Nodes A0..A3 (+ stores/externals) and the edges among them; A3 omitted above opts.maxNodes (default 1500). */
-export function getArchitecture(ix: BundleIndex, opts?: { maxNodes?: number }): ArchitectureResponse {
-  return architecture(ix, opts);
-}
-
-/** Direct children of a node (including A4 symbols of a file) and edges among them / to the parent's siblings. */
-export function getChildren(ix: BundleIndex, parentId: string): ChildrenResponse {
+/** Direct children of a node (including A4 symbols of a file), without their longer lists. */
+export function getChildren(ix: BundleIndex, parentId: string): ArchNode[] {
   return children(ix, parentId);
 }
 
-/** Lens graph; knowledge lens concept payload is filled by the caller (needs concept library + mastery) */
-export function getLens(ix: BundleIndex, lensId: LensId): LensResponse {
-  return lens(ix, lensId);
-}
-
-/** Edge with its endpoints, underlying lower-level references and participating flows (also for lens-aggregated edge ids). */
+/** Edge with its endpoints, underlying lower-level references and participating flows (also for an edge between two parts whose contents are connected). */
 export function getEdgeDetail(ix: BundleIndex, edgeId: string): EdgeDetail | null {
   return edgeDetail(ix, edgeId);
 }
@@ -85,16 +58,16 @@ export function breadcrumb(ix: BundleIndex, nodeId: string): { id: string; name:
   return crumbs(ix, nodeId);
 }
 
-/** Ranked search: exact > prefix > token > substring (case-insensitive). types: node,file,symbol,technology,concept,flow,entry-point */
+/** Ranked search: exact > prefix > token > substring (case-insensitive). types: node,file,symbol,technology,flow,entry-point,door */
 export function search(ix: BundleIndex, q: string, types?: string[], limit?: number): SearchResult[] {
   return searchBundle(ix, q, types, limit);
 }
 
 export function flowSummaries(ix: BundleIndex): FlowSummary[] {
-  return summaries(ix);
+  return ix.bundle.flows.map(flowSummary);
 }
 
-/** Annotations covering line ranges of one file (symbols, nodes, routes, data access, HTTP/AI calls, flow steps, entry points, concepts). */
+/** Annotations covering line ranges of one file (symbols, nodes, routes, data access, HTTP/AI calls, flow steps, entry points). */
 export function fileAnnotations(ix: BundleIndex, path: string): CodeAnnotation[] {
   return annotations(ix, path);
 }
@@ -103,11 +76,6 @@ export function symbolDetail(ix: BundleIndex, symbolId: string): SymbolDetailRes
   return symbolInfo(ix, symbolId);
 }
 
-export function coverageDetail(ix: BundleIndex): CoverageResponse {
-  return coverage(ix);
-}
-
-/** Compare two revisions by stable ids; review flags filled by caller from mastery records */
-export function diffBundles(from: AnalysisBundle, to: AnalysisBundle, projectId: string): RevisionDiff {
-  return diff(from, to, projectId);
+export function diffBundles(from: AnalysisBundle, to: AnalysisBundle): VersionChanges {
+  return diff(from, to);
 }

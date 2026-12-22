@@ -21,7 +21,7 @@ export function ProjectAi({ project }: { project: Project }) {
     return (
       <AiSlotView
         gives="AI is not set up"
-        note="It could write a summary of this project, explain its parts and answer your questions."
+        note="It could explain the files of this project and answer your questions about how it is built."
         action={<AiSlotButton onClick={() => setUp({ projectId: project.id })}>Set up AI</AiSlotButton>}
       />
     );
@@ -34,9 +34,7 @@ export function ProjectAi({ project }: { project: Project }) {
           note={
             project.aiConsent
               ? `Parts of its code may be sent to Anthropic${on ? '' : ' once AI is on again'}. Files that were left closed, and passwords and keys that were found, are never sent.`
-              : settings.data.ai.maxCallsPerAnalysis > 0
-                ? 'Nothing of this project is sent to Anthropic. When you allow it, its summary is written once, paid with your key.'
-                : 'Nothing of this project is sent to Anthropic.'
+              : 'Nothing of this project is sent to Anthropic.'
           }
           on={project.aiConsent}
           busy={allow.isPending}
@@ -55,7 +53,7 @@ function WrittenTexts({ project }: { project: Project }) {
   const { rev } = useProjectParams();
   const state = useAiState(projectId, rev);
   const remove = useDeleteAiTexts(projectId);
-  if (!project.aiConsent && !state.data?.sections.some((s) => s.content !== null)) return null;
+  if (!project.aiConsent && !state.data?.texts) return null;
   return (
     <Setting
       title="Texts written by AI"

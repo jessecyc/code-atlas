@@ -9,10 +9,7 @@ import { errorMessage } from '../lib/api';
 import { useReadingAgain } from './useProjectUpdates';
 
 const WHAT = {
-  facts: { these: 'its facts', none: 'are no facts', appear: 'Its facts appear here' },
-  overview: { these: 'its overview', none: 'is no overview', appear: 'Its overview appears here' },
-  map: { these: 'its map', none: 'is no map', appear: 'Its map appears here' },
-  tour: { these: 'the tour', none: 'is no tour', appear: 'The tour appears here' },
+  drawing: { these: 'how it is built', none: 'is no drawing', appear: 'The drawing appears here' },
 } as const;
 
 export function NotReadAgain({ projectId, what, children }: { projectId: string; what: keyof typeof WHAT; children?: ReactNode }) {

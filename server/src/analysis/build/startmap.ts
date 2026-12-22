@@ -596,7 +596,7 @@ function foldersOf(paths: string[], named: RegExp): string {
 }
 
 /** code of the tests or the examples, as opposed to the data and notes that lie beside it */
-export const isCodeOf = (fileClass: 'test' | 'example', f: InventoryFile): boolean => f.fileClass === fileClass && f.language !== null && !['markdown', 'json', 'yaml', 'text'].includes(f.language);
+const isCodeOf = (fileClass: 'test' | 'example', f: InventoryFile): boolean => f.fileClass === fileClass && f.language !== null && !['markdown', 'json', 'yaml', 'text'].includes(f.language);
 
 function testAndExampleAsides(ctx: BuildContext): Aside[] {
   const of = (fileClass: 'test' | 'example') => pathsOf(ctx.eligibleFiles().filter((f) => isCodeOf(fileClass, f.inv)));

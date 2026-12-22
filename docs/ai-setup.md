@@ -1,6 +1,6 @@
 # Turn on AI, step by step
 
-CodeAtlas works without AI. It then shows facts: what is written in the code, and what the author wrote about it. If you connect it to Claude, an AI made by a company called Anthropic, it can also write what facts alone can't say: a plain summary of a project, what a part is for, an explanation of a line of code, and answers to your own questions. This costs a little money, which you pay to Anthropic.
+CodeAtlas works without AI: every drawing and table comes straight from your code. If you connect it to Claude, an AI made by a company called Anthropic, it can also explain a file or some lines of code in plain words, and answer your own questions about how your project is built. This costs a little money, which you pay to Anthropic.
 
 You'll need a key first. Then it's one window in CodeAtlas. You can switch the AI off again whenever you like.
 
@@ -24,34 +24,34 @@ An **API key** is a long password that lets one program use another. This one le
 ## Set it up
 
 1. Start CodeAtlas the way you always do (double-click **start-codeatlas**; on a Mac, use the Terminal steps in the [README](../README.md#step-3-start-it)).
-2. Open the project you want to use it with, and click **Set up AI** on its Overview. (The gear at the top right, then **AI**, has the same button.)
+2. Open the project you want to use it with, click **Ask** at the top right, and then **Set up AI**. (The gear at the top right, then **AI**, has the same button.)
 3. Read the three lines: what is sent, to whom, and what it costs.
 4. Paste your key into **Your key**.
 5. Tick **I understand what is sent, to whom, and that it costs money.**
 6. Tick **Use AI for** followed by the name of your project. Other projects stay as they are.
 7. Click **Turn on AI**. The connection is tried once, which costs less than a cent. If something is wrong, the message says what to do.
 
-That's all. If you started from the Overview, the summary of the project is written right away.
+That's all. Ask your first question, for example "Why is the code split up into these files?"
 
 Your key is saved on this computer, inside the CodeAtlas folder, and it is **not encrypted**. CodeAtlas won't show it to you again. Don't share that folder, and don't do this on a computer other people use.
 
-**What is sent, in short:** short parts of the code and the README that a text is about, and your own questions, go to Anthropic, and to nobody else. So does what you write when you explain an idea in your own words in Learn. Passwords and keys that CodeAtlas finds are taken out first. Files that usually hold secrets, such as `.env`, are never sent.
+**What is sent, in short:** short parts of the code and the README that an answer is about, and your own questions, go to Anthropic, and to nobody else. Passwords and keys that CodeAtlas finds are taken out first. Files that usually hold secrets, such as `.env`, are never sent.
 
 **For another project:** click **Allow AI** where the text would be, or open the gear, **AI**, and switch it on in the list of projects.
 
 ## What you get
 
-| Where | What | When it is written |
-|---|---|---|
-| **Overview** | What the project is, who it's for, what you can do with it and how it works; and a sentence for each part on the map | By itself, once, when you open a project you allowed or read it again and it has none yet. You can switch this off. |
-| **Map**, **What it can do** | What a part or one thing is for, and what happens if it stops working | When you ask for it |
-| **Code**, steps, detailed diagram | An explanation of lines, a step, a part or a connection | When you ask for it |
-| **Ask** | Answers to questions in your own words | When you ask |
-| **Learn** | Feedback on an idea you explained in your own words | When you ask for it |
+| Where | What you get |
+|---|---|
+| **Files**, on the page of a file | **Explain this file**: what it's for and how it works |
+| **Code** | An explanation of the file or of the lines you select, also line by line |
+| **Ask** | Answers to questions in your own words, about the whole project, one file or the selected lines |
+
+Each explanation comes at three levels: in plain words, how it works, and in depth. Nothing is written, and nothing is sent, until you press the button or ask.
 
 Every text names the places it's based on. Quotes that don't match your code are taken out before you see it. AI can still be wrong, so check what matters.
 
-A text is written once and kept. Opening it again is free, even when AI is off. When the code it was written from has changed, the text says so and offers to update it. **Write it again** replaces it.
+An explanation is written once and kept. Opening it again is free, even when AI is off. When the code it was written from has changed, it says so.
 
 ---
 
@@ -61,8 +61,7 @@ It depends on the text and the size of the code, so try one and look: click the 
 
 - CodeAtlas stops when its estimate reaches **$20** in a month. You can change that under **AI** in Settings.
 - To spend less, choose a cheaper model there. **Claude Haiku 5.5** is the cheapest, **Claude Sonnet 5.5** is in between, and **Claude Opus 5.5**, the one you start with, gives the best answers.
-- To stop summaries from being written by themselves, switch off **Write the summary of a project by itself**. A summary you delete is not written again by itself either way.
-- Changing a setting, or allowing a project in Settings, writes nothing. It's written when you open that project.
+- Turning AI on, changing a setting or allowing a project costs nothing, apart from the one connection test of less than a cent.
 
 ## Switching it off
 
@@ -105,13 +104,13 @@ When AI can't be used, Settings says why in one sentence, with the button that f
 
 **Where a key saved in the app goes:** the local database `data/codeatlas.db`, git-ignored and not encrypted. The field is write-only: no API ever returns the key.
 
-**What is sent:** the request, relevant facts of the analysis (parts, connections, steps, places), bounded excerpts of already-**redacted** source code from that project, your question, and what you write in Learn for feedback. It goes only to `https://api.anthropic.com`. Files left closed (such as `.env` or private keys), detected secret values and the API key itself are never part of the content.
+**What is sent:** the request, relevant facts of the analysis (files, connections, steps, places), bounded excerpts of already-**redacted** source code from that project, and your question. It goes only to `https://api.anthropic.com`. Files left closed (such as `.env` or private keys), detected secret values and the API key itself are never part of the content.
 
-**When requests are made:** the summary when an allowed project is opened or was just read, if the switch is on and the project has none; everything else only after a press. Without a key, without agreement or for a project that isn't allowed, every AI route answers with an error and nothing is sent. Permission is checked before every request.
+**When requests are made:** only after a press or a question. Without a key, without agreement or for a project that isn't allowed, every AI route answers with an error and nothing is sent. Permission is checked before every request.
 
 **Limits:** the monthly limit defaults to $20 and accepts any amount or none. Usage is metered per request from token counts.
 
-**Texts** are stored per project with the fingerprints of the files they were written from, so CodeAtlas can tell when that code has changed. Deleting them is recorded, so a deleted summary stays deleted.
+**Explanations** are stored per project with the fingerprints of the files they were written from, so CodeAtlas can tell when that code has changed.
 
 **Quotes:** every quote and place in an AI text is checked against the copy of your project, and what doesn't match is removed.
 

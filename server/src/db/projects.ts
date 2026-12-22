@@ -45,12 +45,10 @@ export interface RevisionPatch {
   fileCount?: number;
   sourceLinkBase?: string | null;
   analysisVersion?: string;
-  conceptIds?: string[];
 }
 
 export interface RevisionRow extends Revision {
   outcome: 'ready' | 'partial' | null;
-  conceptIds: string[];
 }
 
 /**
@@ -74,7 +72,7 @@ export type AsideFile = Pick<InventoryFile, 'path' | 'sha' | 'redactions'>;
 /** A stored result before it is decoded. */
 type RawAnalysis = { text: Uint8Array } | { pieces: StoredPiece[] };
 
-function toProject(r: Row, learningProgress: number): Project {
+function toProject(r: Row): Project {
   return {
     id: str(r.id),
     workspaceId: str(r.workspace_id),
@@ -91,7 +89,6 @@ function toProject(r: Row, learningProgress: number): Project {
     ignorePatterns: parseJson<string[]>(r.ignore_patterns_json, []),
     aiConsent: bool(r.ai_consent),
     stackSummary: parseJson<string[]>(r.stack_summary_json, []),
-    learningProgress,
     lastView: strOrNull(r.last_view),
   };
 }
@@ -113,13 +110,12 @@ function toRevision(r: Row): RevisionRow {
     sourceLinkBase: strOrNull(r.source_link_base),
     analyzedAt: strOrNull(r.analyzed_at),
     outcome: (strOrNull(r.outcome) as RevisionRow['outcome']) ?? null,
-    conceptIds: parseJson<string[]>(r.concept_ids_json, []),
   };
 }
 
 /** strip server-internal fields before sending a revision to the client */
 export function publicRevision(r: RevisionRow | Revision): Revision {
-  const { outcome: _o, conceptIds: _c, ...rest } = r as RevisionRow;
+  const { outcome: _o, ...rest } = r as RevisionRow;
   return rest;
 }
 
@@ -148,7 +144,6 @@ const REVISION_COLUMNS: Record<keyof RevisionPatch, string> = {
   fileCount: 'file_count',
   sourceLinkBase: 'source_link_base',
   analysisVersion: 'analysis_version',
-  conceptIds: 'concept_ids_json',
 };
 
 const REVISION_SELECT = `SELECT r.*, a.created_at AS analyzed_at FROM revisions r
@@ -178,12 +173,12 @@ export class ProjectRepo {
             this.ws,
             opts.archived ? 1 : 0,
           );
-    return rows.map((r) => toProject(r, this.learningProgress(str(r.id), str(r.active_revision_id))));
+    return rows.map(toProject);
   }
 
   get(id: string): Project | null {
     const r = this.db.get('SELECT * FROM projects WHERE id = ? AND workspace_id = ?', id, this.ws);
-    return r ? toProject(r, this.learningProgress(id, str(r.active_revision_id))) : null;
+    return r ? toProject(r) : null;
   }
 
   exists(id: string): boolean {
@@ -226,29 +221,6 @@ export class ProjectRepo {
       this.db.run(`UPDATE projects SET ${sets.join(', ')} WHERE id = ? AND workspace_id = ?`, ...vals, id, this.ws);
     }
     return this.get(id);
-  }
-
-  /** demonstrated / tracked over project-specific mastery and general concepts relevant to the active revision */
-  learningProgress(projectId: string, activeRevisionId: string | null | undefined): number {
-    const rows = this.db.all<{ subject_id: string; project_id: string | null; state: string }>(
-      'SELECT subject_id, project_id, state FROM mastery WHERE workspace_id = ? AND (project_id = ? OR project_id IS NULL)',
-      this.ws,
-      projectId,
-    );
-    if (!rows.length) return 0;
-    let conceptIds = new Set<string>();
-    if (activeRevisionId) {
-      const r = this.db.get<{ concept_ids_json: string }>(
-        'SELECT concept_ids_json FROM revisions WHERE id = ? AND project_id = ?',
-        activeRevisionId,
-        projectId,
-      );
-      conceptIds = new Set(parseJson<string[]>(r?.concept_ids_json, []));
-    }
-    const tracked = rows.filter((r) => r.project_id === projectId || conceptIds.has(r.subject_id));
-    if (!tracked.length) return 0;
-    const demonstrated = tracked.filter((r) => r.state === 'demonstrated').length;
-    return Math.round((demonstrated / tracked.length) * 1000) / 1000;
   }
 
   /** Removes the project row; FK cascades remove dependent rows. Caller handles counting/limitations. */

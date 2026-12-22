@@ -1,19 +1,10 @@
 /**
- * Data hooks for project-level resources (library, demos, workspace items, progress).
+ * Data hooks for project-level resources (library, demos).
  * Query keys follow the conventions in lib/hooks.ts.
  */
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type {
-  ArchitectureResponse,
-  Bookmark,
-  DemoInfo,
-  Feedback,
-  Note,
-  ProgressResponse,
-  ProjectListResponse,
-  ProjectSummary,
-} from '@codeatlas/shared';
+import type { DemoInfo, ProjectListResponse, ProjectSummary } from '@codeatlas/shared';
 import { api, getJson } from '../../lib/api';
 import { isRunning, listFrom } from './format';
 
@@ -43,47 +34,6 @@ export function useDemos(enabled = true) {
     queryFn: async ({ signal }) => listFrom<DemoInfo>(await getJson<unknown>(api.demos(), signal), 'demos'),
     enabled,
     staleTime: 5 * 60_000,
-  });
-}
-
-export function useBookmarks(projectId: string) {
-  return useQuery({
-    queryKey: ['project', projectId, 'bookmarks'],
-    queryFn: async ({ signal }) => listFrom<Bookmark>(await getJson<unknown>(api.bookmarks(projectId), signal), 'bookmarks'),
-    enabled: Boolean(projectId),
-  });
-}
-
-export function useNotes(projectId: string) {
-  return useQuery({
-    queryKey: ['project', projectId, 'notes'],
-    queryFn: async ({ signal }) => listFrom<Note>(await getJson<unknown>(api.notes(projectId), signal), 'notes'),
-    enabled: Boolean(projectId),
-  });
-}
-
-export function useFeedbackList(projectId: string) {
-  return useQuery({
-    queryKey: ['project', projectId, 'feedback'],
-    queryFn: async ({ signal }) => listFrom<Feedback>(await getJson<unknown>(api.feedback(projectId), signal), 'feedback'),
-    enabled: Boolean(projectId),
-  });
-}
-
-export function useProgress(projectId: string, enabled = true) {
-  return useQuery({
-    queryKey: ['project', projectId, 'progress'],
-    queryFn: ({ signal }) => getJson<ProgressResponse>(api.progress(projectId), signal),
-    enabled: Boolean(projectId) && enabled,
-  });
-}
-
-export function useArchitecture(projectId: string, rev: string, enabled = true) {
-  return useQuery({
-    queryKey: ['rev', projectId, rev, 'architecture'],
-    queryFn: ({ signal }) => getJson<ArchitectureResponse>(api.architecture(projectId, rev), signal),
-    enabled: Boolean(projectId) && enabled,
-    staleTime: 60_000,
   });
 }
 

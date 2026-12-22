@@ -3,15 +3,15 @@ import { PageHead } from '../../../components/ui';
 import { AddProject } from '../../import/AddProject';
 
 const GIVES: { what: string; more: string }[] = [
-  { what: 'What it is', more: 'What you can do with it and what it needs, in the author’s words and in facts.' },
-  { what: 'How it fits together', more: 'A map of what you see, what does the work, what it stores and what it contacts.' },
-  { what: 'What really happens', more: 'Every step after a button is pressed, each with the line of code it comes from.' },
+  { what: 'How it is built', more: 'A drawing of every file in its layer, what each one does, and which files use it.' },
+  { what: 'What runs when you press something', more: 'The files behind each feature, in the order they run, and which one to open to change it.' },
+  { what: 'What a change can break', more: 'For every file: who depends on it, which features go through it, and which data it writes.' },
 ];
 
 export function FirstVisit() {
   return (
     <>
-      <PageHead title="See how an app works, without reading its code" lede="Give CodeAtlas a project, yours or somebody else’s, and it shows you:" />
+      <PageHead title="Understand what your AI built" lede="You know what your app does. CodeAtlas reads the code and shows how it is put together:" />
       <dl className="pj-gives">
         {GIVES.map(({ what, more }) => (
           <div key={what}>

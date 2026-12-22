@@ -5,15 +5,12 @@
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { Project } from '@codeatlas/shared';
-import { BookmarkDialog } from '../features/project/BookmarkDialog';
-import { ExportDialog } from '../features/project/ExportDialog';
-import { FeedbackDialog } from '../features/project/FeedbackDialog';
 import { RefreshDialog } from '../features/project/RefreshDialog';
 import { useUi, type ProjectDialog } from '../state/ui';
 
-const NAMES: ProjectDialog[] = ['read-again', 'save', 'download', 'mistake'];
+const NAMES: ProjectDialog[] = ['read-again'];
 
-export function ProjectDialogs({ project, pinnedRev }: { project: Project; pinnedRev: string | null }) {
+export function ProjectDialogs({ project }: { project: Project }) {
   const dialog = useUi((s) => s.projectDialog);
   const setDialog = useUi((s) => s.setProjectDialog);
   const [sp, setSp] = useSearchParams();
@@ -36,12 +33,5 @@ export function ProjectDialogs({ project, pinnedRev }: { project: Project; pinne
   useEffect(() => () => setDialog(null), [project.id, setDialog]);
 
   const close = () => setDialog(null);
-  return (
-    <>
-      <RefreshDialog open={dialog === 'read-again'} onClose={close} project={project} />
-      <BookmarkDialog open={dialog === 'save'} onClose={close} projectId={project.id} />
-      <ExportDialog open={dialog === 'download'} onClose={close} projectId={project.id} projectName={project.name} revision={pinnedRev ?? undefined} />
-      <FeedbackDialog open={dialog === 'mistake'} onClose={close} projectId={project.id} />
-    </>
-  );
+  return <RefreshDialog open={dialog === 'read-again'} onClose={close} project={project} />;
 }

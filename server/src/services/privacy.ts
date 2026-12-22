@@ -4,8 +4,8 @@ import { upgradeCopies } from '../db/index.js';
 import type { AppContext } from './types.js';
 
 const WHAT_IS_SENT =
-  'For a text about a project: its README, facts read from the code (such as its parts, what it can do, and the names of its settings, services and libraries) and ' +
-  'excerpts of the files the text is about, with file names and line numbers. For a question, an explanation or feedback on an answer of yours: what you wrote and the code it is about. ' +
+  'For an explanation or a question: the README of the project, facts read from the code (such as its parts, what it can do, and the names of its settings, services and libraries) and ' +
+  'excerpts of the files it is about, with file names and line numbers. With a question, also what you wrote and the last questions and answers of the same conversation. ' +
   'Likely secrets are replaced before a file is stored and once more before anything is sent. Files that CodeAtlas left closed and your API key are never part of it.';
 
 function aiStatus({ state, message }: AiAccessInfo): string {
@@ -62,8 +62,9 @@ Everything is in one folder: \`${dataDir}\`
 - **Database (\`codeatlas.db\`):**
   - your projects and their versions, with a copy of every text file that was read. Likely secrets are replaced in this copy, but finding all of them is never guaranteed;
   - what CodeAtlas found in the code;
-  - texts written by AI (${stored.aiTexts} right now), among them explanations you asked for, and your questions with their answers;
-  - your notes, saved places, names you gave to parts, and what you learned;
+  - texts written by AI (${stored.aiTexts} right now): the explanations you asked for, and summaries an earlier CodeAtlas had written;
+  - your questions with their answers;
+  - what you kept with an earlier CodeAtlas, if you did: notes, saved places, names for parts, and what you learned. No page shows them any more;
   - settings, what AI has cost, and counts of what was used in the app. These counts never contain code, questions or texts.
 - **Copies from before an upgrade (named like \`codeatlas.before-format-6.db\`):** before a newer CodeAtlas changes the form of the database, it writes a full copy of it here, with the same kind of content. ${
     copies.length ? `There ${copies.length === 1 ? 'is one' : `are ${copies.length}`} right now.` : 'There is none right now.'
@@ -78,8 +79,8 @@ Files that usually hold secrets (\`.env\`, private keys, passwords) and folders 
 ## What is sent, and to whom
 
 - **Anthropic, for AI:** ${aiStatus(access)}
-  Something is sent only when AI is on, a key is there, you accepted this, **and** you allowed AI for the project. This is checked again before every request, and turning AI off or taking the permission back stops what is being written. ${WHAT_IS_SENT}
-  When the setting "Write the summary of a project by itself" is on, opening a project you allowed, or reading it again, writes its summary once if it has none. A summary you deleted is not written again by itself. Everything else is written when you ask for it. The monthly limit you set applies to all of it. Testing your key sends one fixed sentence and no code. Anthropic decides how long it keeps what was sent; CodeAtlas cannot take it back.
+  Something is sent only when AI is on, a key is there, you accepted this, **and** you allowed AI for the project. This is checked again before every request. ${WHAT_IS_SENT}
+  CodeAtlas writes nothing by itself: something is sent only when you press a button or ask a question. The monthly limit you set applies to all of it. Testing your key sends one fixed sentence and no code. Anthropic decides how long it keeps what was sent; CodeAtlas cannot take it back.
 - **GitHub, for importing:** CodeAtlas downloads the repository you asked for from \`api.github.com\` and \`codeload.github.com\`. It never changes anything there. ${githubStatus(app.settings.githubSettings())}
   The token is sent only to \`api.github.com\`: to find branches, to see whether a repository is private and whom the token belongs to, to list repositories when you open the list, and to ask for the download of a private repository. The download then comes from a short-lived link, without the token.
 - **Nobody else.** CodeAtlas has no usage reports and contacts no other service.
@@ -88,9 +89,9 @@ Files that usually hold secrets (\`.env\`, private keys, passwords) and folders 
 
 - Older versions of a project stay until you delete them.
 - Texts written by AI stay when the code changes, when you switch the model and when you turn AI off. You can delete them for each project.
-- **Deleting a project** deletes its versions, file copies, results, uploads, texts written by AI, questions and answers, notes, saved places, ticks of the guided tour and what you learned about it. The database overwrites the deleted parts.
-- **What stays after that:** what you learned about ideas that are not tied to one project, and what AI has cost (without the name of the project), so that the monthly limit stays right.
-- CodeAtlas cannot delete what was already sent to Anthropic, reports you downloaded, or your own copies of the folder.
+- **Deleting a project** deletes its versions, file copies, results, uploads, texts written by AI, questions and answers, and what you kept about it with an earlier CodeAtlas (notes, saved places, names, what you learned). The database overwrites the deleted parts.
+- **What stays after that:** what an earlier CodeAtlas kept about what you learned in general, and what AI has cost (without the name of the project), so that the monthly limit stays right.
+- CodeAtlas cannot delete what was already sent to Anthropic, files you downloaded from CodeAtlas, or your own copies of the folder.
 - A copy made before an upgrade keeps everything as it was then, also projects you deleted later. Delete such a copy yourself in the folder above.
 `;
   return {

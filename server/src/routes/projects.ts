@@ -31,7 +31,6 @@ import { ANALYSIS_VERSION } from '@codeatlas/shared';
 import { parseGitHubUrl } from '../import/index.js';
 import { resolveGitHubTarget, validateRef, type GitHubTarget } from '../import/github.js';
 import { normalizeSubdir } from '../import/subdir.js';
-import { onAiAccessChanged } from '../ai/runs.js';
 import { publicRevision, newId, ACTIVE_STATUSES, type JobRow, type RevisionRow } from '../db/index.js';
 import { readDemoManifest, resolveDemoVersion } from '../jobs/demos.js';
 import { cancelJob, createSourceJob, jobView, retryJob } from '../jobs/service.js';
@@ -315,7 +314,6 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
       aiConsent: patch.aiConsent,
       lastView: patch.lastView,
     }, { touch: patch.lastView === undefined || Object.keys(patch).length > 1 });
-    if (patch.aiConsent !== undefined && patch.aiConsent !== project.aiConsent) onAiAccessChanged(ctx, project.id);
     return updated!;
   });
 
@@ -351,7 +349,6 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
       uploadDir = dir.rel;
       source = uploadSource(up);
       ctx.repos.projects.update(project.id, { ignorePatterns: up.ignorePatterns ?? undefined, aiConsent: up.aiConsent ?? undefined });
-      if (up.aiConsent !== null && up.aiConsent !== project.aiConsent) onAiAccessChanged(ctx, project.id);
     } else {
       const body = parse(refreshJson, req.body ?? {});
       const src = project.source;

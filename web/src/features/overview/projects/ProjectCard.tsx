@@ -73,7 +73,7 @@ function useSeen(card: RefObject<HTMLElement | null>): boolean {
   return seen;
 }
 
-/** What the author says it is; nothing when no file says it. The overview shows the place these words come from. */
+/** What the author says it is; nothing when no file says it. */
 function AuthorWords({ projectId, revisionId, enabled }: { projectId: string; revisionId: string; enabled: boolean }) {
   const home = useHome(projectId, revisionId, enabled);
   if (home.isPending) return <Skeleton lines={2} label="Loading the description" />;

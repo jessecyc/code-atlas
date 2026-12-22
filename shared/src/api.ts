@@ -15,30 +15,18 @@ import type {
   ArchEdge,
   ArchNode,
   AskScope,
-  CheckResult,
-  Concept,
-  ConceptInstance,
-  CoverageLedger,
-  DataModelFacts,
-  DeploymentFacts,
   Depth,
   EntryPoint,
   ExplainSubject,
   ExplainVariant,
   Explanation,
   ExplanationStyle,
-  Feedback,
   Flow,
   InventoryFile,
   LearnerProfile,
-  LensAvailability,
-  LensId,
-  MasteryRecord,
   NavTarget,
-  PracticeCheck,
   Project,
   Revision,
-  RevisionDiff,
   SymbolInfo,
   TechnologyInstance,
   UiLanguage,
@@ -200,15 +188,6 @@ export interface AiTestResponse {
   error: { code: string; message: string; recovery?: string } | null;
 }
 
-/** GET /api/projects/:id/aliases -> AliasesResponse ; PUT /api/projects/:id/aliases/:nodeId AliasUpsert -> NodeAlias ; DELETE -> { ok: true } */
-export interface AliasesResponse {
-  aliases: import('./model.js').NodeAlias[];
-}
-export interface AliasUpsert {
-  alias: string;
-  note?: string | null;
-}
-
 /** GET /api/projects/:id/jobs/:jobId -> AnalysisJob
  *  POST /api/projects/:id/jobs/:jobId/cancel -> AnalysisJob
  *  POST /api/projects/:id/jobs/:jobId/retry -> ImportResponse */
@@ -217,21 +196,8 @@ export interface AliasUpsert {
 /** POST /api/projects/:id/revisions/:revisionId/activate -> ProjectDetailResponse */
 
 // ---------------------------------------------------------------------------
-// Revision-scoped analysis (FR-03 .. FR-11)
+// Revision-scoped analysis (FR-03 .. FR-07)
 // ---------------------------------------------------------------------------
-
-/** GET /api/projects/:id/revisions/:rev/overview: what the detailed diagram needs to begin with; the Overview page has GET .../home */
-export interface OverviewResponse {
-  project: Project;
-  revision: Revision;
-  coverage: CoverageLedger;
-  /** views of the detailed diagram that have something to show */
-  lenses: LensAvailability[];
-  /** high-level counts; folders are never counted as files */
-  counts: { nodes: number; edges: number; flows: number; entryPoints: number; technologies: number; concepts: number; files: number; symbols: number };
-  /** true when this revision is not the active (latest analyzed) one */
-  isStale: boolean;
-}
 
 export interface FlowSummary {
   id: string;
@@ -245,44 +211,6 @@ export interface FlowSummary {
   componentIds: string[];
 }
 
-/**
- * GET /api/projects/:id/revisions/:rev/architecture
- * Returns nodes at levels A0..A3 (files included, symbols excluded) and edges between them.
- * Symbols are fetched per file via /nodes/:nodeId.
- * For very large repos the server may omit A3 file nodes (filesOmitted=true) and
- * the client fetches children with ?parent=<nodeId>.
- */
-export interface ArchitectureResponse {
-  revisionId: string;
-  nodes: ArchNode[];
-  edges: ArchEdge[];
-  filesOmitted: boolean;
-  /** node ids that are cross-cutting (auth, logging, config, tests) */
-  crossCutting: string[];
-}
-
-/** GET /api/projects/:id/revisions/:rev/architecture/children?parent=<nodeId> */
-export interface ChildrenResponse {
-  parentId: string;
-  nodes: ArchNode[];
-  edges: ArchEdge[];
-}
-
-/** GET /api/projects/:id/revisions/:rev/lens/:lens */
-export interface LensResponse {
-  lens: LensId;
-  applicable: boolean;
-  reason?: string;
-  nodes: ArchNode[];
-  edges: ArchEdge[];
-  /** lens-specific payloads */
-  deployment?: DeploymentFacts;
-  dataModel?: DataModelFacts;
-  /** knowledge lens: concept nodes and their links */
-  concepts?: { concept: ConceptSummary; nodeIds: string[]; mastery: MasteryRecord | null }[];
-  notes: string[];
-}
-
 /** GET /api/projects/:id/revisions/:rev/nodes/:nodeId  (nodeId URL-encoded) */
 export interface NodeDetailResponse {
   node: ArchNode;
@@ -294,7 +222,6 @@ export interface NodeDetailResponse {
   outgoing: { edge: ArchEdge; node: ArchNode }[];
   flows: FlowSummary[];
   technologies: TechnologyInstance[];
-  concepts: ConceptSummary[];
   symbols: SymbolInfo[];
   entryPoints: EntryPoint[];
   tests: string[];
@@ -302,9 +229,9 @@ export interface NodeDetailResponse {
   impact: { nodeId: string; name: string; distance: number; via: string }[];
 }
 
-/** GET /api/projects/:id/revisions/:rev/search?q=...&types=node,file,symbol,technology,concept,flow&limit=30 */
+/** GET /api/projects/:id/revisions/:rev/search?q=...&types=node,file,symbol,technology,flow,entry-point,door,text&limit=30 */
 export interface SearchResult {
-  type: 'node' | 'file' | 'symbol' | 'technology' | 'concept' | 'flow' | 'entry-point' | 'text' | 'door';
+  type: 'node' | 'file' | 'symbol' | 'technology' | 'flow' | 'entry-point' | 'text' | 'door';
   id: string;
   label: string;
   detail: string;
@@ -314,19 +241,6 @@ export interface SearchResult {
 export interface SearchResponse {
   query: string;
   results: SearchResult[];
-}
-
-/** GET /api/projects/:id/revisions/:rev/flows */
-export interface FlowListResponse {
-  flows: FlowSummary[];
-  entryPoints: EntryPoint[];
-}
-
-/** GET /api/projects/:id/revisions/:rev/flows/:flowId */
-export interface FlowDetailResponse {
-  flow: Flow;
-  nodes: ArchNode[];
-  edges: ArchEdge[];
 }
 
 /** GET /api/projects/:id/revisions/:rev/files -> inventory */
@@ -344,7 +258,7 @@ export interface FileContentResponse {
   unavailableReason?: string;
   language: string | null;
   symbols: SymbolInfo[];
-  /** architecture nodes, flows and concepts referencing ranges of this file */
+  /** architecture nodes, flows and connections referencing ranges of this file */
   annotations: CodeAnnotation[];
   /** immutable external link when known (GitHub commit) */
   externalUrl: string | null;
@@ -353,7 +267,7 @@ export interface FileContentResponse {
 export interface CodeAnnotation {
   startLine: number;
   endLine: number;
-  kind: 'node' | 'flow-step' | 'entry-point' | 'concept' | 'route' | 'data-access' | 'http-call' | 'ai-call';
+  kind: 'node' | 'flow-step' | 'entry-point' | 'route' | 'data-access' | 'http-call' | 'ai-call';
   label: string;
   target: NavTarget;
 }
@@ -367,58 +281,6 @@ export interface SymbolDetailResponse {
   nodeId: string | null;
   flows: FlowSummary[];
   imports: { specifier: string; resolvedPath: string | null }[];
-}
-
-/** GET /api/projects/:id/revisions/:rev/technologies */
-export interface TechnologiesResponse {
-  technologies: TechnologyInstance[];
-}
-
-/** GET /api/projects/:id/revisions/:rev/concepts */
-export interface ProjectConceptsResponse {
-  concepts: { concept: ConceptSummary; instance: ConceptInstance | null; mastery: MasteryRecord | null }[];
-  /** prerequisite edges among listed + prerequisite concepts */
-  graph: { from: string; to: string; kind: 'prerequisite' | 'related' | 'alternative' }[];
-}
-
-export interface ConceptSummary {
-  id: string;
-  name: string;
-  category: Concept['category'];
-  summary: string;
-  prerequisites: string[];
-}
-
-/**
- * GET /api/concepts/:conceptId?project=<id>&rev=<rev>
- * Concept card: curated content + project instance (if project given) + mastery.
- */
-export interface ConceptDetailResponse {
-  concept: Concept;
-  instance: ConceptInstance | null;
-  mastery: MasteryRecord | null;
-  /** effective default depth for this user/concept/project with the rule that decided it */
-  effectiveDepth: { depth: Depth; decidedBy: 'concept-override' | 'project-override' | 'domain-override' | 'global' };
-  prerequisites: ConceptSummary[];
-  dependents: ConceptSummary[];
-  related: ConceptSummary[];
-  /** checks with answers removed */
-  checks: PracticeCheck[];
-}
-
-/** GET /api/concepts?q= -> { concepts: ConceptSummary[] } */
-
-/** GET /api/projects/:id/revisions/:rev/coverage */
-export interface CoverageResponse {
-  coverage: CoverageLedger;
-  /** drillable lists */
-  excluded: InventoryFile[];
-  unsupported: InventoryFile[];
-  errors: InventoryFile[];
-  unresolved: InventoryFile[];
-  unmappedEntryPoints: EntryPoint[];
-  partialFlows: FlowSummary[];
-  issues: import('./model.js').AnalysisIssue[];
 }
 
 /** POST /api/projects/:id/revisions/:rev/reanalyze { scope: { type: 'file', path } | { type: 'node', nodeId } | { type: 'flow', flowId } } -> AnalysisJob */
@@ -470,95 +332,11 @@ export interface ConversationSummary {
 /** GET /api/projects/:id/conversations/:cid -> { conversation: ConversationSummary, answers: Answer[] } */
 
 // ---------------------------------------------------------------------------
-// Learning (FR-12 .. FR-14)
-// ---------------------------------------------------------------------------
-
-/** GET /api/profile -> LearnerProfile ; PUT /api/profile (partial) -> LearnerProfile ; POST /api/profile/reset -> LearnerProfile */
-export type ProfilePatch = Partial<Omit<LearnerProfile, 'updatedAt'>>;
-
-/** POST /api/projects/:id/checks/:checkId/attempt  CheckAnswer -> CheckResult (the questions of an idea are in ConceptDetailResponse) */
-export type AttemptResponse = CheckResult;
-
-/** GET /api/projects/:id/progress -> ProgressResponse */
-export interface ProgressResponse {
-  mastery: MasteryRecord[];
-  summary: { tracked: number; explored: number; practiced: number; demonstrated: number; needsReview: number };
-  /** spaced review: practiced/demonstrated subjects whose nextReviewAt has passed (oldest first) */
-  dueForReview?: MasteryRecord[];
-  /** progress an earlier CodeAtlas kept in lessons and on parts of this project, which are gone now: it is not shown */
-  earlier?: { lessons: number; parts: number };
-}
-
-/**
- * POST /api/projects/:id/progress/:subjectId { action: 'explored' | 'self-reported' | 'reset' | 'correct' , state? }
- * 'explored' is recorded when the user opens content; it never upgrades to practiced/demonstrated.
- * 'correct' lets the user correct a mistaken state downward/upward with an audit basis.
- */
-export interface ProgressUpdateRequest {
-  action: 'explored' | 'self-reported' | 'reset' | 'correct';
-  state?: MasteryRecord['state'];
-  note?: string;
-}
-
-// ---------------------------------------------------------------------------
-// Personal workspace (FR-18)
-// ---------------------------------------------------------------------------
-
-/** GET/POST /api/projects/:id/bookmarks ; DELETE /api/projects/:id/bookmarks/:bid */
-export interface BookmarkCreate {
-  label: string;
-  target: NavTarget;
-  url: string;
-}
-/** GET/POST /api/projects/:id/notes ; PUT/DELETE /api/projects/:id/notes/:nid */
-export interface NoteCreate {
-  target: NavTarget | null;
-  body: string;
-}
-
-/** POST /api/projects/:id/feedback -> Feedback ; GET /api/projects/:id/feedback -> { feedback: Feedback[] } */
-export interface FeedbackCreate {
-  target: NavTarget | null;
-  kind: Feedback['kind'];
-  message: string;
-  sourcePointer?: Feedback['sourcePointer'];
-}
-
-/** POST /api/projects/:id/export -> text/markdown attachment (or JSON {markdown, includesSnippets}) */
-export interface ExportRequest {
-  sections: ('overview' | 'architecture' | 'flows' | 'concepts' | 'notes' | 'progress' | 'coverage')[];
-  includeSnippets: boolean;
-  /** brief: a short file of checked facts to paste into any AI tool */
-  format: 'markdown' | 'json' | 'mermaid' | 'brief';
-  /** brief only: shortened in a fixed order when it would be longer (default 6000) */
-  maxTokens?: number;
-  revision?: string;
-}
-export interface ExportResponse {
-  fileName: string;
-  mimeType: string;
-  content: string;
-  includesSnippets: boolean;
-  revisionId: string;
-}
-
-// ---------------------------------------------------------------------------
-// Changes (FR-17)
-// ---------------------------------------------------------------------------
-
-/** GET /api/projects/:id/diff?from=<revisionId>&to=<revisionId> -> RevisionDiff */
-export type DiffResponse = RevisionDiff;
-
-/** GET /api/projects/:id/diff/file?from=&to=&path= -> { path, before: string|null, after: string|null } */
-export interface FileDiffResponse {
-  path: string;
-  before: string | null;
-  after: string | null;
-}
-
-// ---------------------------------------------------------------------------
 // Settings and usage (sections 16, 17)
 // ---------------------------------------------------------------------------
+
+/** GET /api/profile -> LearnerProfile ; PUT /api/profile (partial) -> LearnerProfile */
+export type ProfilePatch = Partial<Omit<LearnerProfile, 'updatedAt'>>;
 
 /** GET /api/settings -> AppSettings ; PUT /api/settings (partial) -> AppSettings */
 export interface SettingsPatch {
@@ -600,50 +378,21 @@ export const api = {
   cancelJob: (id: string, jobId: string) => `/api/projects/${enc(id)}/jobs/${enc(jobId)}/cancel`,
   retryJob: (id: string, jobId: string) => `/api/projects/${enc(id)}/jobs/${enc(jobId)}/retry`,
   revision: (id: string, rev: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}`,
-  activateRevision: (id: string, rev: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/activate`,
-  overview: (id: string, rev = 'active') => `/api/projects/${enc(id)}/revisions/${enc(rev)}/overview`,
-  architecture: (id: string, rev = 'active') => `/api/projects/${enc(id)}/revisions/${enc(rev)}/architecture`,
-  children: (id: string, rev: string, parent: string) =>
-    `/api/projects/${enc(id)}/revisions/${enc(rev)}/architecture/children?parent=${enc(parent)}`,
-  lens: (id: string, rev: string, lens: LensId) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/lens/${enc(lens)}`,
   node: (id: string, rev: string, nodeId: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/nodes/${enc(nodeId)}`,
   search: (id: string, rev: string, q: string, types?: string) =>
     `/api/projects/${enc(id)}/revisions/${enc(rev)}/search?q=${enc(q)}${types ? `&types=${enc(types)}` : ''}`,
-  flows: (id: string, rev = 'active') => `/api/projects/${enc(id)}/revisions/${enc(rev)}/flows`,
-  flow: (id: string, rev: string, flowId: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/flows/${enc(flowId)}`,
   files: (id: string, rev = 'active') => `/api/projects/${enc(id)}/revisions/${enc(rev)}/files`,
   file: (id: string, rev: string, path: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/file?path=${enc(path)}`,
   symbol: (id: string, rev: string, symbolId: string) =>
     `/api/projects/${enc(id)}/revisions/${enc(rev)}/symbols/${enc(symbolId)}`,
-  technologies: (id: string, rev = 'active') => `/api/projects/${enc(id)}/revisions/${enc(rev)}/technologies`,
-  projectConcepts: (id: string, rev = 'active') => `/api/projects/${enc(id)}/revisions/${enc(rev)}/concepts`,
-  coverage: (id: string, rev = 'active') => `/api/projects/${enc(id)}/revisions/${enc(rev)}/coverage`,
   reanalyze: (id: string, rev: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/reanalyze`,
   explain: (id: string, rev: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/explain`,
   ask: (id: string, rev: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}/ask`,
   conversations: (id: string) => `/api/projects/${enc(id)}/conversations`,
   conversation: (id: string, cid: string) => `/api/projects/${enc(id)}/conversations/${enc(cid)}`,
-  concept: (conceptId: string, projectId?: string, rev = 'active') =>
-    `/api/concepts/${enc(conceptId)}${projectId ? `?project=${enc(projectId)}&rev=${enc(rev)}` : ''}`,
-  concepts: (q = '') => `/api/concepts${q ? `?q=${enc(q)}` : ''}`,
   profile: () => '/api/profile',
-  resetProfile: () => '/api/profile/reset',
-  attempt: (id: string, checkId: string) => `/api/projects/${enc(id)}/checks/${enc(checkId)}/attempt`,
-  progress: (id: string) => `/api/projects/${enc(id)}/progress`,
-  progressSubject: (id: string, subjectId: string) => `/api/projects/${enc(id)}/progress/${enc(subjectId)}`,
-  bookmarks: (id: string) => `/api/projects/${enc(id)}/bookmarks`,
-  bookmark: (id: string, bid: string) => `/api/projects/${enc(id)}/bookmarks/${enc(bid)}`,
-  notes: (id: string) => `/api/projects/${enc(id)}/notes`,
-  note: (id: string, nid: string) => `/api/projects/${enc(id)}/notes/${enc(nid)}`,
-  feedback: (id: string) => `/api/projects/${enc(id)}/feedback`,
-  exportProject: (id: string) => `/api/projects/${enc(id)}/export`,
-  diff: (id: string, from: string, to: string) => `/api/projects/${enc(id)}/diff?from=${enc(from)}&to=${enc(to)}`,
-  fileDiff: (id: string, from: string, to: string, path: string) =>
-    `/api/projects/${enc(id)}/diff/file?from=${enc(from)}&to=${enc(to)}&path=${enc(path)}`,
   settings: () => '/api/settings',
   aiTest: () => '/api/settings/ai/test',
-  aliases: (id: string) => `/api/projects/${enc(id)}/aliases`,
-  alias: (id: string, nodeId: string) => `/api/projects/${enc(id)}/aliases/${enc(nodeId)}`,
   githubStatus: () => '/api/github/status',
   githubRepos: (q = '', page = 1) => `/api/github/repos?page=${page}${q ? `&q=${enc(q)}` : ''}`,
   usage: () => '/api/usage',

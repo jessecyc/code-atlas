@@ -2,7 +2,7 @@
  * A claim by the model counts only when the words it quotes are really in the file it names. The quote that is kept
  * and shown is the project's own text, cut out of the file, never the model's copy of it.
  */
-import type { FactRef } from '@codeatlas/shared';
+import type { AiClaim, FactRef } from '@codeatlas/shared';
 import { clip, type ProjectSource, type SourceLine } from './source.js';
 
 export interface RawCite {
@@ -167,4 +167,33 @@ function citeAt(path: string, file: SearchableFile, place: { start: number; end:
     .replace(/\s+/g, ' ');
   // bold marks belong to the look of a document, and a quote often holds only one half of a pair
   return { ref, quote: clip(/\.mdx?$/i.test(path) ? words.replace(/\*\*/g, '') : words, MAX_QUOTE_CHARS) };
+}
+
+/** Points every quote at the line where it is now. A quote that is gone keeps its file, without a line. */
+export function followQuotes<T>(content: T, source: ProjectSource): { content: T; allFound: boolean } {
+  let allFound = true;
+  const follow = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(follow);
+    if (value === null || typeof value !== 'object') return value;
+    if ('cites' in value) {
+      const claim = followClaim(value as AiClaim, source);
+      allFound &&= claim.proven;
+      return claim.claim;
+    }
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, follow(v)]));
+  };
+  return { content: follow(content) as T, allFound };
+}
+
+function followClaim(claim: AiClaim, source: ProjectSource): { claim: AiClaim; proven: boolean } {
+  let proven = false;
+  const cites = claim.cites.flatMap((cite) => {
+    const found = verifyQuote(source, { path: cite.ref.path, line: cite.ref.line ?? 1, quote: cite.quote });
+    if (found) {
+      proven = true;
+      return [found];
+    }
+    return source.file(cite.ref.path) ? [{ ref: { path: cite.ref.path, line: null }, quote: cite.quote }] : [];
+  });
+  return { claim: { ...claim, cites }, proven };
 }

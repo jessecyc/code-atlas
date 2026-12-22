@@ -186,22 +186,22 @@ const PERMISSION_CALLS = /\b(?:hasPermission|has_permission|hasRole|has_role|isA
 const PERMISSION_ERRORS = /\b(?:Forbidden\w*|PermissionDenied|PermissionError|AccessDenied\w*|NotAuthorized\w*)\b/;
 
 /**
- * Classification of a decision with the evidence it rests on. Authentication, permission and validation
+ * What a decision is about, with the evidence it rests on. Authentication, permission and validation
  * are claimed only with real evidence (ROB-1): the exit's status code (401/403/400/422), the error it
  * raises (Unauthorized/Forbidden/ValidationError), or a well-known check (absent `req.user`,
  * `isAuthenticated()`, `jwt.verify`, `hasPermission(...)`, `result.success` of a schema). A condition
  * that merely mentions "user", "token", "role" or "error" is described by its own text.
  */
-export function classifyDecision(condition: string, ctx: DecisionContext = {}): { title: string; concept: string | null } {
+export function decisionTitle(condition: string, ctx: DecisionContext = {}): string {
   const c = condition.trim();
   const exit = `${ctx.outcomeText ?? ''}`;
   const typeCheck = errorTypeTitle(c);
-  if (typeCheck) return { title: typeCheck, concept: 'error-handling' };
+  if (typeCheck) return typeCheck;
   if ((ctx.status !== undefined && AUTH_STATUS.has(ctx.status)) || AUTH_ERRORS.test(exit) || AUTH_ABSENT.test(c) || AUTH_CALLS.test(c)) {
-    return { title: 'Check that the caller is authenticated', concept: 'authentication' };
+    return 'Check that the caller is authenticated';
   }
   if ((ctx.status !== undefined && PERMISSION_STATUS.has(ctx.status)) || PERMISSION_ERRORS.test(exit) || PERMISSION_CALLS.test(c)) {
-    return { title: 'Check that the caller is allowed', concept: 'authorization' };
+    return 'Check that the caller is allowed';
   }
   const badRequest = ctx.status === 400 || ctx.status === 422 || /\bValidation\w*Error\b|\bValueError\b/.test(exit);
   const validationWords = /\b(?:is_?valid|isValid|valid|validat\w*|invalid|is_?invalid)\b/i.test(c);
@@ -209,10 +209,10 @@ export function classifyDecision(condition: string, ctx: DecisionContext = {}): 
   if (validationWords || (badRequest && validationResult)) {
     // a plain presence check ("!input.name") is described more precisely by its own text
     const presence = presenceTitle(c);
-    return { title: presence && !validationWords ? presence : 'Check whether the input is valid', concept: 'input-validation' };
+    return presence && !validationWords ? presence : 'Check whether the input is valid';
   }
-  if (/\b(cache|cached)\b|cache_?hit|cacheHit/i.test(c)) return { title: 'Check whether a cached result exists', concept: 'caching' };
-  return { title: plainDecisionTitle(c), concept: null };
+  if (/\b(cache|cached)\b|cache_?hit|cacheHit/i.test(c)) return 'Check whether a cached result exists';
+  return plainDecisionTitle(c);
 }
 
 /** "Check that the name exists" for `!input.name` / `not row` / `x is None`; null for other conditions */

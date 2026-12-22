@@ -34,9 +34,6 @@ export const GITHUB_TOKEN_SECRET = 'github.token';
 
 /** Defaults for a fresh install (existing installs keep the values they saved). */
 export const DEFAULT_MONTHLY_SPEND_CAP_USD = 20;
-export const DEFAULT_MAX_CALLS_PER_ANALYSIS = 50;
-/** upper bound for the AI requests CodeAtlas may make by itself for one version of a project */
-export const MAX_CALLS_PER_ANALYSIS_LIMIT = 500;
 
 export interface StoredSettings {
   ai: {
@@ -44,7 +41,6 @@ export interface StoredSettings {
     provider: 'anthropic' | 'none';
     model: string;
     monthlySpendCapUsd: number | null;
-    maxCallsPerAnalysis: number;
     disclosureAccepted: boolean;
   };
   theme: AppSettings['theme'];
@@ -86,16 +82,9 @@ function normalizeCap(v: unknown, fallback: number | null): number | null {
   return fallback;
 }
 
-function normalizeMaxCalls(v: unknown, fallback: number): number {
-  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
-  return Math.min(MAX_CALLS_PER_ANALYSIS_LIMIT, Math.max(0, Math.floor(v)));
-}
-
 export class SettingsService {
   /** login verified for the environment GitHub token (memory only: the environment can change between runs) */
   private envGitHubLogin: string | null = null;
-  /** called after the AI settings were saved, so that what they no longer allow stops; set by the AI runner */
-  onAiChanged: (() => void) | null = null;
   /** provider transport factory; tests replace it with a fake (no network) */
   aiTransportFactory: AiTransportFactory = (rt) => createSdkTransport(rt);
 
@@ -111,7 +100,6 @@ export class SettingsService {
         provider: 'anthropic',
         model: this.opts.aiDefaultModel,
         monthlySpendCapUsd: DEFAULT_MONTHLY_SPEND_CAP_USD,
-        maxCallsPerAnalysis: DEFAULT_MAX_CALLS_PER_ANALYSIS,
         disclosureAccepted: false,
       },
       theme: 'system',
@@ -125,7 +113,6 @@ export class SettingsService {
     const s = this.repos.system.getSetting<Partial<StoredSettings>>(SETTINGS_KEY, {});
     const ai = { ...d.ai, ...(s.ai ?? {}) };
     ai.monthlySpendCapUsd = normalizeCap(ai.monthlySpendCapUsd, d.ai.monthlySpendCapUsd);
-    ai.maxCallsPerAnalysis = normalizeMaxCalls(ai.maxCallsPerAnalysis, d.ai.maxCallsPerAnalysis);
     ai.model = typeof ai.model === 'string' && ai.model.trim() ? ai.model.trim() : d.ai.model;
     return {
       ai,
@@ -215,7 +202,6 @@ export class SettingsService {
         credentialConfigured: cred.key !== null,
         credentialSource: cred.source,
         monthlySpendCapUsd: s.ai.monthlySpendCapUsd,
-        maxCallsPerAnalysis: s.ai.maxCallsPerAnalysis,
         disclosureAccepted: s.ai.disclosureAccepted,
         access: this.access(),
       },
@@ -244,7 +230,6 @@ export class SettingsService {
       }
       if (rest.enabled && rest.provider === undefined) s.ai.provider = 'anthropic';
       s.ai.monthlySpendCapUsd = normalizeCap(s.ai.monthlySpendCapUsd, this.defaults().ai.monthlySpendCapUsd);
-      s.ai.maxCallsPerAnalysis = normalizeMaxCalls(s.ai.maxCallsPerAnalysis, this.defaults().ai.maxCallsPerAnalysis);
       s.ai.model = typeof s.ai.model === 'string' && s.ai.model.trim() ? s.ai.model.trim() : this.defaults().ai.model;
       if (apiKey !== undefined) {
         const key = typeof apiKey === 'string' ? apiKey.trim() : '';
@@ -262,7 +247,6 @@ export class SettingsService {
     if (patch.theme !== undefined) s.theme = patch.theme;
     if (patch.reducedMotion !== undefined) s.reducedMotion = patch.reducedMotion;
     this.repos.system.setSetting(SETTINGS_KEY, s);
-    if (patch.ai) this.onAiChanged?.();
     return this.get();
   }
 
@@ -279,16 +263,12 @@ export class SettingsService {
     };
   }
 
-  /** The AI client for a project, if AI may be used for it now. `onUsage` also hears about every billed answer. */
-  aiForProject(project: Pick<Project, 'aiConsent'>, onUsage?: (u: AiUsageRecord) => void): AiAccess {
+  /** The AI client for a project, if AI may be used for it now. */
+  aiForProject(project: Pick<Project, 'aiConsent'>): AiAccess {
     const rt = this.runtime();
     const info = this.access(project);
     if (info.state === 'key-rejected' || aiBlockReason(rt, project.aiConsent) !== null) return { client: null, info };
-    const record = (u: AiUsageRecord) => {
-      this.recordUsage(u);
-      onUsage?.(u);
-    };
-    return { client: createAiClientWithTransport(rt, record, this.watchedTransport(rt)), info };
+    return { client: createAiClientWithTransport(rt, (u) => this.recordUsage(u), this.watchedTransport(rt)), info };
   }
 
   /**

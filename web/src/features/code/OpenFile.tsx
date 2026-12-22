@@ -1,7 +1,7 @@
 /** One open file: its header, the text (as code, as a notebook or as a page), and beside it what was found in it. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, Search } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Search, Workflow } from 'lucide-react';
 import type { FileContentResponse } from '@codeatlas/shared';
 import { Button, EmptyState, ErrorState, Segmented, Skeleton } from '../../components/ui';
 import { ApiRequestError, errorMessage } from '../../lib/api';
@@ -115,6 +115,7 @@ const LOOKS: { value: Look; label: string }[] = [
 ];
 
 function FileSheet({ path, file, hiddenValues, data, text }: OpenFileProps & { data: FileContentResponse; text: string }) {
+  const { projectId, rev, pinned } = useProjectParams();
   const { selected, setSelected, jump, jumpTo, fromAddress } = useSelectedLines();
   const viewer = useRef<CodeViewerHandle>(null);
   // where there is no room for both, one of them is shown
@@ -163,6 +164,11 @@ function FileSheet({ path, file, hiddenValues, data, text }: OpenFileProps & { d
                 <Search size={13} aria-hidden /> Find in this file
               </Button>
             )}
+            {file?.kind === 'code' || file?.kind === 'starter' ? (
+              <Link className="btn sm" to={targetUrl(projectId, { type: 'node', nodeId: `file:${path}` }, pinned ? rev : null)}>
+                <Workflow size={13} aria-hidden /> How it is connected
+              </Link>
+            ) : null}
             {data.externalUrl?.startsWith('https://') ? (
               <a className="btn sm" href={data.externalUrl} target="_blank" rel="noopener noreferrer nofollow">
                 <ExternalLink size={13} aria-hidden /> On GitHub<span className="sr-only"> (opens in a new tab)</span>

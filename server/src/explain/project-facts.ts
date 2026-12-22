@@ -1,13 +1,13 @@
 /** What is proven about the whole project, for questions that can be about anything in it. */
 import type { Door, ProjectFacts, SettingFact } from '@codeatlas/shared';
-import { authorNotes, hasCode } from '../ai/slots/files.js';
-import { boxLine, doorLine, factLine, section } from '../ai/slots/material.js';
-import type { SlotContext } from '../ai/slots/types.js';
+import type { AiContext } from '../ai/context.js';
+import { authorNotes, hasCode } from '../ai/files.js';
+import { boxLine, doorLine, factLine, section } from '../ai/material.js';
 
 const MAX = { arrows: 30, doors: 40, starts: 12, tables: 30, files: 20, browser: 15, settings: 50, libraries: 40, notes: 100 };
 
 /** `first` decides which ways in are listed when there are too many for all of them */
-export function projectFacts(ctx: SlotContext, first: (door: Door) => number = () => 0): string[] {
+export function projectFacts(ctx: AiContext, first: (door: Door) => number = () => 0): string[] {
   const { about, map, doors, facts: f } = ctx.insight;
   const title = new Map(map.boxes.map((b) => [b.id, b.title]));
   const shown = doors.filter((d) => d.hidden === null).sort((a, b) => first(b) - first(a));
@@ -32,14 +32,14 @@ export function projectFacts(ctx: SlotContext, first: (door: Door) => number = (
   ];
 }
 
-function outsideFacts(ctx: SlotContext, { services, ai }: ProjectFacts): string[] {
+function outsideFacts(ctx: AiContext, { services, ai }: ProjectFacts): string[] {
   return [
     section('Outside services it contacts', services.connects.map((s) => factLine(ctx, `${s.name}${s.keySetting ? `, key in ${s.keySetting}` : ''}`, s.proof.map((p) => p.ref)))),
     section('AI models', ai.models.map((m) => factLine(ctx, `${m.name}${m.changeWith ? `, changed with ${m.changeWith}` : ''}`, [m.ref]))),
   ];
 }
 
-function dataFacts(ctx: SlotContext, { data }: ProjectFacts): string[] {
+function dataFacts(ctx: AiContext, { data }: ProjectFacts): string[] {
   return [
     section('Databases', data.databases.flatMap((d) => d.places.map((p) => factLine(ctx, `${d.name}: ${p.place}`, [p.ref])))),
     section('Tables', data.tables.map((t) => factLine(ctx, `${t.name} (${t.fields.slice(0, 8).map((x) => x.name).join(', ')})`, [t.ref])), MAX.tables),
@@ -48,7 +48,7 @@ function dataFacts(ctx: SlotContext, { data }: ProjectFacts): string[] {
   ];
 }
 
-function settingLine(ctx: SlotContext, s: SettingFact): string {
+function settingLine(ctx: AiContext, s: SettingFact): string {
   const standard = s.whenMissing.kind === 'value' && !s.looksSecret ? `, ${s.whenMissing.value} when it is not set` : '';
   return factLine(ctx, `${s.name}${standard}`, [s.documentedAt, ...s.readAt]);
 }

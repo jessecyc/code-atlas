@@ -216,11 +216,6 @@ export function validateBundle(bundle: AnalysisBundle, contents: Map<string, str
     for (const r of t.usageSites ?? []) checkRef(r);
     t.nodeIds = (t.nodeIds ?? []).filter((id) => nodeIds.has(id));
   }
-  for (const ci of bundle.conceptInstances ?? []) {
-    for (const r of ci.refs ?? []) checkRef(r);
-    checkEvidence(ci.evidence);
-    ci.nodeIds = (ci.nodeIds ?? []).filter((id) => nodeIds.has(id));
-  }
   for (const u of bundle.deployment?.units ?? []) checkRef(u.ref);
   for (const e of bundle.dataModel?.entities ?? []) checkRef(e.ref);
   for (const r of bundle.dataModel?.relations ?? []) checkRef(r.ref);

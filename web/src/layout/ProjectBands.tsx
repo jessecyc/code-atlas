@@ -9,7 +9,7 @@ import { FileWarning, History, RefreshCw, X } from 'lucide-react';
 import type { ProjectDetailResponse, Revision } from '@codeatlas/shared';
 import { Button } from '../components/Button';
 import { useHome } from '../lib/hooks';
-import { targetUrl, withoutParam } from '../lib/nav';
+import { projectBase, withoutParam } from '../lib/nav';
 import { whenText } from '../lib/words';
 import { readingAgain, useReadAgain } from './useProjectUpdates';
 
@@ -73,7 +73,7 @@ function wasHidden(revisionId: string): boolean {
   }
 }
 
-/** Only the reasons of IncompleteReason reach this line. Once closed it stays closed for this version; Facts keeps it. */
+/** Only the reasons of IncompleteReason reach this line. Once closed it stays closed for this version; Files keeps it. */
 function Incomplete({ projectId, revisionId }: { projectId: string; revisionId: string }) {
   const home = useHome(projectId, revisionId);
   const [hidden, setHidden] = useState(() => wasHidden(revisionId));
@@ -91,7 +91,7 @@ function Incomplete({ projectId, revisionId }: { projectId: string; revisionId: 
     <div className="ui-band warn" role="status">
       <FileWarning size={16} aria-hidden />
       <span>{reasons.map((r) => r.text).join(' ')}</span>
-      <Link className="ui-link" to={targetUrl(projectId, { type: 'facts', section: 'read' })}>
+      <Link className="ui-link" to={`${projectBase(projectId)}/files`}>
         See which files
       </Link>
       <span className="grow" />

@@ -1,6 +1,6 @@
 # Capability matrix
 
-What CodeAtlas analyzes for each language or file type (BRD §15.1). What was read in a project, and how, is on its *Facts* page under **What was read**; Help has the short version of this table. The source of truth in code is `PARSER_CAPABILITIES` in `server/src/analysis/parsers/index.ts`.
+What CodeAtlas analyzes for each language or file type (BRD §15.1). Which files of a project are in the drawings, and why others aren't, is on its *Files* page; Help has the short version of this table. The source of truth in code is `PARSER_CAPABILITIES` in `server/src/analysis/parsers/index.ts`.
 
 Tiers:
 - **full**: symbols, cross-file call graph, connections, steps, facts.
@@ -14,13 +14,13 @@ Tiers:
 | Python (`.py`) | full (with Python ≥ 3.8) | ✅ | ✅ | ✅ imports, calls (cross-file), routes, data access, messaging, AI calls | ✅ Flask, FastAPI, Django, aiohttp routes; argparse/click/typer CLIs; Airflow DAGs; Celery; Kafka/RabbitMQ/Redis consumers; LangGraph graphs | ✅ | CPython `ast`, parse-only. Falls back to a simple reader (symbols tier) when Python is missing or a file doesn't parse; *What was read* says so |
 | Jupyter notebooks (`.ipynb`) | full | ✅ | ✅ | ✅ | ✅ notebook entry point | ✅ | Code cells parsed with lines mapped to the `.ipynb` file; IPython magics skipped |
 | HTML / Vue / Svelte templates | full (scripts) | ✅ | inline scripts | `<script src>` imports, inline handlers, form submissions | via scripts | ✅ | Template expressions are not evaluated |
-| SQL (`.sql`) | symbols | ✅ | tables, columns, keys, indexes, views | read/write classification | – | ✅ (data model lens) | Tolerant reader, not a full SQL grammar; dbt `ref()`/`source()` recognised |
+| SQL (`.sql`) | symbols | ✅ | tables, columns, keys, indexes, views | read/write classification | – | ✅ (tables and how they belong together, on *Data*) | Tolerant reader, not a full SQL grammar; dbt `ref()`/`source()` recognised |
 | Manifests (package.json, requirements*.txt, pyproject.toml, Pipfile, setup.py/cfg, environment.yml, go.mod, Cargo.toml, Makefile) | symbols | ✅ | dependencies with scope, scripts, entry files, workspaces | declared vs used technologies | – | ✅ | Scripts are recorded as text and **never executed** |
-| Dockerfile | symbols | ✅ | base images, stages, EXPOSE, CMD/ENTRYPOINT, ENV/ARG **keys** | deployment facts | – | ✅ (deployment lens) | Values are never stored |
+| Dockerfile | symbols | ✅ | base images, stages, EXPOSE, CMD/ENTRYPOINT, ENV/ARG **keys** | deployment facts | – | ✅ | Values are never stored |
 | docker-compose / compose.yml | symbols | ✅ | services, images, ports, depends_on, env **keys**, volumes | deployment topology (configuration, not observed deployment) | – | ✅ | |
 | GitHub Actions workflows | symbols | ✅ | triggers, cron schedules, jobs, steps, actions | CI facts, scheduled jobs | – | ✅ | Expressions not evaluated; secret names only, never values |
 | Go, Java, Kotlin, Scala, C#, Rust, Swift, PHP, Ruby, C/C++, shell, Lua, R | symbols (heuristic) | ✅ | ✅ (regex declarations) | C/C++ includes, Ruby `require_relative` only | – | partial (file/symbol level) | No call graph and no steps |
-| Markdown / docs | inventory | ✅ | – | quoted on the Overview; commands and settings they mention | – | – | Always shown as the author's words, never as something found in the code |
+| Markdown / docs | inventory | ✅ | – | the README's description is quoted on the project card; commands and settings they mention | – | – | Always shown as the author's words, never as something found in the code |
 | Config (JSON/YAML/TOML/INI) | inventory | ✅ | – | configuration nodes | – | – | |
 | Binaries, images, PDF and Office documents, model weights, archives, large data | inventory (left closed) | ✅ | – | – | – | – | Listed with the reason; content never read |
 | Secret-bearing files (`.env`, keys, credential JSON, …) | inventory (excluded) | ✅ | – | – | – | – | Excluded with reason `secret-file` / `secret-content`. Not stored in the database and never served; a raw upload containing them is deleted when the analysis succeeds. |

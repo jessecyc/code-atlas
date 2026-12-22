@@ -90,7 +90,6 @@ Invalid values fall back to the default with a warning at start-up.
 | `CODEATLAS_MAX_COMPRESSION_RATIO` | `200` | Zip-bomb guard for entries > 1 MB. A security control: a number (2–100000), **not** `unlimited`. |
 | `CODEATLAS_GITHUB_PARTIAL_MAX_FILES` | `3000` | A GitHub sub-folder with at most this many files is fetched file by file instead of downloading the whole archive (`0` = always use the archive) |
 | `CODEATLAS_FLOW_MAX_STEPS` / `CODEATLAS_FLOW_MAX_DEPTH` | `80` / `8` | Bounds of one list of steps (what lies beyond is said on the page) |
-| `CODEATLAS_MAP_MAX_NODES` / `CODEATLAS_MAP_MAX_EDGES` | `1500` / `4000` | Most boxes and connections sent to the detailed diagram at once; the rest loads when you open a box |
 | `ANTHROPIC_API_KEY` | – | Optional AI credential, also accepted in `.env`. AI stays **off** until you agree to what is sent, turn it on and allow it per project (see [ai-setup.md](ai-setup.md)). A key saved in Settings takes precedence. |
 | `CODEATLAS_AI_MODEL` | `claude-opus-5-5` | Default AI model (changeable in Settings) |
 | `CODEATLAS_AI_TIMEOUT_MS` | `90s` | Time allowed for the AI provider to start answering; a whole answer may take up to twice that (≥ 2 minutes) |
@@ -99,13 +98,13 @@ Invalid values fall back to the default with a warning at start-up.
 **Large projects:** reading 14,353 files (212 MB) took about ten minutes on the test machine, and memory went up to 4.5 GB while the facts were collected. The pages stayed quick afterwards. For very large projects, choose one folder inside it or add files to skip, or raise `CODEATLAS_ANALYSIS_MEMORY`.
 
 **Settings in the app** (gear, *All settings*):
-- **AI:** key, on or off, model, monthly limit (**$20** at first, or none), language, whether the summary is written by itself, and the projects that may use it.
+- **AI:** key, on or off, model, monthly limit (**$20** at first, or none), language, and the projects that may use it.
 - **Other:** GitHub access, light or dark, less motion, how explanations are written.
 
 ## 4. Data: where it is, updating, backup and removal
 
 - Everything lives in `CODEATLAS_DATA_DIR` (default `./data`): `codeatlas.db` (SQLite, WAL mode) and `uploads/`.
-- **Delete a project** on *Your projects* or in its settings. This removes its versions, the copies of its files, everything found in them, notes, saved places, questions, AI texts, what you learned there, and uploads that were kept. The page says before what goes and what stays.
+- **Delete a project** on *Your projects* or in its settings. This removes its versions, the copies of its files, everything found in them, questions, AI texts, and uploads that were kept. The page says before what goes and what stays.
 - **Remove everything:** stop CodeAtlas and delete the data folder.
 - **Backup:** stop CodeAtlas and copy the data folder.
 
@@ -119,8 +118,8 @@ What happens then:
 
 - **A copy is made first.** When the new version needs another format of the database, it writes a complete copy next to it before it changes anything: `data/codeatlas.before-format-6.db` (if that name is taken, `…-6-2.db`). The text window says so once, and *Settings, Privacy and data* names it.
 - **If the copy cannot be written** (for example because the disk is full), nothing is changed and CodeAtlas doesn't start. The message says why.
-- **Projects are read again** by themselves when you open them, from the copies that were kept, so the new version can show what it has learned to find. Notes, saved places, own names and progress stay.
-- **Explanations** that an earlier version put together without AI are gone. Earlier answers and lessons are no longer shown; Ask and *My progress* say so where there were any.
+- **Projects are read again** by themselves when you open them, if the new version needs that, from the copies that were kept.
+- **Pages that no longer exist** (Overview, Map, What it can do, Facts, Learn, What changed, saved places and notes) lead to the page that answers the same question now. Notes you had written stay in the database, but no page shows them; the version before still does (see below).
 
 **Going back to the old version:** stop CodeAtlas, put the copy in the place of the database in the old version's data folder (rename `codeatlas.before-format-6.db` to `codeatlas.db`, and delete `codeatlas.db-wal` and `codeatlas.db-shm` if they are there), then start the old version. What you did since the update isn't in it. An old version never opens a newer database: it stops with a message and changes nothing.
 
@@ -134,7 +133,7 @@ What happens then:
 | "Repository not found" / "your token has no access to it" | Check the URL and branch. For a private repository, add a read-only token in *Settings → GitHub access*: fine-grained, *Only select repositories* including this one, *Contents: Read-only*. Organisation repositories may need owner approval of the token (or SSO authorisation for classic tokens). |
 | No "Choose folder" button (only an upload field) | Granted folder access needs a Chromium browser (Chrome, Edge) and the app opened at `http://127.0.0.1:<port>` or `http://localhost:<port>` (a secure context). Firefox/Safari use a one-time folder upload; choose the folder again when refreshing. |
 | Python files show little | Python ≥ 3.8 was not found. Install Python or set `CODEATLAS_PYTHON`, restart, and read the project again. |
-| A line under the bar says that files could not be read | Click it: *Facts, What was read* names each file and the reason. Everything else is complete. |
+| A line under the bar says that files could not be read | Press *See which files*: the end of *Files* names them. Everything else is complete. |
 | "Reading it again was stopped" or "did not work" | Press **Read again**. The version that was read before stays. |
 | "This project is too large to read in one go" | Raise `CODEATLAS_ANALYSIS_MEMORY` (for example `8GB`), or add only one folder inside the project, or add files to skip. |
 | Not every file came in because a limit was reached | Files to skip, `.gitignore`, `.codeatlasignore` and build folders are applied *while* files are read, so leaving out large data or generated folders helps. Or raise the `CODEATLAS_MAX_*` limits above. |

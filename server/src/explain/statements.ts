@@ -4,10 +4,10 @@
  */
 import { z } from 'zod';
 import type { AiClaim, AnswerBlock, TextLevel } from '@codeatlas/shared';
+import { rawClaim, type ClaimChecker } from '../ai/claims.js';
+import { atMost, type AiContext } from '../ai/context.js';
 import { AiUnavailableError } from '../ai/errors.js';
 import { verifyQuote } from '../ai/quotes.js';
-import { rawClaim, type ClaimChecker } from '../ai/slots/claims.js';
-import { atMost, type SlotContext } from '../ai/slots/types.js';
 import type { Length } from '../ai/text.js';
 import { refKindForClass } from '../analysis/build/util.js';
 import { asMarkdown } from './markdown.js';
@@ -53,7 +53,7 @@ export const LEVEL: Record<TextLevel, Shape & { reader: string }> = {
 const NOT_CLEAR: Length = { en: 160, zh: 70 };
 const MAX_NOT_CLEAR = 4;
 
-export function statementRules(ctx: SlotContext, { statements, length }: Shape): string {
+export function statementRules(ctx: AiContext, { statements, length }: Shape): string {
   return [
     `- notClear: up to ${MAX_NOT_CLEAR} things that the material does not show, ${atMost(ctx, NOT_CLEAR)} each; an empty list is fine.`,
     `- statements: up to ${statements} paragraphs of one to three sentences, ${atMost(ctx, length)} each. Each one has a kind in "about":`,
@@ -68,7 +68,7 @@ interface RawText {
   notClear: string[];
 }
 
-export function checkStatements(ctx: SlotContext, { statements: max, length }: Shape, raw: RawText, checker: ClaimChecker): CheckedText {
+export function checkStatements(ctx: AiContext, { statements: max, length }: Shape, raw: RawText, checker: ClaimChecker): CheckedText {
   const statements = raw.statements
     .flatMap((s): Statement[] => {
       if (s.about === 'general') {
@@ -96,7 +96,7 @@ export function assertProven({ statements, notClear }: CheckedText, raw: RawText
 }
 
 /** "General knowledge" with a file, an address or a function of the project in it is a claim without proof. */
-function namesProject(ctx: SlotContext, text: string): boolean {
+function namesProject(ctx: AiContext, text: string): boolean {
   const { inventory, symbols } = ctx.scope.entry.bundle;
   const words = new Set((text.match(/[\w$./-]*[\w$]/g) ?? []).map((w) => w.replace(/^\.?\//, '')));
   const isCodeName = (name: string) => /[a-z][A-Z]|_/.test(name);
@@ -113,7 +113,7 @@ const nameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
 export const aiNote = (model: string): string => `Written by AI (${model}). What it says about the project is backed by quotes from its files.`;
 
-export function toBlocks(ctx: SlotContext, { statements, notClear }: Pick<CheckedText, 'statements' | 'notClear'>): AnswerBlock[] {
+export function toBlocks(ctx: AiContext, { statements, notClear }: Pick<CheckedText, 'statements' | 'notClear'>): AnswerBlock[] {
   return [
     ...statements.map((s): AnswerBlock => {
       const text = asMarkdown(s.text);
@@ -125,7 +125,7 @@ export function toBlocks(ctx: SlotContext, { statements, notClear }: Pick<Checke
 }
 
 /** The quoted words go into the note. Notebook places keep their cell, which is what the reader sees. */
-function refOf(ctx: SlotContext, { ref, quote }: AiClaim['cites'][number]): AnswerBlock['refs'][number] {
+function refOf(ctx: AiContext, { ref, quote }: AiClaim['cites'][number]): AnswerBlock['refs'][number] {
   const { path, line, endLine, cell, cellLine } = ref;
   const place = { revisionId: ctx.scope.revision.id, path, kind: refKindForClass(ctx.source.file(path)?.fileClass), note: quote };
   if (line === null) return { ...place, status: 'stale' };

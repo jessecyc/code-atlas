@@ -195,14 +195,6 @@ export function makeIssue(
   };
 }
 
-/** Line number (1-based) of a character offset in text. */
-export function lineAt(text: string, offset: number): number {
-  let line = 1;
-  const end = Math.min(offset, text.length);
-  for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) line++;
-  return line;
-}
-
 /** Precomputed line-start index for fast offset -> line lookups. */
 export class LineIndex {
   private starts: number[] = [0];
@@ -218,9 +210,6 @@ export class LineIndex {
       else hi = mid - 1;
     }
     return lo + 1;
-  }
-  get lineCount(): number {
-    return this.starts.length;
   }
 }
 

@@ -244,11 +244,6 @@ export class SnapshotCollector {
     this.files.push({ path, size: declaredSize, content: null, skipReason: 'pending' });
   }
 
-  /** Paths reserved and still waiting for content. */
-  get pendingPaths(): string[] {
-    return [...this.pending.keys()];
-  }
-
   /** Content of a reserved file (see `reserve`); the byte total is corrected to the actual size. */
   fillReserved(path: string, content: Buffer): void {
     const index = this.pending.get(path);

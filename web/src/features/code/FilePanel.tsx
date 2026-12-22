@@ -13,7 +13,7 @@ import { useProjectParams } from '../../lib/hooks';
 import { placeUrl, targetUrl } from '../../lib/nav';
 import { useUi } from '../../state/ui';
 import { ExplainPanel } from '../ask/ExplainPanel';
-import { Breakable } from '../flow/Breakable';
+import { Breakable } from '../../components/Breakable';
 import { Popover } from '../project/Popover';
 import { toast } from '../project/toast';
 import { parseLines } from './codeModel';

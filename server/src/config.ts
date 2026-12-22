@@ -57,11 +57,6 @@ export const UNLIMITED = Number.MAX_SAFE_INTEGER;
 /** "no timeout": the largest delay setTimeout / AbortSignal.timeout accept (2^31 - 1 ms, about 24.8 days) */
 export const NO_TIMEOUT_MS = 2_147_483_647;
 
-/** true for a size / count limit that means "no limit" */
-export function isUnlimited(value: number): boolean {
-  return !Number.isFinite(value) || value >= UNLIMITED;
-}
-
 export type LimitKind = 'count' | 'bytes' | 'ms';
 
 const UNLIMITED_WORDS = new Set(['0', 'unlimited', 'none', 'off', 'infinity', 'inf', 'no-limit', 'nolimit', 'no limit']);
@@ -206,11 +201,6 @@ export const config = {
     maxSteps: boundedEnv('CODEATLAS_FLOW_MAX_STEPS', 80, 10, 5_000),
     maxDepth: boundedEnv('CODEATLAS_FLOW_MAX_DEPTH', 8, 2, 64),
   },
-  /** node / edge budget of one architecture-map or lens payload (left-out parts load on demand) */
-  map: {
-    maxNodes: limitEnv('CODEATLAS_MAP_MAX_NODES', 'count', 1_500),
-    maxEdges: limitEnv('CODEATLAS_MAP_MAX_EDGES', 'count', 4_000),
-  },
   ai: {
     /** env credential is detected but AI stays disabled until the user enables it in Settings */
     envApiKeyPresent: Boolean(process.env.ANTHROPIC_API_KEY),
@@ -221,24 +211,3 @@ export const config = {
 };
 
 export type ImportLimits = typeof config.limits;
-
-/**
- * The limits a client may apply before uploading (AppSettings.limits). Unlimited values are sent as
- * UNLIMITED (a plain number); clients should treat values >= Number.MAX_SAFE_INTEGER, 0 or null as "no limit".
- */
-export function clientLimits(limits: ImportLimits): {
-  maxFiles: number;
-  maxTotalBytes: number;
-  maxFileBytes: number;
-  maxUploadBytes: number;
-  maxArchiveEntries: number;
-} {
-  const v = (n: number) => (isUnlimited(n) ? UNLIMITED : n);
-  return {
-    maxFiles: v(limits.maxFiles),
-    maxTotalBytes: v(limits.maxTotalBytes),
-    maxFileBytes: v(limits.maxFileBytes),
-    maxUploadBytes: v(limits.maxUploadBytes),
-    maxArchiveEntries: v(limits.maxArchiveEntries),
-  };
-}

@@ -16,7 +16,7 @@ const SECTIONS = [
   { id: 'start', label: 'What it does' },
   { id: 'pages', label: 'The pages' },
   { id: 'menus', label: 'The two menus' },
-  { id: 'places', label: 'Where facts come from' },
+  { id: 'places', label: 'Where all this comes from' },
   { id: 'ai', label: 'With AI and without' },
   { id: 'reads', label: 'What it can read' },
   { id: 'words', label: 'Words used here' },

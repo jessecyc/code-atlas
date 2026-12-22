@@ -270,7 +270,6 @@ export class BuildContext {
       summary: init.summary,
       tags: init.tags ?? [],
       technologies: [],
-      concepts: [],
       files: init.files ?? [],
       symbols: init.symbols ?? [],
       evidence: { ...init.evidence, refs: dedupeRefs(init.evidence.refs) },

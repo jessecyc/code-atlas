@@ -1,6 +1,6 @@
 /**
- * Contract of the "plain facts" surfaces: Overview, Map, What it can do, Facts, What was read, and everything
- * the AI writes. See docs/decisions.md D-020.
+ * Contract of the plain facts: what the project says about itself, its map, what it can do, its facts and what was
+ * read; and of what the AI writes. See docs/decisions.md D-020.
  *
  * One rule for every sentence: it carries a `basis`. There is no value for a guess, so a guess cannot be sent:
  *   code     read or counted directly from a file, with at least one ref
@@ -24,12 +24,6 @@ export interface FactRef {
   /** notebooks: what the reader sees in Jupyter */
   cell?: number;
   cellLine?: number;
-}
-
-export interface Statement {
-  basis: Basis;
-  text: string;
-  refs: FactRef[];
 }
 
 /** The author's own words, never changed or translated (only shortened at a sentence end). */
@@ -71,7 +65,7 @@ export function levelOfDepth(depth: number): TextLevel {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Overview: what the project says about itself
+// What the project says about itself
 // ---------------------------------------------------------------------------------------------------------------
 
 export interface ProjectAbout {
@@ -92,7 +86,7 @@ export interface ProjectAbout {
   readmeSections: { title: string; ref: FactRef }[];
 }
 
-/** One line of "Good to know" / the fact table on the Overview. */
+/** One short fact about the whole project, for example how to start it. */
 export interface GlanceRow {
   key: 'start' | 'needs' | 'opens-at' | 'on-your-computer' | 'runs-as' | 'talks-to' | 'keeps-data' | 'settings' | 'made-of' | 'tests' | 'license';
   label: string;
@@ -127,13 +121,6 @@ export interface HomeResponse {
 // ---------------------------------------------------------------------------------------------------------------
 
 export type MapColumn = 'people' | 'see' | 'work' | 'store' | 'outside';
-export const MAP_COLUMNS: { id: MapColumn; label: string }[] = [
-  { id: 'people', label: 'People' },
-  { id: 'see', label: 'What you see' },
-  { id: 'work', label: 'What does the work' },
-  { id: 'store', label: 'What it stores' },
-  { id: 'outside', label: 'Outside services it contacts' },
-];
 
 export interface MapBox {
   id: string;
@@ -165,31 +152,6 @@ export interface StartMap {
   arrows: MapArrow[];
   /** in the project, but not part of the running app (tests, evals, tools), each with the reason */
   asides: { id: string; title: string; folder: string; files: number; why: string }[];
-}
-
-/** GET /api/projects/:id/revisions/:rev/map/:boxId?folder=<path>  (contents of one box) */
-export interface MapBoxResponse {
-  box: MapBox;
-  /** [{ id: null, title: project }, { id: box }, folders...] */
-  breadcrumb: { title: string; boxId: string | null; folder: string | null }[];
-  contents: MapBoxRow[];
-  connections: { direction: 'uses' | 'used-by'; boxId: string; title: string; verb: string; detail: string; proof: FactRef[] }[];
-  /** doors answered here, by kind */
-  doors: { total: number; sample: Door[] };
-  /** files outside this box that use something in it directly, plus how many more are reached indirectly */
-  ifYouChange: { direct: FactRef[]; indirectFiles: number };
-  fileCount: number;
-}
-export interface MapBoxRow {
-  id: string;
-  kind: 'folder' | 'file';
-  name: string;
-  path: string;
-  files: number;
-  lines: number;
-  quote: Quote | null;
-  /** proven badges: "Answers requests", "Calls Claude", "Saves files", "Can be started", "Test" */
-  badges: string[];
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -283,7 +245,7 @@ export interface TwinServers {
   quote: Quote | null;
 }
 
-/** GET /api/projects/:id/revisions/:rev/doors/:doorId?version=<index of answeredBy> */
+/** One door step by step; `version`: the index in `door.answeredBy` that is followed. */
 export interface DoorDetailResponse {
   door: Door;
   version: number;
@@ -588,16 +550,6 @@ export interface CheckItem {
   lookedAt: string;
   refs: FactRef[];
 }
-/** added to RevisionDiff.facts */
-export interface FactChange {
-  area: FactsSection;
-  change: 'new' | 'gone' | 'changed';
-  text: string;
-  before?: string;
-  after?: string;
-  ref: FactRef | null;
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // What was read
 // ---------------------------------------------------------------------------------------------------------------
@@ -639,39 +591,6 @@ export interface ReadingResponse {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Questions that can be answered without AI
-// ---------------------------------------------------------------------------------------------------------------
-
-/** GET /api/projects/:id/revisions/:rev/quick-answers */
-export interface QuickAnswersResponse {
-  revisionId: string;
-  state: InsightState;
-  answers: { id: string; question: string; statements: Statement[]; more: { label: string; target: InsightTarget } | null }[];
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Guided tour (Learn): the same few stops for every project, filled with this project's facts
-// ---------------------------------------------------------------------------------------------------------------
-
-export interface TourStop {
-  id: 'what-it-is' | 'parts' | 'follow-one' | 'data' | 'outside' | 'start-it' | 'check-up';
-  title: string;
-  /** facts and quotes only */
-  statements: Statement[];
-  /** what to look at, e.g. "Open the map" */
-  action: { label: string; target: InsightTarget };
-  /** ideas from the library that help here and are proven to be used in this project */
-  ideas: { id: string; name: string }[];
-  done: boolean;
-}
-/** GET /api/projects/:id/learning/tour ; PUT /api/projects/:id/learning/tour/:stopId { done } -> TourResponse */
-export interface TourResponse {
-  revisionId: string;
-  state: InsightState;
-  stops: TourStop[];
-}
-
-// ---------------------------------------------------------------------------------------------------------------
 // AI-written text
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -686,83 +605,18 @@ export interface AiAccessInfo {
   capUsd: number | null;
 }
 
-/** project: the overview and one line per map box (one request) · part: one map box in detail · door: one thing it can do */
-export type AiSlotKind = 'project' | 'part' | 'door';
-
 /** A claim and the places that prove it. `from` is decided by the server from the cited files. */
 export interface AiClaim {
   text: string;
   from: 'code' | 'readme';
   cites: { ref: FactRef; quote: string }[];
 }
-export interface AiProjectText {
-  /** "Notes App is a ..." */
-  oneLine: AiClaim;
-  whatItDoes: AiClaim;
-  whoItIsFor: AiClaim | null;
-  whatYouCanDo: { title: string; claim: AiClaim; doorIds: string[] }[];
-  howItWorks: AiClaim[];
-  /** one per map box sent */
-  parts: { boxId: string; plainName: string; job: AiClaim }[];
-  worthKnowing: AiClaim[];
-  /** what the model could not tell */
-  notClear: string[];
-}
-export interface AiPartText {
-  whatItIs: AiClaim;
-  whyItExists: AiClaim | null;
-  howItWorks: AiClaim[];
-  ifItBreaks: AiClaim[];
-  notClear: string[];
-}
-export interface AiDoorText {
-  title: string;
-  purpose: AiClaim;
-  story: { text: string; ref: FactRef | null }[];
-  notClear: string[];
-}
-export interface AiContentBySlot {
-  project: AiProjectText;
-  part: AiPartText;
-  door: AiDoorText;
-}
 
-export interface AiSection<K extends AiSlotKind = AiSlotKind> {
-  slot: K;
-  /** '' for the project, else box id or door id */
-  subjectId: string;
-  status: 'ready' | 'outdated' | 'writing' | 'failed' | 'available' | 'locked';
-  /** present for ready and outdated (and older text while writing), whatever the AI state is now */
-  content: AiContentBySlot[K] | null;
-  written: { model: string; at: string; versionNumber: number } | null;
-  outdatedReason?: 'code-changed' | 'analysis-improved';
-  error?: { code: string; message: string; recovery: string };
-  estimatedUsd: number | null;
-}
-export interface AiRun {
-  id: string;
-  status: 'queued' | 'running' | 'done' | 'stopped' | 'canceled';
-  done: number;
-  failed: number;
-  total: number;
-  costUsd: number;
-  stop: { code: string; message: string } | null;
-}
-/** GET /api/projects/:id/revisions/:rev/ai  (no side effects) */
+/** GET /api/projects/:id/revisions/:rev/ai ; DELETE /api/projects/:id/ai -> DeleteResponse */
 export interface AiStateResponse {
   access: AiAccessInfo;
-  /** the project section always; parts and doors only when written, requested or failed */
-  sections: AiSection[];
-  run: AiRun | null;
-}
-/** POST /api/projects/:id/revisions/:rev/ai/generate -> 202 { run } | 200 { run: null } | 409 ai_locked (details: AiAccessInfo) */
-export interface AiGenerateRequest {
-  items: { slot: AiSlotKind; subjectId: string }[];
-  /** write again although a current text exists */
-  rewrite?: boolean;
-}
-export interface AiGenerateResponse {
-  run: AiRun | null;
+  /** texts by AI that are stored for the project: explanations, and summaries an earlier CodeAtlas had written */
+  texts: number;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -783,18 +637,9 @@ const enc = encodeURIComponent;
 const rv = (id: string, rev: string) => `/api/projects/${enc(id)}/revisions/${enc(rev)}`;
 export const insightApi = {
   home: (id: string, rev = 'active') => `${rv(id, rev)}/home`,
-  mapBox: (id: string, rev: string, boxId: string, folder?: string | null) => `${rv(id, rev)}/map/${enc(boxId)}${folder ? `?folder=${enc(folder)}` : ''}`,
   doors: (id: string, rev = 'active') => `${rv(id, rev)}/doors`,
-  door: (id: string, rev: string, doorId: string, version = 0) => `${rv(id, rev)}/doors/${enc(doorId)}${version ? `?version=${version}` : ''}`,
   facts: (id: string, rev = 'active') => `${rv(id, rev)}/facts`,
   reading: (id: string, rev = 'active') => `${rv(id, rev)}/reading`,
-  quickAnswers: (id: string, rev = 'active') => `${rv(id, rev)}/quick-answers`,
-  /** `about`: also the state of one part or door that has no text yet, with what it would cost */
-  ai: (id: string, rev = 'active', about?: { slot: 'part' | 'door'; subjectId: string } | null) => `${rv(id, rev)}/ai${about ? `?${about.slot}=${enc(about.subjectId)}` : ''}`,
-  aiGenerate: (id: string, rev = 'active') => `${rv(id, rev)}/ai/generate`,
-  aiEnsure: (id: string) => `/api/projects/${enc(id)}/ai/ensure`,
-  aiCancel: (id: string, runId: string) => `/api/projects/${enc(id)}/ai/runs/${enc(runId)}/cancel`,
+  ai: (id: string, rev = 'active') => `${rv(id, rev)}/ai`,
   aiDelete: (id: string) => `/api/projects/${enc(id)}/ai`,
-  tour: (id: string) => `/api/projects/${enc(id)}/learning/tour`,
-  tourStop: (id: string, stopId: string) => `/api/projects/${enc(id)}/learning/tour/${enc(stopId)}`,
 };

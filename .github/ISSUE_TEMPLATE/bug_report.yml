@@ -26,7 +26,7 @@ body:
       description: Ideally with a bundled demo (TaskBoard / FilingQA) or a public repository link.
       placeholder: |
         1. Open the practice project "TaskBoard"
-        2. Go to What it can do -> "Add"
+        2. Go to Features -> "Create task"
         3. ...
     validations:
       required: true
@@ -36,16 +36,14 @@ body:
       label: Area
       options:
         - Adding a project (folder / GitHub link / ZIP / folder path)
-        - Overview
-        - Map / detailed diagram
-        - What it can do / steps
-        - Facts / brief for your AI
+        - Architecture
+        - Features
+        - Files
+        - Data
+        - Copy for your coding AI
         - Code
-        - Learn
-        - Ask
-        - Texts by AI
-        - Read again / What changed
-        - Saved places, notes, reports
+        - Ask / explanations by AI
+        - Read again / versions
         - Settings
         - Installation / build / CI
         - Other

@@ -16,7 +16,6 @@ export interface StepInit {
   inputs?: string;
   outputs?: string;
   stateChanges?: string;
-  concepts?: string[];
   evidence: Evidence;
 }
 
@@ -28,11 +27,9 @@ export interface StepInit {
  * - FlowStep.index = 1-based position on the main path for main-path steps. Steps off it (other
  *   branches, error paths) are numbered after the main path in creation order and are shown as branch
  *   steps ("error branch of step 4"); substeps come last and are shown as "inside step N".
- * Implemented here (finalize), in assemble.ts (primaryPath, stepNumbering) and, identically, in
- * web/src/features/flow/flowModel.ts (defaultNext, stepNumbering); used by code annotations, the
- * overview ("Walks N steps on its main path"), the catalog and the Flow lab stepper.
+ * Implemented here (finalize) and in assemble.ts (primaryPath, stepNumbering).
  */
-export const DEFAULT_WALK_ORDER: readonly FlowTransition['kind'][] = ['normal', 'branch', 'async'];
+const DEFAULT_WALK_ORDER: readonly FlowTransition['kind'][] = ['normal', 'branch', 'async'];
 
 /** The transition the default walk takes from a step (never `error` or `loop`). */
 export function defaultTransition(step: FlowStep, exists: (id: string) => boolean = () => true): FlowTransition | undefined {
@@ -83,7 +80,6 @@ export class StepGraph {
       next: [],
       substeps: [],
       isSubstep,
-      concepts: init.concepts ?? [],
       evidence: init.evidence,
     };
     if (init.fromNodeId && init.fromNodeId !== init.nodeId) step.fromNodeId = init.fromNodeId;
@@ -143,7 +139,7 @@ export class StepGraph {
     const map = new Map<string, string>();
     const copies: [FlowStep, FlowStep][] = [];
     for (const s of steps) {
-      const c: FlowStep = { ...s, id: `s${++this.seq}`, next: [], substeps: [], concepts: [...s.concepts], evidence: { ...s.evidence, refs: [...s.evidence.refs] } };
+      const c: FlowStep = { ...s, id: `s${++this.seq}`, next: [], substeps: [], evidence: { ...s.evidence, refs: [...s.evidence.refs] } };
       map.set(s.id, c.id);
       copies.push([c, s]);
       this.steps.push(c);

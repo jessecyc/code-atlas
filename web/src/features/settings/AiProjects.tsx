@@ -1,4 +1,4 @@
-/** Where AI may be used. Every project has its own permission, and taking it back stops what is being written. */
+/** Where AI may be used. Every project has its own permission, and nothing is sent before somebody presses or asks. */
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { Project, ProjectPatchRequest, ProjectSummary } from '@codeatlas/shared';
 import { ErrorState } from '../../components/ui';

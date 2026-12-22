@@ -1,38 +1,32 @@
 /**
- * Find anything (Ctrl/Cmd+K). Inside a project it searches the version on screen and opens the result (an idea opens
- * on top of the current page); everywhere it also finds pages, projects and commands by name. Fully usable with the
- * keyboard (combobox + listbox).
+ * Find anything (Ctrl/Cmd+K). Inside a project it finds features, files, functions and text in the version on screen;
+ * everywhere it also finds pages, projects and commands by name. Fully usable with the keyboard (combobox + listbox).
  */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Braces,
   CornerDownLeft,
-  DoorOpen,
   FileCode2,
-  FileDown,
   FolderGit2,
   HelpCircle,
   LayoutGrid,
-  Lightbulb,
   MessageCircleQuestion,
-  Network,
-  Package,
   Plus,
   RefreshCw,
   Search,
   Settings,
   TextQuote,
+  Workflow,
 } from 'lucide-react';
-import { asksIfSafe, SAFETY_QUESTION, type SearchResponse, type SearchResult } from '@codeatlas/shared';
+import type { SearchResponse, SearchResult } from '@codeatlas/shared';
 import { api, errorMessage, getJson } from '../../lib/api';
 import { useProject } from '../../lib/hooks';
-import { projectBase, targetUrl, withConceptOverlay } from '../../lib/nav';
-import { factsSectionLabel, PROJECT_MENU_PAGES, PROJECT_TABS } from '../../lib/words';
+import { pathOfNode, projectBase, targetUrl } from '../../lib/nav';
+import { PROJECT_MENU_PAGES, PROJECT_TABS } from '../../lib/words';
 import { Spinner } from '../../components/feedback';
 import { useUi } from '../../state/ui';
-import { useConceptNames } from '../concept/links';
 import { useProjects } from './hooks';
 import { PAGE_KEYS } from './shortcuts';
 import { detailBeside, groupsOf, inShownOrder } from './listOrder';
@@ -48,17 +42,14 @@ interface Item {
 }
 
 /** several kinds of result can share a group: the reader looks for a thing, not for its technical kind */
-const RESULT_GROUPS: Record<SearchResult['type'], { label: string; icon: ReactNode }> = {
-  node: { label: 'Parts', icon: <Network size={15} aria-hidden /> },
-  door: { label: 'What it can do', icon: <DoorOpen size={15} aria-hidden /> },
-  flow: { label: 'What it can do', icon: <DoorOpen size={15} aria-hidden /> },
-  'entry-point': { label: 'What it can do', icon: <DoorOpen size={15} aria-hidden /> },
+const RESULT_GROUPS: Partial<Record<SearchResult['type'], { label: string; icon: ReactNode }>> = {
+  door: { label: 'Features', icon: <Workflow size={15} aria-hidden /> },
   file: { label: 'Files', icon: <FileCode2 size={15} aria-hidden /> },
   symbol: { label: 'Functions and classes', icon: <Braces size={15} aria-hidden /> },
-  technology: { label: 'Libraries', icon: <Package size={15} aria-hidden /> },
-  concept: { label: 'Ideas', icon: <Lightbulb size={15} aria-hidden /> },
   text: { label: 'Text in the files', icon: <TextQuote size={15} aria-hidden /> },
 };
+/** what one looks for by name comes before what merely contains the word */
+const ORDER: SearchResult['type'][] = ['door', 'file', 'symbol', 'text'];
 const MIN_QUERY = 2;
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -106,7 +97,6 @@ export function CommandPalette({ open, onClose, projectId, rev }: { open: boolea
 
 function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; projectId: string | null; rev: string | null }) {
   const navigate = useNavigate();
-  const loc = useLocation();
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
   const dq = useDebounced(q.trim(), 200);
@@ -119,8 +109,6 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
   const hasPages = Boolean(project.data?.activeRevision);
   const setAskOpen = useUi((s) => s.setAskOpen);
   const openDialog = useUi((s) => s.setProjectDialog);
-  // the search answers with an idea's id; its name is in the library, written as the library writes it
-  const ideaName = useConceptNames();
 
   const search = useQuery({
     queryKey: ['rev', projectId, revKey, 'search', dq],
@@ -143,21 +131,19 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
     const needle = q.trim().toLowerCase();
     const match = (s: string) => !needle || s.toLowerCase().includes(needle);
     if (projectId && search.data && dq.length >= MIN_QUERY) {
-      for (const r of search.data.results) {
+      for (const r of [...search.data.results].sort((a, b) => ORDER.indexOf(a.type) - ORDER.indexOf(b.type))) {
         const meta = RESULT_GROUPS[r.type];
-        const label = r.target.type === 'concept' ? ideaName(r.target.conceptId) : r.label;
+        // a file opens with everything connected to it; a function opens where it is written
+        if (!meta) continue;
+        const path = r.type === 'file' ? (r.target.type === 'code' ? r.target.path : r.target.type === 'node' ? pathOfNode(r.target.nodeId) : null) : null;
+        const { label } = r;
         out.push({
           id: `r:${r.type}:${r.id}`,
           group: meta.label,
           label,
           detail: detailBeside(label, r.detail),
           icon: meta.icon,
-          run: () => {
-            if (r.target.type === 'concept') {
-              onClose();
-              navigate({ pathname: loc.pathname, search: withConceptOverlay(loc.search, r.target.conceptId, r.target.depth) });
-            } else go(targetUrl(projectId, r.target, rev));
-          },
+          run: () => go(targetUrl(projectId, path ? { type: 'node', nodeId: `file:${path}` } : r.target, rev)),
         });
       }
     }
@@ -179,20 +165,9 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
         onClose();
         run();
       };
-      if (asksIfSafe(needle)) {
-        out.push({
-          id: 'q:safe',
-          group: 'Questions',
-          label: SAFETY_QUESTION,
-          detail: factsSectionLabel('before'),
-          icon: <MessageCircleQuestion size={15} aria-hidden />,
-          run: () => go(targetUrl(projectId, { type: 'facts', section: 'before' }, rev)),
-        });
-      }
       const actions: Item[] = [
         { id: 'a:ask', group: 'Do', label: 'Ask a question', icon: <MessageCircleQuestion size={15} aria-hidden />, run: act(() => setAskOpen(true)) },
         { id: 'a:read', group: 'Do', label: 'Read the project again', icon: <RefreshCw size={15} aria-hidden />, run: act(() => openDialog('read-again')) },
-        { id: 'a:download', group: 'Do', label: 'Brief and report', icon: <FileDown size={15} aria-hidden />, run: act(() => openDialog('download')) },
       ];
       out.push(...actions.filter((x) => match(x.label)));
     }
@@ -217,7 +192,7 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
     for (const c of commands) if (match(c.label)) out.push(c);
     // the arrow keys and Enter go through the list in the order it is shown, group after group
     return inShownOrder(out.slice(0, 60));
-  }, [q, dq, projectId, hasPages, rev, search.data, projects.data, loc.pathname, loc.search, openDialog, setAskOpen, ideaName]);
+  }, [q, dq, projectId, hasPages, rev, search.data, projects.data, openDialog, setAskOpen]);
 
   useEffect(() => setActive(0), [q, search.data]);
 
@@ -258,8 +233,8 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={items.length ? `${listId}-${active}` : undefined}
-          aria-label={projectId ? 'Find a part, file, function, text or idea' : 'Find a project or a page'}
-          placeholder={projectId ? 'Find a part, file, function, text or idea' : 'Find a project or a page'}
+          aria-label={projectId ? 'Find a feature, a file, a function or any text' : 'Find a project or a page'}
+          placeholder={projectId ? 'Find a feature, a file, a function or any text' : 'Find a project or a page'}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={onKey}
@@ -274,7 +249,7 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
             The search did not work. {errorMessage(search.error).message}
           </div>
         ) : null}
-        {projectId && dq.length >= MIN_QUERY && search.data && !search.data.results.length && !asksIfSafe(dq) ? (
+        {projectId && dq.length >= MIN_QUERY && search.data && !search.data.results.length ? (
           <div className="palette-note" role="status">
             Nothing was found for “{dq}”. Try part of a file or function name.
           </div>

@@ -1,14 +1,13 @@
-/** What a failed request means for a run: wait and try again, give up on this text, or stop everything. */
+/** What a failed request means for the reader, in the words of the page. */
 import { lastingProblem } from './access.js';
 import { AiUnavailableError } from './errors.js';
 
 export interface WritingProblem {
-  kind: 'temporary' | 'this-text' | 'lasting';
-  /** shown next to the text that could not be written */
+  /** it stays until the key, the account, the model or the limit changes, so it concerns every page */
+  lasting: boolean;
+  /** shown in place of the text that could not be written */
   error: { code: string; message: string; recovery: string };
 }
-
-const TEMPORARY = new Set(['rate_limited', 'overloaded', 'timeout', 'network', 'provider_error']);
 
 const UNUSABLE = { message: 'The AI answer was incomplete.', recovery: 'Try again.' };
 const TOO_LARGE = { message: 'This is too large for one request to this model.', recovery: 'Choose a model that takes longer texts in Settings.' };
@@ -30,8 +29,7 @@ const WORDS: Record<string, { message: string; recovery: string }> = {
 
 export function describeProblem(error: unknown): WritingProblem {
   const detail = error instanceof AiUnavailableError ? error.detail : null;
-  if (!detail) return { kind: 'this-text', error: { code: 'unexpected', message: 'The text could not be written.', recovery: 'Try again.' } };
+  if (!detail) return { lasting: false, error: { code: 'unexpected', message: 'The text could not be written.', recovery: 'Try again.' } };
   const words = WORDS[detail.code] ?? { message: detail.summary, recovery: detail.recovery };
-  const kind = lastingProblem(detail.code) || detail.code === 'spend_cap' ? 'lasting' : TEMPORARY.has(detail.code) ? 'temporary' : 'this-text';
-  return { kind, error: { code: detail.code, ...words } };
+  return { lasting: lastingProblem(detail.code) !== null || detail.code === 'spend_cap', error: { code: detail.code, ...words } };
 }

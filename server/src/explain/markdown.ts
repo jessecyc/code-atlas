@@ -13,10 +13,3 @@ export function asMarkdown(text: string): string {
     .join('')
     .replace(LINE_START, (_m, space: string, mark: string) => `${space}${mark.slice(0, -1)}\\${mark.slice(-1)}`);
 }
-
-/** Code that cannot leave its span, whatever it contains. */
-export function codeSpan(code: string): string {
-  const longest = Math.max(0, ...[...code.matchAll(/`+/g)].map((m) => m[0].length));
-  const fence = '`'.repeat(longest + 1);
-  return longest ? `${fence} ${code} ${fence}` : `${fence}${code}${fence}`;
-}

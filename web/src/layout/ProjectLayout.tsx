@@ -90,13 +90,9 @@ export function ProjectLayout() {
         {viewed ? <Outlet /> : pinned && data.activeRevision ? <VersionGone /> : <FirstReading data={data} />}
       </div>
       {viewed ? <AskDrawer /> : null}
-      <ProjectDialogs project={data.project} pinnedRev={pinnedRev(viewed)} />
+      <ProjectDialogs project={data.project} />
     </div>
   );
-}
-
-function pinnedRev(viewed: Revision | null | undefined): string | null {
-  return viewed && !viewed.isActive ? viewed.id : null;
 }
 
 function CouldNotOpen({ error, onRetry }: { error: unknown; onRetry: () => void }) {

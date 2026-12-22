@@ -3,13 +3,13 @@
  *
  * Sources: package files (declared, scope, version), imports (used, with the places), commands in npm scripts,
  * languages of the code, Docker / Compose / CI files, and the databases the architecture build found. The curated
- * catalog (knowledge module) only adds names, categories and concepts; unknown packages appear by name.
+ * catalog (knowledge module) only adds names and categories; unknown packages appear by name.
  *
  * Modules that come with Python or Node.js are part of the language and are not listed. A package nobody imports is
  * not called unused: the text of every file that was read is searched first, and the note says what was found.
  */
 import type { DependencyScope, ManifestDependency, SourceRef, TechCategory, TechnologyInstance } from '@codeatlas/shared';
-import { lookupLanguage, lookupPackage, type CatalogEntry } from '../../knowledge/index.js';
+import { lookupLanguage, lookupPackage, type CatalogEntry } from '../../knowledge/catalog.js';
 import { resourceForImage, slug } from '../resources.js';
 import type { BuildContext } from './context.js';
 import { CONFIG_NOTE, type DeploymentScan } from './deployment.js';
@@ -86,7 +86,7 @@ class TechnologyList {
     const entry: Entry = {
       tech: {
         id, name: known?.name ?? name, category: known?.category ?? category, version: null, declared: false, used: false, scope: 'unknown',
-        declaredIn: [], usageSites: [], nodeIds: [], conceptIds: [...(known?.conceptIds ?? [])], notes: [],
+        declaredIn: [], usageSites: [], nodeIds: [], notes: [],
       },
       files: new Set(), isPackage: false, testOnly: true, packageNames: new Set(), manifests: new Set(),
     };

@@ -12,7 +12,7 @@ export function ReadingProgress({ reading }: { reading: ImportState }) {
   return (
     <section className="ui-card pad add-progress" aria-label="Reading the project">
       <h2>{ended ? name : `Reading ${name || 'the project'}`}</h2>
-      {ended ? null : <p>The overview opens by itself when it is ready. {LARGE_PROJECTS}</p>}
+      {ended ? null : <p>The architecture opens by itself when it is ready. {LARGE_PROJECTS}</p>}
       {project && job ? (
         <JobProgressPanel
           projectId={project.id}

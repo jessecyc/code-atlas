@@ -1,31 +1,9 @@
-/**
- * Everything the browser knows and does about AI text: the state of a project's texts (asked again only while something
- * is being written), writing and stopping, and the next real step when AI cannot be used yet.
- */
+/** What the browser knows and does about AI: whether it can be used for a project, and the next real step when it cannot. */
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import type {
-  AiAccessInfo,
-  AiGenerateRequest,
-  AiGenerateResponse,
-  AiRun,
-  AiSection,
-  AiSlotKind,
-  AiStateResponse,
-  AiTestResponse,
-  AppSettings,
-  ProjectPatchRequest,
-} from '@codeatlas/shared';
+import type { AiAccessInfo, AiStateResponse, AiTestResponse, AppSettings, ProjectPatchRequest } from '@codeatlas/shared';
 import { api, deleteJson, getJson, insightApi, patchJson, postJson } from '../../lib/api';
 import { useAiSetup } from './setupStore';
-
-export type AiItems = AiGenerateRequest['items'];
-
-const WRITING_POLL_MS = 1500;
-
-export function isWriting(run: AiRun | null | undefined): boolean {
-  return run?.status === 'queued' || run?.status === 'running';
-}
 
 /** AI is set up in general; a project still needs its own permission. */
 export function aiIsOn(settings: AppSettings | undefined): boolean {
@@ -49,43 +27,6 @@ export function useAiState(projectId: string, rev: string, enabled = true) {
     queryKey: ['ai', projectId, rev],
     queryFn: ({ signal }) => getJson<AiStateResponse>(insightApi.ai(projectId, rev), signal),
     enabled: Boolean(projectId) && enabled,
-    refetchInterval: (q) => (isWriting(q.state.data?.run) ? WRITING_POLL_MS : false),
-  });
-}
-
-/** The state of one text. The server lists parts and doors only once they were asked for; others are free or locked. */
-export function sectionOf<K extends AiSlotKind>(state: AiStateResponse, slot: K, subjectId = ''): AiSection<K> {
-  const found = state.sections.find((s) => s.slot === slot && s.subjectId === subjectId);
-  return (
-    (found as AiSection<K> | undefined) ?? {
-      slot,
-      subjectId,
-      status: state.access.state === 'ready' ? 'available' : 'locked',
-      content: null,
-      written: null,
-      estimatedUsd: null,
-    }
-  );
-}
-
-/** Ask for texts. The answer comes at once; the texts follow in the background (useAiState). */
-export function useWriteAi(projectId: string, rev: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: AiGenerateRequest) => postJson<AiGenerateResponse>(insightApi.aiGenerate(projectId, rev), body),
-    onSuccess: ({ run }) => {
-      if (run) qc.setQueryData<AiStateResponse>(['ai', projectId, rev], (old) => (old ? { ...old, run } : old));
-    },
-    // also after an error: "not allowed" and "limit reached" change what the page offers
-    onSettled: () => void qc.invalidateQueries({ queryKey: ['ai', projectId] }),
-  });
-}
-
-export function useStopAi(projectId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (runId: string) => postJson<unknown>(insightApi.aiCancel(projectId, runId)),
-    onSettled: () => void qc.invalidateQueries({ queryKey: ['ai', projectId] }),
   });
 }
 
@@ -111,34 +52,30 @@ export function useAllowProject() {
 
 /**
  * The one button of a place that waits for AI: it does the next real step (set up, another key, allow this project,
- * raise the limit, try the connection again) and then asks for `items`, so the reader never has to come back and press again.
+ * raise the limit, try the connection again).
  */
-export function useNextAiStep(projectId: string, rev: string, items?: AiItems) {
+export function useNextAiStep(projectId: string) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const openSetup = useAiSetup((s) => s.open);
   const allow = useAllowProject();
-  const write = useWriteAi(projectId, rev);
   const test = useMutation({
     mutationFn: () => postJson<AiTestResponse>(api.aiTest()),
     onSettled: () => refreshAi(qc),
   });
-  const continueWriting = () => {
-    if (items?.length) write.mutate({ items });
-  };
   const run = (action: NonNullable<AiAccessInfo['action']>) => {
     switch (action.kind) {
       case 'set-up':
-        return openSetup({ projectId, rev, items });
+        return openSetup({ projectId });
       case 'replace-key':
-        return openSetup({ projectId, rev, items, replaceKey: true });
+        return openSetup({ projectId, replaceKey: true });
       case 'allow-project':
-        return allow.mutate(projectId, { onSuccess: continueWriting });
+        return allow.mutate(projectId);
       case 'raise-limit':
         return navigate('/settings?tab=ai');
       case 'retry':
-        return test.mutate(undefined, { onSuccess: (r) => r.ok && continueWriting() });
+        return test.mutate();
     }
   };
-  return { run, pending: allow.isPending || test.isPending || write.isPending, error: allow.error ?? test.error ?? write.error };
+  return { run, pending: allow.isPending || test.isPending, error: allow.error ?? test.error };
 }

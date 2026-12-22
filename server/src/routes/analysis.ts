@@ -1,80 +1,25 @@
 /**
- * Revision-scoped analysis routes (FR-03 .. FR-11, FR-15). ':rev' is a revision id or 'active'.
+ * Revision-scoped analysis routes (FR-03 .. FR-07, FR-15). ':rev' is a revision id or 'active'.
  * All data comes from the stored bundle of a revision that belongs to the project (isolation).
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type {
-  AnalysisJob,
-  ArchEdge,
-  ArchitectureResponse,
-  ArchNode,
-  ChildrenResponse,
-  ConceptSummary,
-  CoverageResponse,
-  FileContentResponse,
-  FilesResponse,
-  Flow,
-  FlowDetailResponse,
-  FlowListResponse,
-  FlowSummary,
-  LensResponse,
-  NodeDetailResponse,
-  OverviewResponse,
-  ProjectConceptsResponse,
-  SearchResponse,
-  SymbolDetailResponse,
-  TechnologiesResponse,
-} from '@codeatlas/shared';
-import {
-  breadcrumb,
-  coverageDetail,
-  fileAnnotations,
-  flowSummaries,
-  getArchitecture,
-  getChildren,
-  getLens,
-  impactOf,
-  search,
-  symbolDetail,
-} from '../analysis/query.js';
-import { KnownPlaces } from '../analysis/doors/places.js';
+import type { AnalysisJob, ArchEdge, ArchNode, FileContentResponse, FilesResponse, NodeDetailResponse, SearchResponse, SymbolDetailResponse } from '@codeatlas/shared';
+import { breadcrumb, fileAnnotations, flowSummaries, getChildren, impactOf, search, symbolDetail } from '../analysis/query.js';
 import { isFolderEntry } from '../analysis/inventory.js';
 import { withTextHits } from '../analysis/query/search.js';
-import { ACTIVE_STATUSES, publicJob, publicRevision } from '../db/index.js';
+import { ACTIVE_STATUSES, publicJob } from '../db/index.js';
 import { createReanalyzeJob } from '../jobs/service.js';
 import type { IndexedBundle } from '../services/bundles.js';
 import type { AppContext } from '../services/types.js';
 import { ApiHttpError, parse } from './errors.js';
-import { conceptSummary, masteryIndex, revisionScope, safeConcept, summaryOf, type RevisionScope } from './helpers.js';
-import { entityId, filePath, lensId, reanalyzeBody } from './schemas.js';
+import { revisionScope, type RevisionScope } from './helpers.js';
+import { entityId, filePath, reanalyzeBody } from './schemas.js';
 
 const P = '/api/projects/:id/revisions/:rev';
 
 /** asked for by an old link or an id that this version does not have */
 const gone = (code: string, what: string): ApiHttpError => new ApiHttpError(404, code, `This ${what} is not in this version of the project.`, 'It may have been renamed or removed. Open the newest version.');
-
-export function summarizeFlow(f: Flow): FlowSummary {
-  return {
-    id: f.id,
-    name: f.name,
-    technicalName: f.technicalName,
-    category: f.category,
-    stepCount: f.steps.filter((s) => !s.isSubstep).length,
-    status: f.status,
-    hasErrorPath: f.hasErrorPath,
-    hasAsync: f.hasAsync,
-    componentIds: f.componentIds,
-  };
-}
-
-export function safeFlowSummaries(entry: IndexedBundle): FlowSummary[] {
-  try {
-    return flowSummaries(entry.ix);
-  } catch {
-    return entry.bundle.flows.map(summarizeFlow);
-  }
-}
 
 const contentsCache = new WeakMap<IndexedBundle, Map<string, string>>();
 
@@ -87,78 +32,7 @@ function readContents(ctx: AppContext, scope: RevisionScope): Map<string, string
   return contents;
 }
 
-function conceptSummariesFor(ids: Iterable<string>): ConceptSummary[] {
-  const out: ConceptSummary[] = [];
-  const seen = new Set<string>();
-  for (const id of ids) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const s = summaryOf(id);
-    if (s) out.push(s);
-  }
-  return out;
-}
-
 export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): void {
-  // ---------------------------------------------------------------- overview
-  app.get(`${P}/overview`, async (req): Promise<OverviewResponse> => {
-    const scope = revisionScope(ctx, req);
-    const { bundle } = scope.entry;
-    return {
-      project: scope.project,
-      revision: publicRevision(scope.revision),
-      coverage: bundle.coverage,
-      lenses: bundle.lenses,
-      counts: {
-        nodes: bundle.nodes.length,
-        edges: bundle.edges.length,
-        flows: bundle.flows.length,
-        entryPoints: bundle.entryPoints.length,
-        technologies: bundle.technologies.length,
-        concepts: new Set(bundle.conceptInstances.map((c) => c.conceptId)).size,
-        files: bundle.coverage.totalFiles,
-        symbols: bundle.symbols.length,
-      },
-      isStale: !scope.revision.isActive,
-    };
-  });
-
-  // ---------------------------------------------------------------- architecture graph
-  app.get(`${P}/architecture`, async (req): Promise<ArchitectureResponse> => {
-    const scope = revisionScope(ctx, req);
-    return getArchitecture(scope.entry.ix);
-  });
-
-  app.get(`${P}/architecture/children`, async (req): Promise<ChildrenResponse> => {
-    const scope = revisionScope(ctx, req);
-    const { parent } = parse(z.object({ parent: entityId }), req.query ?? {}, 'query');
-    if (!scope.entry.ix.nodeById.has(parent)) throw gone('node_not_found', 'part');
-    return getChildren(scope.entry.ix, parent);
-  });
-
-  app.get(`${P}/lens/:lens`, async (req): Promise<LensResponse> => {
-    const scope = revisionScope(ctx, req);
-    const { lens } = parse(z.object({ lens: lensId }), { lens: (req.params as { lens?: string }).lens }, 'params');
-    const res = getLens(scope.entry.ix, lens);
-    if (lens === 'knowledge') {
-      const mastery = masteryIndex(ctx.repos.learning.masteryForProject(scope.project.id));
-      const byConcept = new Map<string, Set<string>>();
-      for (const inst of scope.entry.bundle.conceptInstances) {
-        const set = byConcept.get(inst.conceptId) ?? new Set<string>();
-        for (const n of inst.nodeIds) set.add(n);
-        byConcept.set(inst.conceptId, set);
-      }
-      const concepts: NonNullable<LensResponse['concepts']> = [];
-      for (const [cid, nodeIds] of byConcept) {
-        const c = safeConcept(cid);
-        if (!c) continue;
-        concepts.push({ concept: conceptSummary(c), nodeIds: [...nodeIds], mastery: mastery.get(cid) ?? null });
-      }
-      res.concepts = concepts;
-    }
-    return res;
-  });
-
   // ---------------------------------------------------------------- node / search
   app.get(`${P}/nodes/:nodeId`, async (req): Promise<NodeDetailResponse> => {
     const scope = revisionScope(ctx, req);
@@ -169,7 +43,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
     const parent = node.parentId ? (ix.nodeById.get(node.parentId) ?? null) : null;
     let children: ArchNode[];
     try {
-      children = getChildren(ix, nodeId).nodes;
+      children = getChildren(ix, nodeId);
     } catch {
       children = bundle.nodes.filter((n) => n.parentId === nodeId);
     }
@@ -187,10 +61,8 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
     }
     const flowIds = new Set(node.flows);
     for (const f of bundle.flows) if (f.participants.includes(nodeId) || f.componentIds.includes(nodeId)) flowIds.add(f.id);
-    const flows = safeFlowSummaries(scope.entry).filter((f) => flowIds.has(f.id));
+    const flows = flowSummaries(ix).filter((f) => flowIds.has(f.id));
     const technologies = bundle.technologies.filter((t) => node.technologies.includes(t.id) || t.nodeIds.includes(nodeId));
-    const conceptIds = new Set(node.concepts);
-    for (const ci of bundle.conceptInstances) if (ci.nodeIds.includes(nodeId)) conceptIds.add(ci.conceptId);
     const filePathOfNode = node.kind === 'file' ? node.files[0] : undefined;
     const symbols =
       node.level === 'A3' || node.kind === 'file'
@@ -225,7 +97,6 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
       outgoing,
       flows,
       technologies,
-      concepts: conceptSummariesFor(conceptIds),
       symbols,
       entryPoints,
       tests: node.tests,
@@ -233,7 +104,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
     };
   });
 
-  const searchTypes = ['node', 'file', 'symbol', 'technology', 'concept', 'flow', 'entry-point', 'door', 'text'] as const;
+  const searchTypes = ['node', 'file', 'symbol', 'technology', 'flow', 'entry-point', 'door', 'text'] as const;
   app.get(`${P}/search`, async (req): Promise<SearchResponse> => {
     const scope = revisionScope(ctx, req);
     const q = parse(
@@ -257,37 +128,6 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
     const limit = q.limit ?? 30;
     const names = search(scope.entry.ix, q.q, types, limit);
     return { query: q.q, results: withTextHits(names, () => readContents(ctx, scope), q.q, types, limit) };
-  });
-
-  // ---------------------------------------------------------------- flows
-  app.get(`${P}/flows`, async (req): Promise<FlowListResponse> => {
-    const scope = revisionScope(ctx, req);
-    return { flows: safeFlowSummaries(scope.entry), entryPoints: scope.entry.bundle.entryPoints };
-  });
-
-  function flowDetail(entry: IndexedBundle, flow: Flow): FlowDetailResponse {
-    const { ix, bundle } = entry;
-    const nodeIds = new Set<string>([...flow.participants, ...flow.componentIds]);
-    for (const s of flow.steps) {
-      nodeIds.add(s.nodeId);
-      if (s.componentId) nodeIds.add(s.componentId);
-      if (s.fromNodeId) nodeIds.add(s.fromNodeId);
-    }
-    const nodes = [...nodeIds].map((id) => ix.nodeById.get(id)).filter((n): n is ArchNode => Boolean(n));
-    const edgeIds = new Set(flow.steps.map((s) => s.edgeId).filter((e): e is string => Boolean(e)));
-    const edges = bundle.edges.filter((e) => edgeIds.has(e.id) || e.flows.includes(flow.id));
-    return { flow, nodes, edges };
-  }
-
-  app.get(`${P}/flows/:flowId`, async (req): Promise<FlowDetailResponse> => {
-    const scope = revisionScope(ctx, req);
-    const { flowId } = parse(z.object({ flowId: entityId }), { flowId: (req.params as { flowId?: string }).flowId }, 'params');
-    const flow = scope.entry.ix.flowById.get(flowId);
-    if (!flow) throw gone('flow_not_found', 'path');
-    // the facts know the places that a line of code only puts together (as on a door's page)
-    const places = new KnownPlaces(scope.entry.bundle.insight?.facts);
-    const outline = flow.outline && { ...flow.outline, steps: flow.outline.steps.map((s) => places.step(s)) };
-    return flowDetail(scope.entry, { ...flow, outline });
   });
 
   // ---------------------------------------------------------------- files / code
@@ -329,58 +169,6 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: AppContext): v
     const d = symbolDetail(scope.entry.ix, symbolId);
     if (!d) throw gone('symbol_not_found', 'function or class');
     return d;
-  });
-
-  app.get(`${P}/technologies`, async (req): Promise<TechnologiesResponse> => {
-    const scope = revisionScope(ctx, req);
-    return { technologies: scope.entry.bundle.technologies };
-  });
-
-  // ---------------------------------------------------------------- project concepts (+ prerequisite graph)
-  app.get(`${P}/concepts`, async (req): Promise<ProjectConceptsResponse> => {
-    const scope = revisionScope(ctx, req);
-    const mastery = masteryIndex(ctx.repos.learning.masteryForProject(scope.project.id));
-    const instances = new Map<string, (typeof scope.entry.bundle.conceptInstances)[number]>();
-    for (const ci of scope.entry.bundle.conceptInstances) if (!instances.has(ci.conceptId)) instances.set(ci.conceptId, ci);
-
-    // instance concepts + transitive prerequisites (bounded, cycle-safe)
-    const listed = new Map<string, ReturnType<typeof safeConcept>>();
-    const queue = [...instances.keys()];
-    while (queue.length && listed.size < 400) {
-      const id = queue.shift()!;
-      if (listed.has(id)) continue;
-      const c = safeConcept(id);
-      if (!c) continue;
-      listed.set(id, c);
-      for (const pre of c.prerequisites ?? []) if (!listed.has(pre)) queue.push(pre);
-    }
-    const concepts: ProjectConceptsResponse['concepts'] = [];
-    for (const [id, c] of listed) {
-      if (!c) continue;
-      concepts.push({ concept: conceptSummary(c), instance: instances.get(id) ?? null, mastery: mastery.get(id) ?? null });
-    }
-    const graph: ProjectConceptsResponse['graph'] = [];
-    const seen = new Set<string>();
-    const add = (from: string, to: string, kind: 'prerequisite' | 'related' | 'alternative') => {
-      if (!listed.has(from) || !listed.has(to) || from === to) return;
-      const key = kind === 'prerequisite' ? `${kind}|${from}|${to}` : `${kind}|${[from, to].sort().join('|')}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      graph.push({ from, to, kind });
-    };
-    for (const [id, c] of listed) {
-      if (!c) continue;
-      for (const pre of c.prerequisites ?? []) add(pre, id, 'prerequisite');
-      for (const r of c.related ?? []) add(id, r, 'related');
-      for (const a of c.alternatives ?? []) add(id, a, 'alternative');
-    }
-    return { concepts, graph };
-  });
-
-  // ---------------------------------------------------------------- coverage
-  app.get(`${P}/coverage`, async (req): Promise<CoverageResponse> => {
-    const scope = revisionScope(ctx, req);
-    return coverageDetail(scope.entry.ix);
   });
 
   // ---------------------------------------------------------------- reanalyze

@@ -25,10 +25,6 @@ export function notFound(what: string, recovery?: string): ApiHttpError {
   return new ApiHttpError(404, 'not_found', `${what} could not be found.`, recovery);
 }
 
-export function badRequest(message: string, recovery?: string, details?: unknown): ApiHttpError {
-  return new ApiHttpError(400, 'invalid_request', message, recovery, details);
-}
-
 export function errorBody(code: string, message: string, recovery?: string, details?: unknown): ApiError {
   const e: ApiError = { error: { code, message } };
   if (recovery) e.error.recovery = recovery;

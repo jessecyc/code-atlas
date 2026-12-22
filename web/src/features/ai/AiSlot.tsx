@@ -1,7 +1,6 @@
 /**
  * A place where AI would help: what it would give, and one button that leads to the next real step. Never a sample of
  * the text. `block` at most once per page; every further place uses `line`.
- * For texts that CodeAtlas stores (project, part, door) use AiSection, which shows this slot by itself.
  */
 import type { ReactNode } from 'react';
 import { Sparkles } from 'lucide-react';
@@ -9,13 +8,13 @@ import type { AiAccessInfo } from '@codeatlas/shared';
 import { Button } from '../../components/Button';
 import { errorMessage } from '../../lib/api';
 import { useProjectParams } from '../../lib/hooks';
-import { useAiState, useNextAiStep, type AiItems } from './aiState';
+import { useAiState, useNextAiStep } from './aiState';
 
 export function AiMark({ size = 16 }: { size?: number }) {
   return <Sparkles size={size} className="ui-ai-mark" aria-hidden />;
 }
 
-/** The look of a slot, for a known state. `gives` is what would appear here, without a full stop: "A plain summary of this project". */
+/** The look of a slot, for a known state. `gives` is what would appear here, without a full stop: "Questions in your own words". */
 export function AiSlotView({ gives, size = 'block', note, action }: { gives: ReactNode; size?: 'block' | 'line'; note: ReactNode; action?: ReactNode }) {
   if (size === 'line') {
     return (
@@ -57,9 +56,9 @@ export function AiSlotButton({ size = 'block', loading, onClick, children }: { s
 }
 
 /** AI cannot be used right now: why, in the server's words, and the next step. */
-export function AiLocked({ gives, size = 'block', access, items }: { gives: ReactNode; size?: 'block' | 'line'; access: AiAccessInfo; items?: AiItems }) {
-  const { projectId, rev } = useProjectParams();
-  const step = useNextAiStep(projectId, rev, items);
+export function AiLocked({ gives, size = 'block', access }: { gives: ReactNode; size?: 'block' | 'line'; access: AiAccessInfo }) {
+  const { projectId } = useProjectParams();
+  const step = useNextAiStep(projectId);
   const { action } = access;
   const note = size === 'line' ? 'available with AI.' : `Available with AI. ${access.message}`;
   return (

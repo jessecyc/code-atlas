@@ -6,17 +6,16 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Answer, AnswerBlock, AskRequest, AskScope, ExplainVariant, TextLevel, UiLanguage } from '@codeatlas/shared';
 import { LEVEL_DEPTH } from '@codeatlas/shared';
+import { ClaimChecker } from '../ai/claims.js';
+import { atMost, type AiContext } from '../ai/context.js';
+import { excerpts, factsBlock, readmeBlock, type Span } from '../ai/material.js';
 import { scrubSecrets, wrapUntrusted } from '../ai/prompts.js';
-import { ClaimChecker } from '../ai/slots/claims.js';
-import { excerpts, factsBlock, readmeBlock, type Span } from '../ai/slots/material.js';
-import { WRITING_RULES } from '../ai/slots/rules.js';
-import { atMost, type SlotContext } from '../ai/slots/types.js';
+import { WRITING_RULES } from '../ai/rules.js';
 import { languageRule, type Length } from '../ai/text.js';
-import { getConcept } from '../knowledge/index.js';
 import type { RevisionScope } from '../routes/helpers.js';
 import type { AppContext } from '../services/types.js';
 import { requestedLevel } from './depth.js';
-import { fileSpans, focusOn, type Focus } from './focus.js';
+import { fileSpans, focusOn } from './focus.js';
 import { doorScore, findPassages, termsOf, withEarlier } from './passages.js';
 import { projectFacts } from './project-facts.js';
 import { AiLockedError, askModel, requireMaterial, type Written } from './request.js';
@@ -56,7 +55,7 @@ interface CheckedAnswer extends CheckedText {
 /** One question with everything needed to answer it. */
 interface Inquiry {
   app: AppContext;
-  ctx: SlotContext;
+  ctx: AiContext;
   question: string;
   earlier: Answer[];
   level: TextLevel;
@@ -68,14 +67,13 @@ interface Inquiry {
 export async function ask(app: AppContext, scope: RevisionScope, req: AskRequest, earlier: Answer[]): Promise<Answer> {
   const ctx = requireMaterial(app, scope);
   const { project, revision } = scope;
-  const ideaId = req.scope.type === 'concept' ? req.scope.conceptId : null;
   const inquiry: Inquiry = {
     app,
     ctx,
     // a key pasted into a question is neither sent nor stored
     question: scrubSecrets(req.question.trim().slice(0, MAX.question)),
     earlier: earlier.slice(-MAX.turns),
-    level: requestedLevel({ profile: app.repos.learning.getProfile(), projectId: project.id }, req, ideaId),
+    level: requestedLevel({ profile: app.repos.learning.getProfile(), projectId: project.id }, req),
     manner: req.variant && MANNER[req.variant],
     contents: app.repos.projects.allFileContents(project.id, revision.id),
   };
@@ -118,7 +116,8 @@ async function answerInquiry(inquiry: Inquiry, about: AskScope): Promise<Written
 function material(inquiry: Inquiry, about: AskScope): string {
   const { ctx, question, earlier, contents } = inquiry;
   const terms = withEarlier(termsOf(question), earlier.slice(-1).flatMap((a) => termsOf(a.question)));
-  const focus = about.type === 'project' ? null : focusOfScope(inquiry, about);
+  // a conversation of an earlier CodeAtlas can be about an idea; what it says about it is sent with the earlier questions
+  const focus = about.type === 'project' || about.type === 'concept' ? null : focusOn(ctx, about);
   const parts: [string, string][] = [
     ['Facts about the project:', factsBlock(projectFacts(ctx, doorScore(terms)))],
     ['README:', readmeBlock(ctx, README_CHARS)],
@@ -132,13 +131,6 @@ function material(inquiry: Inquiry, about: AskScope): string {
 function turn({ question, blocks }: Answer): string {
   const text = blocks.map((b) => b.text).join('\n');
   return wrapUntrusted('earlier question and answer', `Question: ${question}\nAnswer: ${text.slice(0, MAX.turnChars)}`);
-}
-
-type FocusPart = Pick<Focus, 'facts' | 'spans'>;
-
-function focusOfScope({ ctx }: Inquiry, about: Exclude<AskScope, { type: 'project' }>): FocusPart | null {
-  if (about.type === 'concept') return { facts: [`The idea: ${getConcept(about.conceptId)?.name ?? about.conceptId}`], spans: [] };
-  return focusOn(ctx, about);
 }
 
 /** The files and words the model wants to see. */

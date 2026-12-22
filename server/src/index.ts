@@ -16,7 +16,6 @@ import fastifyStatic from '@fastify/static';
 // config.ts loads the optional .env file (repository root, or CODEATLAS_ENV_FILE) before it reads any setting
 import { config, configWarnings, dotEnv, type ImportLimits } from './config.js';
 import { createRepos, nowIso, openDatabase } from './db/index.js';
-import { stopAiRuns } from './ai/runs.js';
 import { createJobExecutor } from './jobs/analyze.js';
 import { inProcess, inThread } from './jobs/analysis-thread.js';
 import { JobRunner } from './jobs/runner.js';
@@ -30,8 +29,6 @@ import { BundleCache } from './services/bundles.js';
 import { SettingsService } from './services/settings.js';
 import { errorCode } from './services/telemetry.js';
 import type { AppContext, ServerOptions } from './services/types.js';
-
-export type { AppContext, ServerOptions } from './services/types.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -179,7 +176,6 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
   });
 
   app.addHook('onClose', async () => {
-    stopAiRuns(ctx, null);
     const pending = await runner.stop();
     const message = 'CodeAtlas was closed before this project was read. Choose "Try again" to read it.';
     for (const jobId of pending) {

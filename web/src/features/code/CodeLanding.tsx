@@ -2,7 +2,7 @@
 import type { HomeResponse } from '@codeatlas/shared';
 import { List, ListSkeleton, PageHead, Row, Section } from '../../components/ui';
 import { count } from '../../lib/words';
-import { Breakable } from '../flow/Breakable';
+import { Breakable } from '../../components/Breakable';
 import { splitFactLine } from './codeModel';
 import type { ProjectFile } from './data';
 import type { AddressOf } from './FileFinder';

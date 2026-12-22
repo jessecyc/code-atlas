@@ -13,15 +13,12 @@ import {
   levelOfDepth,
   type AppSettings,
   type Depth,
-  type DoorDetailResponse,
   type DoorsResponse,
   type FactsResponse,
   type HomeResponse,
   type LearnerProfile,
-  type MapBoxResponse,
   type ProfilePatch,
   type ProjectDetailResponse,
-  type QuickAnswersResponse,
   type ReadingResponse,
   type TextLevel,
 } from '@codeatlas/shared';
@@ -64,16 +61,8 @@ function useOfVersion<T>(projectId: string, rev: string, key: (string | number)[
 export function useHome(projectId: string, rev: string, enabled = true) {
   return useOfVersion<HomeResponse>(projectId, rev, ['home'], insightApi.home(projectId, rev), enabled);
 }
-/** The contents of one box of the map, or of a folder inside it. */
-export function useMapBox(projectId: string, rev: string, boxId: string | null, folder: string | null = null) {
-  return useOfVersion<MapBoxResponse>(projectId, rev, ['map', boxId ?? '', folder ?? ''], insightApi.mapBox(projectId, rev, boxId ?? '', folder), Boolean(boxId));
-}
 export function useDoors(projectId: string, rev: string, enabled = true) {
   return useOfVersion<DoorsResponse>(projectId, rev, ['doors'], insightApi.doors(projectId, rev), enabled);
-}
-/** One door with its steps; `version` picks one of two programs that answer the same address. */
-export function useDoor(projectId: string, rev: string, doorId: string | null, version = 0) {
-  return useOfVersion<DoorDetailResponse>(projectId, rev, ['door', doorId ?? '', version], insightApi.door(projectId, rev, doorId ?? '', version), Boolean(doorId));
 }
 export function useFacts(projectId: string, rev: string, enabled = true) {
   return useOfVersion<FactsResponse>(projectId, rev, ['facts'], insightApi.facts(projectId, rev), enabled);
@@ -82,11 +71,6 @@ export function useFacts(projectId: string, rev: string, enabled = true) {
 export function useReading(projectId: string, rev: string, enabled = true) {
   return useOfVersion<ReadingResponse>(projectId, rev, ['reading'], insightApi.reading(projectId, rev), enabled);
 }
-/** Common questions answered from facts alone. */
-export function useQuickAnswers(projectId: string, rev: string, enabled = true) {
-  return useOfVersion<QuickAnswersResponse>(projectId, rev, ['quick-answers'], insightApi.quickAnswers(projectId, rev), enabled);
-}
-
 export function useProfile() {
   return useQuery({
     queryKey: ['profile'],
@@ -129,16 +113,3 @@ export function useDefaultDepth(): Depth {
 
 const LESS_MOTION = '(prefers-reduced-motion: reduce)';
 
-/** Things appear at once instead of moving: the reader's own choice (Settings) or the one of this computer. */
-export function useReducedMotion(): boolean {
-  const chosen = useUi((s) => s.reducedMotion);
-  const [asked, setAsked] = useState<boolean>(() => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(LESS_MOTION).matches);
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia(LESS_MOTION);
-    const onChange = () => setAsked(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-  return chosen || asked;
-}

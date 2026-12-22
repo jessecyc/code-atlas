@@ -1,15 +1,14 @@
 /**
- * "Set up AI" on the page where it was asked for: what is sent, what it costs, a key, two decisions, one button. Then
- * the text that was waiting is requested, so the reader continues where they were.
+ * "Set up AI" on the page where it was asked for: what is sent, what it costs, a key, two decisions, one button.
  * Only what is missing is asked: with a key already there, no key field; outside a project, no project question.
  */
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink } from 'lucide-react';
-import type { AiGenerateRequest, AiTestResponse, AppSettings, ProjectPatchRequest, SettingsPatch } from '@codeatlas/shared';
+import type { AiTestResponse, AppSettings, ProjectPatchRequest, SettingsPatch } from '@codeatlas/shared';
 import { Button } from '../../components/Button';
 import { ErrorState, Skeleton } from '../../components/feedback';
-import { api, ApiRequestError, errorMessage, insightApi, patchJson, postJson, putJson } from '../../lib/api';
+import { api, ApiRequestError, errorMessage, patchJson, postJson, putJson } from '../../lib/api';
 import { useProject, useSettings } from '../../lib/hooks';
 import { dollars } from '../../lib/words';
 import { Dialog } from '../project/Dialog';
@@ -174,7 +173,7 @@ function HowToGetAKey() {
   );
 }
 
-/** Save key and agreement, try the connection, allow the project, then ask for the text that was waiting. */
+/** Save key and agreement, try the connection, then allow the project. */
 function useTurnOn(request: AiSetupRequest, onDone: () => void) {
   const qc = useQueryClient();
   return useMutation({
@@ -184,14 +183,9 @@ function useTurnOn(request: AiSetupRequest, onDone: () => void) {
       const test = await postJson<AiTestResponse>(api.aiTest());
       if (!test.ok) throw new ApiRequestError(0, test.error?.code ?? 'ai_test', test.error?.message ?? 'Anthropic did not answer.', test.error?.recovery);
       if (projectId) await patchJson<unknown>(api.project(projectId), { aiConsent: true } satisfies ProjectPatchRequest);
-      if (request.projectId && request.items?.length) {
-        // AI is on either way; if this one request fails, the waiting place offers its button again
-        const body: AiGenerateRequest = { items: request.items };
-        await postJson<unknown>(insightApi.aiGenerate(request.projectId, request.rev), body).catch(() => undefined);
-      }
     },
     onSuccess: () => {
-      toast(request.items?.length ? 'AI is on. Your text is being written.' : 'AI is on.');
+      toast('AI is on.');
       onDone();
     },
     onSettled: () => {

@@ -7,7 +7,7 @@ import { RefreshCw } from 'lucide-react';
 import type { Project } from '@codeatlas/shared';
 import { Button, Skeleton } from '../../../components/ui';
 import { useSettings } from '../../../lib/hooks';
-import { Breakable } from '../../flow/Breakable';
+import { Breakable } from '../../../components/Breakable';
 import { applyServerLimits } from '../../project/folderAccess';
 import { checkRef, normalizeSubdir } from '../../project/githubUrl';
 import { useDemos } from '../../project/hooks';
@@ -49,7 +49,7 @@ export function SourceForm({ children, ready, busy, onSubmit }: { children: Reac
     <form className="again-form" onSubmit={submit}>
       {children}
       <div className="again-end">
-        <span>The version you see now is kept, and so are your notes, saved places and progress.</span>
+        <span>The version you see now is kept.</span>
         <Button type="submit" variant="primary" disabled={!ready} loading={busy}>
           {busy ? null : <RefreshCw size={14} aria-hidden />} Read again
         </Button>

@@ -1,14 +1,12 @@
 /**
- * Search by name (parts, files, functions, settings, things the project can do, ideas) and in the text of every file.
+ * Search by name (parts, files, functions, settings, things the project can do) and in the text of every file.
  * Names are scored: exact > prefix > whole token > token prefix > substring, case-insensitive; secondary fields
  * (paths, qualified names, ids) count slightly less than the label. Text hits follow after the names.
  */
-import type { ArchNode, Door, NavTarget, NodeKind, SearchResult, SettingFact, SymbolKind, TechCategory } from '@codeatlas/shared';
+import type { ArchNode, Door, NavTarget, NodeKind, SearchResult, SettingFact, SymbolKind, TechCategory, TechnologyInstance } from '@codeatlas/shared';
 import { plainRoute } from '../flows/route-table.js';
 import { isFolderEntry } from '../inventory.js';
-import { conceptName } from '../../learning/util.js';
 import type { BundleIndex } from '../query.js';
-import { techNodeId } from './lens.js';
 import { textSearch } from './text-search.js';
 
 interface Candidate {
@@ -29,7 +27,6 @@ const TYPE_BOOST: Record<SearchResult['type'], number> = {
   symbol: 2,
   technology: 2,
   text: 1,
-  concept: 1,
   file: 1,
 };
 
@@ -128,10 +125,6 @@ function buildCandidates(ix: BundleIndex): Candidate[] {
         alts: [e.route ?? '', e.method && e.route ? `${e.method} ${e.route}` : ''].filter(Boolean),
       }),
     ),
-    ...[...new Set(b.conceptInstances.map((c) => c.conceptId))].map((conceptId): Candidate => {
-      const slug = conceptId.replace(/^concept:/, '');
-      return { type: 'concept', id: conceptId, label: conceptName(conceptId), detail: 'An idea this project uses', target: { type: 'concept', conceptId }, alts: [slug, slug.replace(/-/g, ' ')] };
-    }),
   ];
 }
 
@@ -139,6 +132,8 @@ function nodeCandidate(ix: BundleIndex, n: ArchNode): Candidate {
   const parent = n.parentId ? ix.nodeById.get(n.parentId) : undefined;
   return { type: 'node', id: n.id, label: n.name, detail: nodeDetail(n, parent), target: { type: 'node', nodeId: n.id }, alts: [n.id, ...n.tags] };
 }
+
+const techNodeId = (t: TechnologyInstance): string => (t.id.startsWith('tech:') ? t.id : `tech:${t.id}`);
 
 function technologyCandidates(ix: BundleIndex): Candidate[] {
   return ix.bundle.technologies.map((t): Candidate => {

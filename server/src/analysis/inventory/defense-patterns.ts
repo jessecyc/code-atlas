@@ -1,8 +1,7 @@
 /**
- * Defence-in-depth secret patterns shared by the export safety pass (export/safety.ts) and the AI
- * prompt/response scrubber (ai/prompts.ts). Stored content is already redacted by redact.ts; these
- * conservative patterns run again on text that leaves the app (exports) or goes to / comes from a
- * model. They are independent of redact.ts on purpose, so a regression there does not silently
+ * Defence-in-depth secret patterns for the AI prompt/response scrubber (ai/prompts.ts). Stored content
+ * is already redacted by redact.ts; these conservative patterns run again on text that goes to or comes
+ * from a model. They are independent of redact.ts on purpose, so a regression there does not silently
  * remove this second layer. Detection is never guaranteed complete.
  *
  * Every pattern keeps surrounding text and replaces only the value; values that are already a

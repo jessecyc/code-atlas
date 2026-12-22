@@ -1,12 +1,11 @@
 /**
- * Classification of calls the resolver could not tie to a project symbol, and concept
- * detection for flow steps.
+ * Classification of calls the resolver could not tie to a project symbol.
  *
  * Unresolved calls are never silently dropped: they either become steps (response,
  * validation, transaction, render, unresolved dispatch, ...) or are summarized in the
  * description of the step that contains them (library / built-in calls).
  */
-import { extractStatusCode, splitWords } from './text.js';
+import { extractStatusCode } from './text.js';
 
 export type Side = 'server' | 'client' | 'other';
 
@@ -225,111 +224,4 @@ export function classifyUnresolvedCall(callee: string, args: string | undefined,
     return { kind: 'handed-in', what: `\`${chain}\`` };
   }
   return { kind: 'other-member' };
-}
-
-// ---------------------------------------------------------------------------
-// Concepts (canonical ids from PLAN.md section 4 only)
-// ---------------------------------------------------------------------------
-
-export const ALLOWED_CONCEPTS = new Set([
-  'functions-and-call-stack', 'modules-and-imports', 'asynchronous-programming', 'event-loop', 'error-handling',
-  'classes-and-objects', 'type-systems', 'data-structures', 'algorithmic-complexity', 'layered-architecture',
-  'separation-of-concerns', 'repository-pattern', 'dependency-injection', 'event-driven-architecture', 'monorepos',
-  'client-server-model', 'http', 'rest-api', 'json', 'dom-and-events', 'fetch-and-ajax', 'single-page-applications',
-  'react-components', 'react-hooks', 'cors', 'nodejs-runtime', 'express-framework', 'middleware', 'input-validation',
-  'python-web-frameworks', 'configuration-and-environment', 'logging-and-observability', 'caching', 'cli-applications',
-  'relational-databases', 'sql', 'database-transactions', 'database-indexes', 'orm', 'sqlite', 'key-value-stores',
-  'containers', 'container-orchestration', 'ci-cd', 'package-management', 'authentication', 'authorization',
-  'secrets-management', 'sql-injection', 'cross-site-scripting', 'prompt-injection', 'unit-testing',
-  'integration-testing', 'test-doubles', 'large-language-models', 'prompt-engineering', 'tool-calling',
-  'structured-outputs', 'ai-agents', 'agent-orchestration-graphs', 'embeddings', 'vector-search',
-  'approximate-nearest-neighbor', 'retrieval-augmented-generation', 'text-chunking', 'lexical-search-bm25',
-  'hybrid-search', 'reciprocal-rank-fusion', 'reranking', 'llm-evaluation', 'machine-learning-basics',
-  'train-validation-test-split', 'overfitting-and-regularization', 'two-tower-retrieval', 'ranking-metrics',
-  'etl-pipelines', 'batch-vs-streaming', 'message-brokers', 'event-time-and-watermarks', 'idempotency-and-deduplication',
-  'data-lineage', 'dataframes', 'workflow-orchestration', 'checkpointing-and-recovery', 'probability-basics',
-  'descriptive-statistics', 'hypothesis-testing', 'p-values', 'confidence-intervals', 'ab-testing',
-  'variance-reduction-cuped', 'linear-regression', 'causal-inference', 'vectors', 'dot-product', 'cosine-similarity',
-  'matrices', 'graphs-and-graph-theory', 'retries-and-backoff', 'rate-limiting', 'queues-and-backpressure',
-]);
-
-/** Name patterns -> concept slugs (matched against identifier words and raw text). */
-const NAME_CONCEPTS: [RegExp, string][] = [
-  [/\bembed(ding|dings|s)?\b|\bembed\b|\bencode texts?\b/, 'embeddings'],
-  [/\bvector\b|similarity search|\bknn\b|\bfaiss\b|\bhnsw\b|\bnearest\b/, 'vector-search'],
-  [/\bann\b|\bhnsw\b|\bfaiss\b/, 'approximate-nearest-neighbor'],
-  [/\brrf\b|reciprocal rank|rank fusion/, 'reciprocal-rank-fusion'],
-  [/\bbm25\b|\blexical\b/, 'lexical-search-bm25'],
-  [/\bhybrid\b/, 'hybrid-search'],
-  [/\brerank(er|ing)?\b|\bre rank\b|cross encoder/, 'reranking'],
-  [/\bchunk(s|ing|er)?\b/, 'text-chunking'],
-  [/\brag\b|retrieval augmented/, 'retrieval-augmented-generation'],
-  [/\bcosine\b/, 'cosine-similarity'],
-  [/\bdot product\b/, 'dot-product'],
-  [/\bretry\b|\bretries\b|\bbackoff\b/, 'retries-and-backoff'],
-  [/\brate limit(er|ing)?\b|\bthrottle\b/, 'rate-limiting'],
-  [/\bcache(d|s)?\b|\bmemoize\b/, 'caching'],
-  [/\bauthenticate\b|\blogin\b|\bjwt\b|\bauth\b|\bsession token\b/, 'authentication'],
-  [/\bauthorize\b|\bpermission(s)?\b|\brbac\b/, 'authorization'],
-  [/\bvalidat(e|ion|or)\b|\bschema\b|\bsanitize\b/, 'input-validation'],
-  [/\btransaction\b/, 'database-transactions'],
-  [/\btrain test split\b|\btrain val\b/, 'train-validation-test-split'],
-  [/\btrain\b|\bfit\b/, 'machine-learning-basics'],
-  [/\bndcg\b|\bmrr\b|\brecall at\b|\bprecision at\b/, 'ranking-metrics'],
-  [/\bcuped\b/, 'variance-reduction-cuped'],
-  [/\bt ?test\b|\bp ?value\b|\bhypothesis\b/, 'hypothesis-testing'],
-  [/\bdedup(e|licate)?\b|\bidempoten(t|cy)\b/, 'idempotency-and-deduplication'],
-  [/\bwatermark\b/, 'event-time-and-watermarks'],
-  [/\bcheckpoint\b/, 'checkpointing-and-recovery'],
-  [/\bprompt\b/, 'prompt-engineering'],
-  [/\btool call(s|ing)?\b/, 'tool-calling'],
-  [/\bab test\b|\bexperiment assignment\b/, 'ab-testing'],
-];
-
-/** Concept ids suggested by an identifier or callee text. */
-export function conceptsFromName(text: string): string[] {
-  const hay = ` ${splitWords(text).join(' ')} ${text.toLowerCase()} `;
-  const out: string[] = [];
-  for (const [re, slug] of NAME_CONCEPTS) {
-    if (re.test(hay) && !out.includes(`concept:${slug}`)) out.push(`concept:${slug}`);
-  }
-  return out;
-}
-
-/** Keep only canonical concept ids, deduplicated, in order. */
-export function cleanConcepts(ids: (string | null | undefined | false)[]): string[] {
-  const out: string[] = [];
-  for (const id of ids) {
-    if (!id) continue;
-    const full = id.startsWith('concept:') ? id : `concept:${id}`;
-    if (ALLOWED_CONCEPTS.has(full.slice('concept:'.length)) && !out.includes(full)) out.push(full);
-  }
-  return out;
-}
-
-/** Concepts for a data access via a given library. */
-export function conceptsForData(via: string, statement: string | null, resourceKind: string | null): string[] {
-  const v = via.toLowerCase();
-  const ids: string[] = [];
-  if (statement && /\b(select|insert|update|delete|create|replace|upsert)\b/i.test(statement)) ids.push('sql');
-  if (/sqlite/.test(v)) ids.push('sqlite', 'relational-databases');
-  else if (/pg|postgres|mysql|psycopg/.test(v)) ids.push('relational-databases');
-  if (/prisma|sqlalchemy|mongoose|sequelize|typeorm|knex|django|peewee|orm/.test(v)) ids.push('orm');
-  if (/redis/.test(v) || resourceKind === 'cache') ids.push('caching', 'key-value-stores');
-  if (/pandas|polars/.test(v)) ids.push('dataframes');
-  if (/chroma|faiss|qdrant|pinecone|weaviate|milvus/.test(v)) ids.push('vector-search');
-  return cleanConcepts(ids);
-}
-
-/** Concepts for an AI provider call. */
-export function conceptsForAi(provider: string, operation: string | null): string[] {
-  const op = `${provider} ${operation ?? ''}`.toLowerCase();
-  const ids: string[] = [];
-  if (/embed|encode|sentence-transformers/.test(op)) ids.push('embeddings');
-  if (/messages|chat|complet|generate|invoke|llm|anthropic|openai|claude|gpt/.test(op) && !/embed/.test(op)) ids.push('large-language-models');
-  if (/langgraph/.test(op)) ids.push('agent-orchestration-graphs', 'ai-agents');
-  if (/langchain/.test(op)) ids.push('large-language-models');
-  if (/tool/.test(op)) ids.push('tool-calling');
-  if (/rerank/.test(op)) ids.push('reranking');
-  return cleanConcepts(ids);
 }

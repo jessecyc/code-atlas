@@ -6,12 +6,10 @@ import type {
   ArchEdge,
   ArchNode,
   EdgeKind,
-  EntryPoint,
   EvidenceStatus,
   Flow,
   InventoryFile,
   SymbolInfo,
-  TechnologyInstance,
 } from '@codeatlas/shared';
 import type { FlowSummary } from '@codeatlas/shared';
 import { plural } from '../build/util.js';
@@ -26,8 +24,6 @@ export interface ExtIndex {
   /** callee symbol id -> caller symbol ids */
   callersOf: Map<string, string[]>;
   fileByPath: Map<string, InventoryFile>;
-  epById: Map<string, EntryPoint>;
-  techById: Map<string, TechnologyInstance>;
   /** node id -> flow ids touching it (participants, components, step nodes) */
   flowsByNode: Map<string, string[]>;
   /** edge id -> flow ids (edge.flows + step.edgeId) */
@@ -56,8 +52,6 @@ export function ext(ix: BundleIndex): ExtIndex {
     symbolsByPath: new Map(),
     callersOf: new Map(),
     fileByPath: new Map(),
-    epById: new Map(),
-    techById: new Map(),
     flowsByNode: new Map(),
     flowsByEdge: new Map(),
     descendantsMemo: new Map(),
@@ -74,8 +68,6 @@ export function ext(ix: BundleIndex): ExtIndex {
   }
   for (const s of b.symbols) for (const c of s.calls) push(e.callersOf, c, s.id);
   for (const f of b.inventory) e.fileByPath.set(f.path, f);
-  for (const p of b.entryPoints) e.epById.set(p.id, p);
-  for (const t of b.technologies) e.techById.set(t.id, t);
   for (const n of b.nodes) for (const f of n.flows) push(e.flowsByNode, n.id, f);
   for (const f of b.flows) {
     for (const id of [...f.participants, ...f.componentIds]) push(e.flowsByNode, id, f.id);
@@ -118,12 +110,6 @@ export function descendants(ix: BundleIndex, id: string): Set<string> {
   }
   x.descendantsMemo.set(id, out);
   return out;
-}
-
-/** nearest ancestor-or-self contained in `allowed` */
-export function liftInto(ix: BundleIndex, id: string, allowed: Set<string>): string | null {
-  for (const a of ancestors(ix, id)) if (allowed.has(a)) return a;
-  return null;
 }
 
 const STATUS_RANK: Record<EvidenceStatus, number> = { 'source-confirmed': 3, 'runtime-observed': 2, inferred: 1, unknown: 0 };
@@ -228,6 +214,3 @@ export function isResourceNode(n: ArchNode): boolean {
   );
 }
 
-export function isCrossCutting(n: ArchNode): boolean {
-  return n.kind === 'crosscutting' || n.layer === 'crosscutting' || n.kind === 'test-suite' || n.kind === 'config' || n.tags.includes('cross-cutting');
-}

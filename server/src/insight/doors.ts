@@ -1,4 +1,4 @@
-/** GET .../doors and .../doors/:doorId: what the project can do, and one of these things step by step. */
+/** GET .../doors: what the project can do; and one of these things step by step, for the blueprint. */
 import { count, type AnalysisBundle, type Door, type DoorDetailResponse, type DoorEffect, type DoorsResponse, type DoorStep, type ProjectFacts } from '@codeatlas/shared';
 import { KnownPlaces } from '../analysis/doors/places.js';
 import { allOf } from '../analysis/flows/conditions.js';
@@ -110,7 +110,7 @@ function outlineOf(bundle: AnalysisBundle, flowId: string | null | undefined): S
  * right behind the request, in the version that was asked for.
  */
 /** the steps of a door, the server's included; `version`: which of two servers answers */
-export function stepsOf(bundle: AnalysisBundle, door: Door, version: number): Steps {
+function stepsOf(bundle: AnalysisBundle, door: Door, version: number): Steps {
   const own = outlineOf(bundle, (door.answeredBy[version] ?? door.answeredBy[0])?.flowId);
   if (!own) return { steps: [startOf(door), ...programsOf(door)], helperSteps: 0 };
   const [start, ...rest] = own.steps;

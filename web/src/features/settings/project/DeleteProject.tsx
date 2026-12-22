@@ -26,7 +26,7 @@ export function DeleteProject({ project }: { project: Project }) {
     <div className="delete-project">
       <dl>
         <dt>What goes</dt>
-        <dd>The copies of its files, everything CodeAtlas found in them, all versions, your notes, saved places and questions, texts written by AI, and what you learned here.</dd>
+        <dd>The copies of its files, everything CodeAtlas found in them, all versions, your questions and the texts written by AI.</dd>
         <dt>What stays</dt>
         <dd>
           Your own {project.source.kind === 'github' ? 'repository' : project.source.kind === 'zip' ? 'ZIP file' : 'folder'} is not touched. Reports you downloaded stay where they are.

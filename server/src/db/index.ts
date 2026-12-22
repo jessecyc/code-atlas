@@ -9,13 +9,12 @@ import { SystemRepo } from './system.js';
 import { WorkspaceRepo } from './workspace.js';
 
 export { Db, migrate, openDatabase, upgradeCopies } from './database.js';
-export { WORKSPACE_ID, MIGRATIONS } from './schema.js';
+export { MIGRATIONS } from './schema.js';
 export { ProjectRepo, publicRevision, type AsideFile, type RevisionRow } from './projects.js';
-export { JobRepo, publicJob, ACTIVE_STATUSES, TERMINAL_STATUSES, type JobParams, type JobRow } from './jobs.js';
-export { LearningRepo, defaultProfile, masteryProjectId } from './learning.js';
-export { WorkspaceRepo, type ConversationRow } from './workspace.js';
-export { AiRepo, publicRun, type AiContentInfo, type AiContentKey, type AiRunItem, type AiRunRow } from './ai.js';
-export { SystemRepo, type TelemetryEvent, type UsageRow } from './system.js';
+export { publicJob, ACTIVE_STATUSES, type JobParams, type JobRow } from './jobs.js';
+export { defaultProfile } from './learning.js';
+export type { ConversationRow } from './workspace.js';
+export type { TelemetryEvent } from './system.js';
 export { newId, nowIso } from './util.js';
 
 export interface Repos {

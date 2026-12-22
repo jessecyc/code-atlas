@@ -11,15 +11,13 @@
  *   trace.ts          the facts: everything that is reached, without a limit; outline.ts and effects.ts read it
  *   route-table.ts    which address answers a request (match-route.ts compares URL and pattern)
  *   address-names.ts  what an address may be called
- *   classify.ts       calls of libraries and concept detection
+ *   classify.ts       calls of libraries
  *   pipelines.ts      readers for ParsedFile.extra.airflow / extra.langgraph
  *   assemble.ts       StepGraph -> Flow, flow membership on nodes/edges
  */
 import type { AnalysisIssue, ArchEdge, ArchNode, EntryPoint, Flow, ParsedFile, SymbolInfo } from '@codeatlas/shared';
 import { FlowFactory } from './flows/factory.js';
 import { matchRouteScore } from './flows/match-route.js';
-
-export { attachFlowsToGraph } from './flows/assemble.js';
 
 export interface FlowBuildInput {
   revisionId: string;

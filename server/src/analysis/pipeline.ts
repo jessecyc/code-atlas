@@ -1,9 +1,8 @@
 /**
- * Analysis pipeline orchestration: inventory -> parse -> build -> concepts -> plain facts -> validate.
+ * Analysis pipeline orchestration: inventory -> parse -> build -> plain facts -> validate.
  *
  * Lifecycle (BRD §16): reports truthful stages and counts only (no invented percentages);
- * checks the abort signal between stages and during parsing; a failing optional stage
- * (concept detection) becomes an issue and never fails the analysis. The plain facts are what every page shows, so a
+ * checks the abort signal between stages and during parsing. The plain facts are what every page shows, so a
  * version without them is never kept: when they cannot be collected the reading fails with the reason, and the version
  * read before stays.
  */
@@ -11,9 +10,7 @@ import { createHash } from 'node:crypto';
 import type { AnalysisBundle, AnalysisIssue, FileClass, InventoryFile, JobProgress, JobStage } from '@codeatlas/shared';
 import { ImportError } from '../import/errors.js';
 import type { RawSnapshot } from '../import/types.js';
-import { detectConceptInstances } from '../knowledge/index.js';
 import { buildAnalysisWithContext, validateBundle } from './build.js';
-import { pushUnique } from './build/util.js';
 import { buildInsight } from './insight/index.js';
 import { buildInventory, type InventoryResult } from './inventory.js';
 import { parseAll, type ParseInput, type ParseOutput } from './parsers/index.js';
@@ -183,24 +180,6 @@ export async function analyzeSnapshot(snapshot: RawSnapshot, ctx: PipelineContex
   });
   check();
 
-  // ---- concepts ---------------------------------------------------------------
-  ctx.report('enriching', 'Finding the ideas behind the code', null);
-  try {
-    const found = detectConceptInstances({
-      revisionId: ctx.revisionId,
-      nodes: bundle.nodes,
-      technologies: bundle.technologies,
-      parsed: parsed.parsed,
-      contents: inv.contents,
-    });
-    bundle.conceptInstances = Array.isArray(found) ? found : [];
-  } catch (err) {
-    if (isAbort(err, ctx.signal)) throw abortError();
-    bundle.issues.push(issue('warning', 'enriching', 'concept-detection-failed', `The ideas behind the code could not be collected: ${(err as Error).message}`, 'The map is not affected. Read the project again to try once more.'));
-  }
-  linkConcepts(bundle);
-  check();
-
   // ---- plain facts: overview, map, doors, facts, what was read ----------------------
   ctx.report('enriching', 'Collecting the facts', null);
   try {
@@ -220,28 +199,4 @@ export async function analyzeSnapshot(snapshot: RawSnapshot, ctx: PipelineContex
   ctx.report('finalizing', 'Checking', null);
   bundle.issues.push(...validateBundle(bundle, inv.contents));
   return { bundle, contents: inv.contents, fingerprint: snapshotFingerprint(bundle.inventory) };
-}
-
-/** Put detected concept ids on nodes/technologies and refresh concept-dependent overview/lens facts. */
-function linkConcepts(bundle: AnalysisBundle): void {
-  const nodeById = new Map(bundle.nodes.map((n) => [n.id, n]));
-  const techById = new Map(bundle.technologies.map((t) => [t.id, t]));
-  for (const ci of bundle.conceptInstances) {
-    if (!ci || typeof ci.conceptId !== 'string') continue;
-    for (const id of ci.nodeIds ?? []) {
-      const n = nodeById.get(id);
-      if (n) pushUnique(n.concepts, ci.conceptId);
-    }
-    for (const id of ci.technologyIds ?? []) {
-      const t = techById.get(id);
-      if (t) pushUnique(t.conceptIds, ci.conceptId);
-    }
-  }
-  if (bundle.conceptInstances.length > 0) {
-    const knowledge = bundle.lenses.find((l) => l.lens === 'knowledge');
-    if (knowledge && !knowledge.applicable) {
-      knowledge.applicable = true;
-      delete knowledge.reason;
-    }
-  }
 }

@@ -53,20 +53,6 @@ export function deriveName(input: string): string {
   return last.slice(0, 80);
 }
 
-/** Saves a text as a file. It is made in the browser; nothing goes to the server. */
-export function downloadText(fileName: string, content: string, mimeType = 'text/plain'): void {
-  const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName.replace(/[\\/:*?"<>|]+/g, '-');
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2_000);
-}
-
 /** `T[]`, also when the answer is `{ [key]: T[] }` */
 export function listFrom<T>(data: unknown, key: string): T[] {
   if (Array.isArray(data)) return data as T[];

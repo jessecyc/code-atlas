@@ -2,11 +2,9 @@
  * Turning a finished StepGraph into a Flow: indexes, participants, purpose sentence,
  * evidence and status. Also the helper that records flow membership on nodes/edges.
  */
-import { FLOW_GAP_MISSING, type ArchEdge, type ArchNode, type EntryPointKind, type Evidence, type Flow, type FlowStep, type FlowTransition, type SourceRef } from '@codeatlas/shared';
+import { FLOW_GAP_MISSING, type EntryPointKind, type Evidence, type Flow, type FlowStep, type FlowTransition, type SourceRef } from '@codeatlas/shared';
 import type { GraphContext } from './graph-context.js';
 import { defaultTransition, type StepGraph } from './step-graph.js';
-
-export { DEFAULT_WALK_ORDER, defaultTransition } from './step-graph.js';
 
 export interface FlowMeta {
   id: string;
@@ -150,25 +148,4 @@ export function assembleFlow(meta: FlowMeta, sg: StepGraph, g: GraphContext, pri
     hasAsync: steps.some((s) => s.kind === 'async-handoff' || s.next.some((t) => t.kind === 'async')),
   };
   return { flow, endIds, errorEndIds };
-}
-
-/**
- * Record flow membership on nodes (participants, components) and edges (step.edgeId).
- * Mutates the given nodes/edges; safe to call once after buildFlows.
- */
-export function attachFlowsToGraph(nodes: ArchNode[], edges: ArchEdge[], flows: Flow[]): void {
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const edgeById = new Map(edges.map((e) => [e.id, e]));
-  for (const f of flows) {
-    const ids = new Set([...f.participants, ...f.componentIds]);
-    for (const id of ids) {
-      const n = nodeById.get(id);
-      if (n && !n.flows.includes(f.id)) n.flows.push(f.id);
-    }
-    for (const s of f.steps) {
-      if (!s.edgeId) continue;
-      const e = edgeById.get(s.edgeId);
-      if (e && !e.flows.includes(f.id)) e.flows.push(f.id);
-    }
-  }
 }

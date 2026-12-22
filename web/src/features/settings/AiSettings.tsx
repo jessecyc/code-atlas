@@ -18,8 +18,6 @@ import { LIMIT_FIELD, MonthlyLimit } from './MonthlyLimit';
 import { useSaveProfile, useSaveSettings } from './saveSettings';
 import { Setting, SettingList, SwitchSetting } from './Setting';
 
-/** 0 keeps CodeAtlas from writing anything by itself; any other number lets it write the overview of a project. */
-const BY_ITSELF = 50;
 
 export function AiSettings({ settings }: { settings: AppSettings }) {
   const { ai } = settings;
@@ -29,7 +27,7 @@ export function AiSettings({ settings }: { settings: AppSettings }) {
       <Section id="ai" title="AI">
         <AiSlotView
           gives="AI is not set up"
-          note="With your own Anthropic key, Claude can write a plain summary of a project, explain a part, a step or a line of code, and answer your questions. Everything else works without it."
+          note="With your own Anthropic key, Claude can explain a file or lines of code, and answer your questions about how your project is built. Everything else works without it."
           action={
             <Button variant="primary" onClick={() => setUp({ projectId: null })}>
               Set up AI
@@ -80,13 +78,6 @@ function AiRows({ ai }: { ai: Ai }) {
         <ModelChoice model={ai.model} />
         <MonthlyLimit capUsd={ai.monthlySpendCapUsd} />
         <LanguageSetting />
-        <SwitchSetting
-          title="Write the summary of a project by itself"
-          note="When you open a project you allowed AI for, or read it again, its summary is written once if it has none yet. This costs money: Anthropic charges it to your key. A summary you delete is not written again by itself. Everything else is written only when you ask for it."
-          on={ai.maxCallsPerAnalysis > 0}
-          busy={save.isPending}
-          onChange={(next) => save.mutate({ ai: { maxCallsPerAnalysis: next ? BY_ITSELF : 0 } })}
-        />
       </SettingList>
       {save.error ? <ErrorState title="It could not be saved" {...errorMessage(save.error)} /> : null}
     </>

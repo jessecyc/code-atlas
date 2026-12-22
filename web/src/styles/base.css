@@ -195,9 +195,6 @@ summary {
   margin: 0 auto;
   padding: var(--s-8) var(--gutter) var(--s-12);
 }
-.stack > * + * {
-  margin-top: var(--s-3);
-}
 
 /* ---------- primitives (see components/ui.tsx) ---------- */
 .btn {
@@ -321,9 +318,6 @@ label.field .xs {
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
 }
-.card-pad {
-  padding: var(--s-4);
-}
 
 .tabs {
   display: flex;
@@ -344,27 +338,6 @@ label.field .xs {
 .tab[aria-selected='true'] {
   color: var(--text);
   border-bottom-color: var(--accent);
-}
-
-/* the message box of pages that do not use <Notice> yet */
-.callout {
-  background: var(--bg-sunken);
-  padding: var(--s-3) var(--s-4);
-  border-radius: var(--radius-lg);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
-.callout.warn {
-  background: var(--warn-soft);
-}
-.callout.info {
-  background: var(--info-soft);
-}
-.callout.danger {
-  background: var(--danger-soft);
-}
-.callout.ok {
-  background: var(--ok-soft);
 }
 
 table.table {

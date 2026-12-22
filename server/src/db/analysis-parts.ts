@@ -32,7 +32,7 @@ export interface StoredPiece {
 }
 
 /** Lists every reader relies on; a result stored by an older CodeAtlas may lack one. */
-const LISTS = ['inventory', 'symbols', 'nodes', 'edges', 'entryPoints', 'flows', 'technologies', 'conceptInstances', 'lenses', 'issues'] as const satisfies readonly (keyof AnalysisBundle)[];
+const LISTS = ['inventory', 'symbols', 'nodes', 'edges', 'entryPoints', 'flows', 'technologies', 'lenses', 'issues'] as const satisfies readonly (keyof AnalysisBundle)[];
 
 export function completeLists(bundle: AnalysisBundle): AnalysisBundle {
   for (const key of LISTS) bundle[key] ??= [] as never;

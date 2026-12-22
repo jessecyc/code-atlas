@@ -11,13 +11,10 @@
  * the unfinished version is removed. Server shutdown: 'failed', can be retried.
  * Uploads: the raw (unredacted) ZIP / folder payload is deleted as soon as a version built from it succeeds; after a
  * failure or cancel it is kept so Retry works (see uploads.ts).
- * Text written by AI is not part of this: it is started afterwards and never waited for (ai/runs.ts).
  */
 import type { AnalysisStatus, Project, ProjectSource } from '@codeatlas/shared';
 import { ANALYSIS_VERSION, APP_VERSION } from '@codeatlas/shared';
-import { ensureEssentials } from '../ai/runs.js';
 import { ImportError } from '../import/index.js';
-import { nextMastery } from '../learning/index.js';
 import type { JobParams, JobRow, RevisionRow } from '../db/index.js';
 import { ACTIVE_STATUSES, newId, nowIso } from '../db/index.js';
 import { errorCode, track } from '../services/telemetry.js';
@@ -129,7 +126,6 @@ function comparison({ app, project }: Run, version: RevisionRow): PreviousVersio
   return {
     revisionId: version.id,
     sourceKey: isBest ? (app.repos.projects.storedResult(project.id, version.id)?.sourceKey ?? null) : null,
-    learned: app.repos.learning.masteryForProject(project.id).filter((m) => m.projectId !== null),
   };
 }
 
@@ -209,14 +205,12 @@ interface Finished {
 /** The one moment in which a result becomes visible. */
 function save(run: Run, { version, isNew, result, pieces, texts, source }: Finished): void {
   const { app, tracker } = run;
-  const { db, projects, jobs, learning, workspace } = app.repos;
+  const { db, projects, jobs, workspace } = app.repos;
   const projectId = run.project.id;
   const inUse = isNew || version.isActive;
   const { outcome } = result;
   for (const [language, parser] of Object.entries(result.parsers)) tracker.setProvenance({ [`parser.${language}`]: parser });
   for (const issue of result.issues) tracker.issue(issue);
-  const review = reviewUpdates(app, projectId, version.id, result.toReview);
-  const message = result.sentence + (review.length ? ` The code behind ${review.length} of your learned topics changed. They are marked for review.` : '');
 
   db.tx(() => {
     projects.saveFiles(projectId, version.id, texts);
@@ -235,7 +229,6 @@ function save(run: Run, { version, isNew, result, pieces, texts, source }: Finis
       outcome,
       fingerprint: result.fingerprint,
       fileCount: result.fileCount,
-      conceptIds: result.conceptIds,
       analysisVersion: ANALYSIS_VERSION,
     });
     if (inUse) {
@@ -243,21 +236,11 @@ function save(run: Run, { version, isNew, result, pieces, texts, source }: Finis
       projects.update(projectId, { activeRevisionId: version.id, status: outcome, stackSummary: result.stack, source });
       workspace.followMoved(projectId, result.moved);
     }
-    for (const record of review) learning.saveMastery(record);
-    jobs.update(tracker.job.id, { ...finalState(tracker, outcome, message), revisionId: version.id });
+    jobs.update(tracker.job.id, { ...finalState(tracker, outcome, result.sentence), revisionId: version.id });
   });
   finishTracker(tracker, outcome);
   if (!inUse) restoreProjectStatus(app, projectId);
   app.bundles.invalidate(projectId, version.id);
-  if (inUse) void ensureEssentials(app, projectId, 'analysis');
-}
-
-function reviewUpdates(app: AppContext, projectId: string, revisionId: string, flags: ReadResult['toReview']) {
-  const learned = new Map(app.repos.learning.masteryForProject(projectId).map((m) => [m.subjectId, m]));
-  return flags.flatMap(({ subjectId, reason }) => {
-    const record = learned.get(subjectId);
-    return record && record.projectId !== null ? [nextMastery(record, subjectId, projectId, { type: 'revision-changed', reason }, revisionId)] : [];
-  });
 }
 
 function finalState(tracker: JobTracker, status: AnalysisStatus, message: string) {

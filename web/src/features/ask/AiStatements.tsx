@@ -7,7 +7,7 @@ import { Link } from 'react-router-dom';
 import type { AnswerBlock, ClaimType, FactRef, SourceRef } from '@codeatlas/shared';
 import { Markdown } from '../../components/Markdown';
 import { placeText } from '../../components/Place';
-import { Breakable } from '../flow/Breakable';
+import { Breakable } from '../../components/Breakable';
 import { useProjectParams } from '../../lib/hooks';
 import { placeUrl } from '../../lib/nav';
 import { count } from '../../lib/words';

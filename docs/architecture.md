@@ -23,31 +23,29 @@ How CodeAtlas itself is built: modules, analysis pipeline, data lifecycle, trust
 
 | Module | Path | Responsibility |
 |---|---|---|
-| Shared contract | `shared/src/model.ts`, `parsed.ts`, `api.ts`, `insight.ts`, `facts-text.ts` | Domain entities (BRD §14), parser facts, HTTP API types and path helpers. `insight.ts` is the contract of everything the pages show (about, map, doors, facts, reading, tour, AI texts); `facts-text.ts` words each fact once, for pages, answers, exports and the brief. |
+| Shared contract | `shared/src/model.ts`, `parsed.ts`, `api.ts`, `insight.ts`, `blueprint.ts`, `facts-text.ts` | Domain entities (BRD §14), parser facts, HTTP API types and path helpers. `blueprint.ts` is the contract of the four pages: layers, files, links, features, stored data. `insight.ts` is the contract of what the analysis collects (about, doors, facts, reading). |
 | Ingestion (partial GitHub fetch: `github-partial.ts`) | `server/src/import/*` | **GitHub:** any github.com link → ref/sub-folder resolution → commit SHA → ZIP. A private repository downloads through the authenticated API zipball, with the token sent to `api.github.com` only (`github.ts`, `github-account.ts`). **Also:** ZIP (in-memory, validated), folder upload (incl. Chrome/Edge granted folders re-read by the browser), local path (lstat, no symlinks). **Controls:** sub-folder scoping (`subdir.ts`), limits, ignore rules applied while importing, SSRF guards (`net.ts`). |
 | Inventory | `server/src/analysis/inventory*.ts` | Language and file-class classification, exclusions (secrets, binaries, build output, ignore rules), secret **redaction** that keeps line numbers stable, sha256 fingerprints. |
 | Parsers | `server/src/analysis/parsers/*` | JS/TS via the TypeScript compiler API (syntax only). Python via `python -I python_extract.py` (stdlib `ast`; never imports analyzed code) with a labelled heuristic fallback. SQL DDL, notebooks (line-exact), manifests, Dockerfile/Compose/GitHub Actions (keys only, never values). Cross-file call resolution and route-mount composition. |
 | Architecture build | `server/src/analysis/build*.ts` | A0 system/actors/externals, A1 units/stores, A2 components, A3 files, A4 significant symbols. Typed edges (imports, calls, http, reads/writes, publishes/consumes, invokes-ai, configures, deploys…) aggregated across levels. Entry points, technologies (declared vs used), what was read, the start map (`startmap.ts`), deployment and data-model facts, validation of every reference. |
 | Flows | `server/src/analysis/flows*.ts` | Call-graph walker from significant entry points. Steps cover decisions with **branch arms** (if/else, switch, ternary from parser line ranges), **error paths** (exact try/catch regions, error middleware; the happy path never continues into a catch), data/HTTP/AI/messaging calls (transactions as one atomic step), client→server stitching via route matching (also through `XMLHttpRequest`), async hand-offs, Airflow and LangGraph structures, alternatives picked by a value, and explicit gaps. `outline.ts` turns the graph into the list of steps people read; `effects.ts` words what a door does and whether only under a condition. |
-| Doors | `server/src/analysis/doors/*` | "What it can do": controls on screen, addresses, commands, notebooks and what happens by itself, named by their own words, merged when they do the same, ranked by how much they do. `twins.ts` recognises the same server written twice. |
+| Doors | `server/src/analysis/doors/*` | Everything that sets something off: controls on screen, addresses, commands, notebooks and what happens by itself, named by their own words, merged when they do the same. They become the features. `twins.ts` recognises the same server written twice. |
 | Facts | `server/src/analysis/facts/*` | How to start it, needs, ports, settings, data, services, AI use, libraries, shape, check-up, what it does on the computer (`before.ts`, `self-update.ts`, `tools.ts`). Every item carries its places; what cannot be read is recorded as a gap, never guessed. |
-| Insight | `server/src/analysis/insight`, `server/src/insight/*` | Puts the parts together for the pages: Overview, map boxes, doors, the answers to the usual questions. |
-| Queries | `server/src/analysis/query*.ts` | Read-side views: the detailed diagram and its children, lenses, search, file annotations, symbol detail, version diff, saved places that moved (`query/moved.ts`). |
-| Knowledge | `server/src/knowledge/*` | About 100 curated ideas in three levels (in plain words, how it works, in depth; stored as depths 1, 3 and 5), with prerequisites, misunderstandings, questions and references. Catalog of ~400 packages. `detect/*` claims an idea for a project only with a place in its code. Library validation (no dangling ids or cycles). |
-| AI | `server/src/ai/*` | **Anthropic client:** streaming `finalMessage`, structured JSON output, refusal and fallback handling, base URL pinned, typed error mapping with recovery text. **Gating:** key + agreement + on + permission for the project + monthly limit, checked before every request (`access`), with rejected-key memory. **Texts:** one slot per text (`slots/*`: project, part, door, explanation), written by a runner that survives restarts, stored in `ai_content` with the fingerprints of the files they came from; quotes are verified before storing. **Also:** connection test, pricing and metering, untrusted-content wrapping. |
+| **Blueprint** | `server/src/insight/blueprint/*` | What the four pages show, worked out from the stored analysis when it is asked for (30 to 80 ms) and kept in memory per version. `facts.ts`: index of functions, connections between files with the functions and addresses behind them. `layers.ts`: the layer of each file and why, what it does. `features.ts`: a feature as an ordered way through files and functions. `index.ts`: stored data with writers and readers, relations between tables, one file with everything a change can reach, files that are not drawn and why. |
+| Insight | `server/src/analysis/insight`, `server/src/insight/doors.ts`, `home.ts` | Collects about, doors, facts and reading at the end of an analysis; the steps behind one door; the project card and good files to open first. |
+| Queries | `server/src/analysis/query*.ts` | Read-side views: search, what the Code page says about a file, one function with its callers, what changed between two readings (for stored questions whose place moved). |
+| Catalog | `server/src/knowledge/catalog.ts` | Names and kinds of about 400 packages and of languages. |
+| AI | `server/src/ai/*` | **Anthropic client:** streaming `finalMessage`, structured JSON output, refusal and fallback handling, base URL pinned, typed error mapping with recovery text. **Gating:** key + agreement + on + permission for the project + monthly limit, checked before every request (`access.ts`), with rejected-key memory. **What a request is written from:** `context.ts`, `files.ts`, `material.ts`; every quote is checked (`claims.ts`, `quotes.ts`). **Also:** connection test, pricing and metering, untrusted-content wrapping. Nothing here starts by itself. |
 | Configuration | `server/src/config.ts`, `server/src/env-file.ts` | Env + optional `.env` loading, limit parsing (`5MB`, `10m`, `unlimited`), safe defaults, start-up warnings |
-| Own names | `server/src/db/workspace.ts`, `routes/workspace.ts`, `web/src/features/graph/OwnName.tsx` | Names a person gives to parts, stored per project and always shown as theirs |
-| Explanations & Q&A | `server/src/explain/*` | Explanations of lines, steps, parts and connections and answers to free questions: AI only, with quotes and places checked. The usual questions are answered without AI in `server/src/insight/quick-answers.ts`. |
-| Learning | `server/src/learning/*` | The guided tour (`tour.ts`), library questions and "in your own words" (`questions.ts`, `feedback.ts`), mastery state machine, spaced review, review flags after a new version. |
-| Export | `server/src/export/*` | The brief for other AI tools (`brief.ts`, at most 6,000 tokens, every project value quoted on one line), Markdown/Mermaid/JSON reports, plus a final redaction pass. |
+| Explanations & Q&A | `server/src/explain/*`, `routes/ask.ts` | Explanations of files, lines, steps and connections, and answers to questions: AI only, on request, with quotes and places checked, stored with the fingerprints of the files they came from. |
 | API & persistence | `server/src/routes/*`, `db/*`, `jobs/*`, `services/*` | Fastify routes for every endpoint in `shared/src/api.ts`, zod validation, security guards, SQLite schema and migrations, job runner (queue, cancel, retry, restart recovery; reading runs in a worker thread with its own memory limit), bundle LRU cache, settings, privacy, telemetry, deletion. |
-| Web | `web/src/*` | Shell, project layout, pages, and features: `overview`, `map`, `graph` (detailed diagram), `doors`, `flow` (steps), `facts`, `reading`, `code`, `learn`, `concept`, `ask`, `ai`, `saved`, `settings`, `import`, `help`, `project`. |
+| Web | `web/src/*` | Shell, project layout, pages, and features: `blueprint` (the drawings and tables of the four pages), `code`, `ask`, `ai`, `import`, `reading`, `project`, `overview` (first page), `settings`, `help`. |
 | Starter | `start-codeatlas.bat`, `scripts/launch.mjs` | One-step start for people without a terminal habit: check Node.js, install, build, start the server, wait for `/api/health`, open the browser. Plain Node.js, no packages (it runs before anything is installed). |
 
 ## 3. Analysis pipeline and job lifecycle
 
 ```
-queued → importing → inventorying → mapping (parse + build + flows) → enriching (ideas, facts, checks) → ready
+queued → importing → inventorying → mapping (parse + build + flows) → enriching (facts, checks) → ready
                                                                                                    ↘ failed | canceled
 previous active revision → stale (kept as an older version)
 ```
@@ -56,10 +54,9 @@ previous active revision → stale (kept as an older version)
 2. **Inventory** classifies every file and excludes or redacts secrets. Eligible text files keep their redacted content.
 3. **Parse** extracts deterministic per-file facts (`ParsedFile`) and manifests.
 4. **Build** produces the graph, entry points, technologies and what was read, then **flows**.
-5. **Ideas** are claimed only with a place in the code; a technology that is declared but never used claims none.
-6. **Insight** collects about, start map, doors, facts and the reading report. If the facts cannot be collected, the reading fails with the reason, and the version read before stays.
-7. **Validation**: every `SourceRef` is checked against the snapshot (`valid` or `unavailable`); dangling edges are dropped and reported.
-8. **Persist:** redacted files, the analysis in gzipped parts and the job status are written in one transaction. What could not be read is listed with one of the reasons of `IncompleteReason`; there is no "partial" state. If a version existed before, progress on ideas whose code changed is marked for review.
+5. **Insight** collects about, start map, doors, facts and the reading report. If the facts cannot be collected, the reading fails with the reason, and the version read before stays.
+6. **Validation**: every `SourceRef` is checked against the snapshot (`valid` or `unavailable`); dangling edges are dropped and reported.
+7. **Persist:** redacted files, the analysis in gzipped parts and the job status are written in one transaction. What could not be read is listed with one of the reasons of `IncompleteReason`; there is no "partial" state.
 
 The analysis carries `ANALYSIS_VERSION`. A project read by an older one is read again from its stored files when it is opened. A person can stop that; it is then not started again by itself.
 
@@ -72,9 +69,9 @@ SQLite tables (`server/src/db/schema.ts`):
 | Group | Tables |
 |---|---|
 | Projects & analysis | `workspaces`, `projects`, `revisions`, `files` (redacted content per revision), `analyses` and `analysis_parts` (gzipped parts of the `AnalysisBundle` per revision), `jobs` |
-| AI | `ai_content` (texts with fingerprints and quotes), `ai_runs`, `ai_usage` |
-| Learning | `profile`, `mastery`, `attempts`, `learning_paths` and `lesson_progress` (hold the tour) |
-| Personal workspace | `bookmarks`, `notes`, `feedback`, `conversations`, `answers` |
+| AI | `ai_content` (explanations, and texts of earlier versions), `ai_usage`; `ai_runs` is kept but no longer written |
+| Reader | `profile` (how explanations are written); `mastery`, `attempts`, `learning_paths` and `lesson_progress` are kept from earlier versions |
+| Questions | `conversations`, `answers`; `bookmarks`, `notes`, `feedback` and `node_aliases` are kept from earlier versions |
 | System | `settings`, `secrets`, `events` |
 
 The format of the database is `user_version` (6). Migrations run at start-up in one transaction each. Before the first one, a full copy is written next to the database (`VACUUM INTO codeatlas.before-format-<n>.db`); if that fails, nothing is changed and the server does not start. A database of a newer format is refused.
@@ -94,19 +91,15 @@ The format of the database is `user_version` (6). Migrations run at start-up in 
 
 ## 6. UI navigation model
 
-- **Six questions, six pages:** Overview (`/p/:id`), Map (`/explore`), What it can do (`/flows`), Facts (`/facts`), Code (`/code`), Learn (`/learn`), and Ask as a panel on all of them. Saved places, What changed and Project settings are in the menu behind the project's name.
-- **Every location is a URL.** `web/src/lib/nav.ts` maps each `NavTarget` to a stable address, so back and forward restore the context. Addresses of earlier versions redirect (`/coverage` → Facts, `/knowledge` → Learn, `/workspace` → Saved).
-- **Overlays preserve the view.** The idea panel (`?concept=`) and Ask (`?ask=1`) open on top of the current page.
-- **One dial.** Explanations have three levels: in plain words, how it works, in depth.
-- **The basis is always visible.** A fact ends in its place; the author's words are marked as such; AI text is marked; judgement without AI is an "Available with AI" slot. `web/src/lib/visibleText.test.ts` keeps internal words (levels, node, partial, inferred, …) out of the pages.
-- **Accessible equivalents.** The map as a list and the steps as a list carry the same information as the pictures.
+- **Four questions, four pages:** Architecture (`/p/:id`), Features (`/features`), Files (`/files`), Data (`/data`), and Ask as a panel on all of them (D-025). Code (`/code`) is where every name and line leads.
+- **Every view is a URL:** the feature that is followed (`?feature=`), the chosen file (`?file=`, `?path=`), one feature (`?id=`), the version of the project (`?rev=`) and of a server written twice (`?v=`). `web/src/lib/nav.ts` maps targets to addresses; addresses of earlier versions redirect (`lib/oldAddresses.ts`).
+- **Drawings** are page elements in a CSS grid with measured lines (`features/blueprint/lines.tsx`, D-026). Below each is a table with the same information.
+- **Width:** the pages follow their own width, not that of the window, because Ask takes a part of it. On a phone a feature is one column.
+- **Words:** `web/src/lib/visibleText.test.ts` keeps internal words (levels, node, partial, inferred, …) out of the pages.
 
 ## 7. Performance notes (measured)
 
 - Small sample projects (15–35 files) are read in under a second on the test machine; projects of 130–340 files in a few seconds.
 - A folder of 14,353 files (212 MB) took 9.5 minutes, with a peak of 4.5 GB of memory. Afterwards every request of the pages was answered in at most about a second, most in under 0.3 s.
-- For the detailed diagram, the server sends a bounded, slimmed graph without symbols (heaviest first; `CODEATLAS_MAP_MAX_NODES`, `CODEATLAS_MAP_MAX_EDGES`).
-  - Per-node arrays are trimmed: no symbols, flows, entry points or tests; component file lists are capped at 50.
-  - Omissions set `filesOmitted`, and deeper levels load on demand through `/architecture/children`.
-- The diagram draws at most about 220 boxes and 450 connections, closing groups beyond that.
+- The blueprint of a project with 313 code files and 1,215 connections is answered in under 0.1 s (381 KB before compression).
 - An LRU cache keeps the 4 most recent revision bundles in memory, indexed.

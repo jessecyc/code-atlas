@@ -3,10 +3,19 @@
  * libraries and check-up items that are new, gone or different. Facts are matched by what they are called in the
  * project (setting name, method and address, table and field, place, host, library), never by internal ids.
  */
-import type { AnalysisBundle, Door, FactChange, FactRef, FactsSection, ProjectFacts, SettingFact } from '@codeatlas/shared';
+import type { AnalysisBundle, Door, FactRef, FactsSection, ProjectFacts, SettingFact } from '@codeatlas/shared';
 import { versionWords } from '@codeatlas/shared';
 
 type Insight = NonNullable<AnalysisBundle['insight']>;
+
+export interface FactChange {
+  area: FactsSection;
+  change: 'new' | 'gone' | 'changed';
+  text: string;
+  before?: string;
+  after?: string;
+  ref: FactRef | null;
+}
 
 interface Entry {
   area: FactsSection;

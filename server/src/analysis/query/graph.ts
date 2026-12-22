@@ -73,7 +73,7 @@ export function edgeDetail(ix: BundleIndex, edgeId: string): EdgeDetail | null {
   const tgtSet = new Set([tgt, ...descendants(ix, tgt)]);
   const lower = ix.bundle.edges.filter((e) => e.kind === kind && e.id !== edgeId && srcSet.has(e.source) && tgtSet.has(e.target));
   if (!edge) {
-    // synthetic (lens-aggregated) edge id: rebuild it from the lower-level relationships
+    // an edge that stands for several (older diagrams drew such ones): rebuild it from the lower-level relationships
     if (!lower.length) return null;
     edge = liftEdges(lower, (id) => (srcSet.has(id) ? src : tgtSet.has(id) ? tgt : null))[0];
     if (!edge) return null;

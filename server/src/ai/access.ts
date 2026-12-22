@@ -1,6 +1,6 @@
 /**
  * The one answer to "can AI be used right now?": a state, one plain sentence and the next step. Settings, the project
- * pages and every run that writes text use this answer, so they can never disagree.
+ * pages and every request use this answer, so they can never disagree.
  */
 import type { AiAccessInfo } from '@codeatlas/shared';
 
@@ -29,7 +29,7 @@ export interface AccessFacts {
   model: string;
   monthSpendUsd: number;
   capUsd: number | null;
-  /** what the next request (and those under way) will probably cost */
+  /** what the next request will probably cost */
   neededUsd: number;
 }
 
@@ -73,7 +73,7 @@ export function describeAccess(f: AccessFacts): AiAccessInfo {
   return { ...answer(f), model: f.model, monthSpendUsd: f.monthSpendUsd, capUsd: f.capUsd };
 }
 
-/** An explicit request may go ahead in spite of a remembered account or model problem: it is how the user tries again. */
-export function mayAskFor(access: AiAccessInfo, trigger: 'user' | 'automatic'): boolean {
-  return access.state === 'ready' || (trigger === 'user' && access.state === 'provider-problem');
+/** A request may go ahead in spite of a remembered account or model problem: it is how the user tries again. */
+export function mayAsk(access: AiAccessInfo): boolean {
+  return access.state === 'ready' || access.state === 'provider-problem';
 }

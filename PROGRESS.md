@@ -552,3 +552,39 @@ Carry on from the stop of Chat 14: finish the two interrupted fixes, then the mi
 - Reading a very large folder (14,353 files) takes about ten minutes and up to 4.5 GB of memory. Reading is 5 to 20% slower than before the last round of truth checks.
 - Texts by AI were only tested with a stand-in, never with the real service (no key was used).
 - The Mac start steps have still not been tried on a real Mac.
+
+---
+
+## Chat 16 — 2026-12-21
+
+### What the user asked
+> this is not what i want. it lists out a lot of stuff that are not useful at all. The TA of this web app should be vibe coders who want to understand thoroughly what their project is and how it is built up architecturally and logically, and that needs to be explained with clear diagrams and tables and stuff and the relationships and stuff between scripts and files and what they do and how they relate with each other etc. instead of now in which case you are essentially listing a lot of useless stuff that a vibe coder would not need since there is no point giving a lot of project overview-level information since that is what the vibe coder provides to the coding ai agents for them to code. make sure you really kyc and redesign this whole app. i am not looking for absolutely diverse functionality of this app but it should clearly and explicitly and intuitively address the problems of vibe coders not like this
+
+### How I understood it
+- **Who it is for:** people who have an AI write their project. They know what the app does, because they asked for it. They don't know how it was put together.
+- **What was wrong:** the six pages of Chat 12 to 15 were an inventory: true facts at the level of the project, which these people gave to the AI themselves.
+- **What they need (from their own accounts on the web):** they think in features, not files; they can't find where something is; they lose the picture of their own project; and changes break things because nobody knows what hangs on what.
+- **So: four questions, one page each, each a drawing plus tables, everything linked, and everything else goes.** Architecture (how is it built), Features (what runs when I press this), Files (what does this file do, what breaks if it changes), Data (where is everything kept).
+
+### What was done
+- **New on the server** (`server/src/insight/blueprint/`, contract in `shared/src/blueprint.ts`): layers, what each file does, connections with the functions and addresses behind them, features as an ordered way through files and functions, stored data with who writes and reads it, relations between tables, and for one file everything a change can reach. It is worked out from what was already stored, so no project has to be read again.
+- **New pages:** Architecture (files as cards in layers, one feature followed with numbers, a file's own connections on selection, table of the layers), Features (the way of a feature as a staircase through the layers, *Where to change what*, functions file by file, table of all features and files), Files (one line per file; one file between those that use it and those it uses, *If you change this file*, its functions), Data (tables, files and browser storage with writers and readers; how tables belong together).
+- **Copy for your coding AI** on every feature and file: exact files and functions in order, and what depends on them.
+- **Removed:** Overview, Map, detailed diagram, What it can do, Facts, Learn, What changed, saved places, notes, reports, the brief, mistakes, the usual questions in Ask. Old addresses lead to the page that answers the same question now. Notes and progress of earlier versions stay in the database, unused.
+- **AI writes nothing by itself any more.** The project summary was written automatically with the user's key after every reading, and no page would have shown it.
+- Search finds features, files, functions and text. Ask is about how the project is built. Help, first page, settings and shortcuts reworded.
+- **Tried on four real projects and the practice project,** and changed after looking: lines never run behind a card they have nothing to do with; a feature fits on one screen; the function that is really pressed is named (`handleSubmit()`, not "on DOMContentLoaded"); the address is named instead of "on tasks"; functions behind prepared database statements are found; one column on phones; heading levels and contrast checked in light and dark.
+- **Honest wording:** "No code was found that reads it" instead of "never read".
+- **Large projects:** with more than 80 files every folder is one card that opens on a press, and lines to a file in it end at the folder. A project with 313 code files fits into one picture; its answer takes under 0.1 s.
+- **Server code that served the removed pages is gone** (a helper did it, checked afterwards): learning, exports, library of ideas, stored AI texts with their runner, and their routes; about 22,000 lines fewer. The analysis stores the same as before apart from ideas (compared on nine projects), and the answers of the new pages on four real projects are the same before and after. Tables and format of the database are unchanged. The libraries React Flow and ELK are no longer needed.
+- **Documents:** README and user guide rewritten for people who build with AI, with new pictures; AI guide, installation, security, architecture, capability matrix, traceability, plan, bug form updated; decisions D-025 to D-028.
+- **Checks:** `npm run check` passed: types, 1,656 tests in 79 files, build, secret scan. (Before: 2,808. Most of the missing ones checked the texts of the library of ideas; the others belonged to removed parts.) The evaluation over seven sample projects gives the same results as before: 0 leaks, 0 false claims, every reference valid.
+- **The user's app** runs with the new version on port 4317 on their own data: one project opened as it was, two older ones were read again by themselves, no errors. No notes, saved places or AI texts had been stored, so nothing of theirs disappeared from view.
+- A local copy of the tests of the old version is in `refs/backup/redesign-round3` (tests are not in the published history).
+- The user had committed and pushed the version of Chat 15 themself (8ee47de). This version is not committed: the user does that (commands given in the chat).
+
+### Known limits
+- Connections are found in JavaScript, TypeScript and Python. For other languages the files are listed, without lines between them.
+- What a file does is as good as the sentence at its top. Without one, the page says what was found in the file.
+- Texts by AI were only tested with a stand-in, never with the real service (no key was used).
+- Idea for later: mark the files that changed since the last reading in the drawing.

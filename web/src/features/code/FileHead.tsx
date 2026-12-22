@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { splitFactLine, splitPath, sizeText } from './codeModel';
 import type { ProjectFile } from './data';
 import { count, FILE_KIND_NAMES } from '../../lib/words';
-import { Breakable } from '../flow/Breakable';
+import { Breakable } from '../../components/Breakable';
 
 interface FileHeadProps {
   path: string;

@@ -20,10 +20,6 @@ import {
   calleeName,
   calleeSegments,
   classifyUnresolvedCall,
-  cleanConcepts,
-  conceptsForAi,
-  conceptsForData,
-  conceptsFromName,
   stripCallChain,
   type CallClass,
   type Side,
@@ -56,7 +52,7 @@ import { capitalize, code, extractStatusCode, humanize, preview, runTitle, sente
 import {
   aiTitle,
   branchExitTitle,
-  classifyDecision,
+  decisionTitle,
   errorName,
   dataStateChange,
   dataTitle,
@@ -204,10 +200,6 @@ export class FlowWalker {
     this.maxDepth = opts.maxDepth ?? MAX_DEPTH;
     this.maxSteps = opts.maxSteps ?? MAX_STEPS;
     this.family = new ClassFamily(p);
-  }
-
-  get stepsUsed(): number {
-    return this.used;
   }
 
   /** Walk one root scope and append its steps to the graph. */
@@ -813,11 +805,6 @@ export class FlowWalker {
     }
     const heuristic = item.inferred ? ev.rationale ?? 'Target inferred from the method name.' : undefined;
     const edge = this.g.edgeBetween(caller.nodeId, nodeId, ['calls']) ?? this.g.edgeBetween(caller.nodeId, nodeId, ['imports']);
-    const concepts = cleanConcepts([
-      ...conceptsFromName(target.name),
-      kind === 'validate' ? 'input-validation' : null,
-      kind === 'render' ? (/\.(jsx|tsx)$/.test(target.path) ? 'react-components' : 'dom-and-events') : null,
-    ]);
     const init: StepInit = {
       title,
       description,
@@ -828,7 +815,6 @@ export class FlowWalker {
       edgeId: edge?.id,
       ref: defRef,
       inputs: ev.args ? `Arguments: ${preview(ev.args, 120)}` : target.symbol?.signature ? `Signature: ${preview(target.symbol.signature, 120)}` : undefined,
-      concepts,
       evidence: this.evidence(node, refs, heuristic),
     };
     if (item.inferred && init.evidence.status === 'source-confirmed') init.evidence = { status: 'inferred', method: 'heuristic', refs, rationale: heuristic };
@@ -862,7 +848,6 @@ export class FlowWalker {
         nodeId: a.nodeId,
         componentId: a.componentId,
         ref: this.ref(node.scope.path, ev.line, ev.line, node.scope.qualifiedName),
-        concepts: [],
         evidence: { status: 'unknown', method: 'deterministic', refs: [this.ref(node.scope.path, ev.line, ev.line)], rationale: 'Multiple candidate targets; not resolved statically.' },
       },
       true,
@@ -882,7 +867,6 @@ export class FlowWalker {
         const status = cls.status;
         const json = /json|jsonify|JSONResponse/i.test(ev.callee);
         const title = responseTitle(status, ev.args, { render: cls.render, redirect: cls.redirect, json });
-        const concepts = cleanConcepts(['http', json ? 'json' : null, 'rest-api']);
         if (status && status >= 400) {
           const anchor = this.errorAnchor(c);
           const init: StepInit = {
@@ -891,7 +875,6 @@ export class FlowWalker {
             description: `\`${node.scope.qualifiedName}\` sends an error response at line ${ev.line ?? '?'}: ${code(ev.callee + (ev.args ? `(${ev.args})` : '()'))}.`,
             kind: 'error',
             outputs: ev.args ? preview(ev.args, 120) : undefined,
-            concepts: cleanConcepts(['error-handling', ...concepts]),
             evidence: this.evidence(node, [site]),
           };
           if (anchor) this.sg.alternative(anchor.id, init, 'error', anchor.condition);
@@ -906,7 +889,6 @@ export class FlowWalker {
             description: `\`${node.scope.qualifiedName}\` sends the HTTP response at line ${ev.line ?? '?'}: ${code(ev.callee + (ev.args ? `(${ev.args})` : '()'))}.${status ? '' : ' The status code is not written explicitly (framework default, usually 200).'}`,
             kind: cls.render ? 'render' : 'return',
             outputs: ev.args ? preview(ev.args, 120) : undefined,
-            concepts,
             evidence: this.evidence(node, [site]),
           },
           true,
@@ -919,7 +901,6 @@ export class FlowWalker {
           title: 'Pass the error to the error handler',
           description: `\`${node.scope.qualifiedName}\` calls ${code(`next(${ev.args ?? ''})`)} at line ${ev.line ?? '?'}, which hands the error to the framework's error-handling middleware.`,
           kind: 'error',
-          concepts: cleanConcepts(['error-handling', 'middleware']),
           evidence: this.evidence(node, [site]),
         };
         const step = this.put(c, init, true);
@@ -939,7 +920,6 @@ export class FlowWalker {
             description: `Validation call ${code(ev.callee + `(${args})`)} at line ${ev.line ?? '?'}; its implementation is outside the analyzed project code or could not be resolved.`,
             kind: 'validate',
             inputs: args ? preview(args, 120) : undefined,
-            concepts: cleanConcepts(['input-validation']),
             evidence: { status: 'inferred', method: 'heuristic', refs: [site], rationale: `Classified as validation from the call name ${code(ev.callee)}.` },
           },
           true,
@@ -954,7 +934,6 @@ export class FlowWalker {
             title: 'Commit the database transaction',
             description: `${code(ev.callee)} at line ${ev.line ?? '?'} makes the pending database changes permanent.`,
             kind: 'write',
-            concepts: cleanConcepts(['database-transactions']),
             evidence: { status: 'inferred', method: 'heuristic', refs: [site], rationale: 'Classified from the call name `commit`.' },
           },
           true,
@@ -968,7 +947,6 @@ export class FlowWalker {
             title: /^set[A-Z]/.test(name) ? `Update the ${humanize(name.slice(3))} state (re-render)` : sentenceFromIdentifier(name),
             description: `${code(ev.callee)} at line ${ev.line ?? '?'} updates what the user sees.`,
             kind: 'render',
-            concepts: cleanConcepts([/^set[A-Z]/.test(name) ? 'react-hooks' : 'dom-and-events']),
             evidence: { status: 'inferred', method: 'heuristic', refs: [site], rationale: 'Classified as a UI update from the call name.' },
           },
           true,
@@ -983,7 +961,6 @@ export class FlowWalker {
             title: `Start the HTTP server${port ? ` on port ${port}` : ''}`,
             description: `${code(ev.callee + `(${ev.args ?? ''})`)} at line ${ev.line ?? '?'} starts listening for requests.${port ? '' : ' The port comes from configuration or a variable.'}`,
             kind: 'call',
-            concepts: cleanConcepts(['http', 'client-server-model']),
             evidence: this.evidence(node, [site]),
           },
           true,
@@ -999,7 +976,6 @@ export class FlowWalker {
             description: `Calls ${code(ev.callee)} from the library \`${cls.pkg}\` at line ${ev.line ?? '?'}. The code of the library is not part of this project.`,
             kind: 'call',
             inputs: ev.args ? `Arguments: ${preview(ev.args, 120)}` : undefined,
-            concepts: cleanConcepts(conceptsFromName(ev.callee)),
             evidence: this.evidence(node, [site]),
           },
           node.depth === 0,
@@ -1014,7 +990,6 @@ export class FlowWalker {
             title: `Run ${cls.what}, which is handed in`,
             description: `${code(ev.callee)} is called at line ${ev.line ?? '?'}. ${capitalize(why)}.`,
             kind: 'call',
-            concepts: [],
             evidence: this.evidence(node, [site]),
           },
           node.depth === 0,
@@ -1030,7 +1005,6 @@ export class FlowWalker {
             title: `Unresolved call: ${stripCallChain(ev.callee)}`,
             description: `${code(ev.callee)} at line ${ev.line ?? '?'} could not be followed: ${cls.reason}.`,
             kind: 'unresolved',
-            concepts: [],
             evidence: { status: 'unknown', method: 'deterministic', refs: [site], rationale: cls.reason },
           },
           true,
@@ -1073,7 +1047,6 @@ export class FlowWalker {
           description: `${tx.wrapper ? `\`${qn}\` runs inside a database transaction (${code(tx.text)} at line ${tx.line ?? '?'})` : `${code(tx.text)} at line ${tx.line ?? '?'} opens a database transaction`}: the database work that follows is applied as a whole: ${atomic}.${lazy}`,
           kind: 'call',
           outputs: 'All changes committed together, or none (rolled back on error)',
-          concepts: cleanConcepts(['database-transactions']),
           evidence: this.evidence(node, [site]),
         },
         true,
@@ -1104,7 +1077,6 @@ export class FlowWalker {
         inputs: group.map((d) => preview(d.statement, 80)).filter(Boolean).join(' | ') || undefined,
         outputs: 'All rows committed together, or none (rolled back on error)',
         stateChanges: changes.length ? `${changes.join('; ')} (atomically: all of these or none)` : undefined,
-        concepts: cleanConcepts(['database-transactions', ...group.flatMap((d) => conceptsForData(d.via, d.statement, res?.kind ?? null))]),
         evidence: this.evidence(node, [site, ...group.map((d) => this.ref(node.scope.path, d.line, d.line))]),
       },
       true,
@@ -1139,7 +1111,6 @@ export class FlowWalker {
       ref: site,
       inputs: ev.statement ? preview(ev.statement, 120) : undefined,
       stateChanges: dataStateChange(ev, storeName),
-      concepts: conceptsForData(ev.via, ev.statement, storeKind),
       evidence: this.evidence(node, [site]),
     };
   }
@@ -1173,7 +1144,6 @@ export class FlowWalker {
             fromNodeId: a.nodeId,
             edgeId: edge?.id,
             ref: site,
-            concepts: cleanConcepts([...conceptsForAi(ev.provider, ev.operation), ...conceptsFromName(node.scope.name)]),
             evidence: this.evidence(node, [site]),
           },
           true,
@@ -1200,7 +1170,6 @@ export class FlowWalker {
             nodeId: a.nodeId,
             componentId: a.componentId,
             ref: site,
-            concepts: [],
             evidence: { status: 'unknown', method: 'deterministic', refs: [site], rationale: 'Dynamic construct; not resolvable statically.' },
           },
           true,
@@ -1220,7 +1189,6 @@ export class FlowWalker {
           componentId: a.componentId,
           ref: site,
           outputs: preview(ev.text, 120),
-          concepts: cleanConcepts(['error-handling']),
           evidence: this.evidence(node, [site]),
         };
         const step = anchor ? this.sg.alternative(anchor.id, init, 'error', anchor.condition) : this.put(c, init, true);
@@ -1252,7 +1220,6 @@ export class FlowWalker {
           description: `${at} answers the request${ev.message ? ` with the text "${ev.message}"` : ''}.`,
           kind: ev.status !== null && ev.status >= 400 ? 'error' : 'return',
           outputs: ev.message ?? undefined,
-          concepts: cleanConcepts(['http']),
         };
       case 'open':
         return { ...base, title: ev.target ? `Open the page ${code(ev.target)}` : 'Open another page', description: `${at} sends the browser to ${ev.target ? code(ev.target) : 'an address put together while running'}.`, kind: 'render' };
@@ -1274,7 +1241,7 @@ export class FlowWalker {
     const a = this.acting(node);
     const site = this.ref(node.scope.path, line, line, node.scope.qualifiedName);
     const status = ev ? (ev.statusCode ?? extractStatusCode(ev.outcomeText)) : undefined;
-    const cls = o.switchLike ? { title: `Choose a path by ${code(condition)}`, concept: null } : classifyDecision(condition, { status, outcome: ev?.outcome, outcomeText: ev?.outcomeText });
+    const title = o.switchLike ? `Choose a path by ${code(condition)}` : decisionTitle(condition, { status, outcome: ev?.outcome, outcomeText: ev?.outcomeText });
     let description = o.description;
     if (!description) {
       const exits = ev?.outcome === 'return' || ev?.outcome === 'throw';
@@ -1292,14 +1259,13 @@ export class FlowWalker {
       description = `\`${node.scope.qualifiedName}\` checks ${code(condition)} at line ${line}. If it holds, the code ${outcomeWords}${ev?.outcomeText ? ` (${code(ev.outcomeText)})` : ''}; otherwise it continues.${exits ? '' : ' The alternative path stays inside this function and is not shown as a separate branch.'}`;
     }
     return {
-      title: cls.title,
+      title,
       description,
       kind: 'decision',
       nodeId: a.nodeId,
       componentId: a.componentId,
       ref: site,
       inputs: preview(condition, 120),
-      concepts: cleanConcepts([cls.concept === 'error-handling' ? null : cls.concept]),
       evidence: this.evidence(node, [site]),
     };
   }
@@ -1330,7 +1296,6 @@ export class FlowWalker {
       componentId: a.componentId,
       ref: site,
       outputs: ev.outcomeText ? preview(ev.outcomeText, 120) : undefined,
-      concepts: cleanConcepts([isError ? 'error-handling' : null, status ? 'http' : null, isError && classifyDecision(ev.condition, { status, outcome: ev.outcome, outcomeText: ev.outcomeText }).concept === 'input-validation' ? 'input-validation' : null]),
       evidence: this.evidence(node, [site]),
     };
     const alt = fromId ? this.sg.alternative(fromId, init, isError ? 'error' : 'branch', preview(ev.condition, 120)) : this.put(c, init, true);
@@ -1353,7 +1318,6 @@ export class FlowWalker {
         nodeId: a.nodeId,
         componentId: a.componentId,
         ref: site,
-        concepts: cleanConcepts([isThrow ? 'error-handling' : null]),
         evidence: this.evidence(node, [site]),
       },
       true,
@@ -1371,7 +1335,6 @@ export class FlowWalker {
         ? { id: ev.resourceId, name: this.g.node(ev.resourceId)?.name ?? ev.resourceId.slice(4) }
         : null
       : resourceForUrl(plainUrl(ev.url));
-    const fetchConcepts = cleanConcepts(['http', /fetch|axios|ajax|xhr|ky|got|superagent/i.test(ev.via) && this.opts.side === 'client' ? 'fetch-and-ajax' : null]);
 
     if (external) {
       const target = this.g.has(external.id) ? external.id : a.nodeId;
@@ -1388,7 +1351,6 @@ export class FlowWalker {
           edgeId: edge?.id,
           ref: site,
           inputs: ev.url ? preview(ev.url, 120) : undefined,
-          concepts: fetchConcepts,
           evidence: this.evidence(node, [site]),
         },
         true,
@@ -1408,7 +1370,6 @@ export class FlowWalker {
         fromNodeId: a.nodeId,
         ref: site,
         inputs: ev.url ? preview(ev.url, 120) : undefined,
-        concepts: cleanConcepts([...fetchConcepts, 'rest-api', 'client-server-model', 'json']),
         evidence: match
           ? { status: 'inferred', method: 'heuristic', refs: [site], rationale: `Client URL ${code(ev.url ?? '')} matched to route ${match.label} by pattern (score ${match.score.toFixed(2)}).` }
           : this.evidence(node, [site]),
@@ -1450,7 +1411,6 @@ export class FlowWalker {
       componentId: a.componentId,
       fromNodeId: start ? this.sg.get(start)?.nodeId : undefined,
       ref: site,
-      concepts: cleanConcepts(['http', 'client-server-model']),
       evidence: this.evidence(node, [site]),
     });
     for (const end of route.endIds) {
@@ -1477,7 +1437,6 @@ export class FlowWalker {
     const res = ev.resourceId ? { id: ev.resourceId, name: this.g.node(ev.resourceId)?.name ?? ev.via, kind: 'queue' } : resourceForMessaging(ev.via);
     const target = this.g.has(res.id) ? res.id : a.nodeId;
     const channel = ev.channel ? `"${ev.channel}"` : 'a channel computed at runtime';
-    const concepts = cleanConcepts(['message-brokers', 'event-driven-architecture', 'asynchronous-programming']);
     if (ev.kind === 'consume') {
       this.put(
         c,
@@ -1490,7 +1449,6 @@ export class FlowWalker {
           fromNodeId: a.nodeId,
           edgeId: ev.edgeId ?? this.g.edgeBetween(a.nodeId, res.id, ['consumes'])?.id ?? this.g.edgeBetween(res.id, a.nodeId, ['consumes'])?.id,
           ref: site,
-          concepts,
           evidence: this.evidence(node, [site]),
         },
         true,
@@ -1510,7 +1468,6 @@ export class FlowWalker {
         edgeId: ev.edgeId ?? this.g.edgeBetween(a.nodeId, res.id, ['publishes'])?.id,
         ref: site,
         stateChanges: `Adds a message to ${channel}`,
-        concepts,
         evidence: this.evidence(node, [site]),
       },
       true,
@@ -1526,7 +1483,6 @@ export class FlowWalker {
           componentId: cons.componentId,
           fromNodeId: target,
           ref: cons.ref,
-          concepts,
           evidence: { status: 'inferred', method: 'heuristic', refs: [site, ...(cons.ref ? [cons.ref] : [])], rationale: `Producer and consumer matched by channel name ${channel}.` },
         },
         'async',
@@ -1555,7 +1511,6 @@ export class FlowWalker {
       nodeId: a.nodeId,
       componentId: a.componentId,
       ref: site,
-      concepts: cleanConcepts(['error-handling']),
       evidence:
         located && !r.exact && r.locatedBy && /parameter/.test(r.locatedBy)
           ? { status: 'inferred', method: 'heuristic', refs: [site], rationale: `Catch block located by ${r.locatedBy}.` }
@@ -1591,7 +1546,6 @@ export class FlowWalker {
         nodeId,
         componentId: this.g.componentOf(handler.path),
         ref,
-        concepts: cleanConcepts(['error-handling', 'middleware']),
         evidence: { status: 'source-confirmed', method: 'deterministic', refs: [ref], rationale: 'Error-handling middleware registered in the project.' },
       });
       this.sg.errorHandlerStepId = s.id;

@@ -1,5 +1,5 @@
 /**
- * Prompt building blocks shared by every AI purpose (explain, ask, grade, lesson and the texts in ./slots).
+ * Prompt building blocks shared by every AI purpose.
  *
  * Prompt-injection mitigation (BRD section 17): repository text is wrapped as inert data and the
  * stable system preamble tells the model never to follow instructions found inside it. This reduces
@@ -79,10 +79,10 @@ const BESIDE_NAMES: { re: RegExp; quote: number }[] = [
 
 /**
  * Defence in depth: replace obvious secret-shaped strings. Stored content is already redacted by the
- * inventory stage; this runs again on text sent to and received from the model. Uses the same
- * conservative patterns as the export safety pass (token formats, URL credentials, keyword connection
- * strings such as `Password=...;` / `AccountKey=...;`, and secret-like assignments such as
- * `SECRET_KEY = '...'`), so the two layers cannot drift apart, and then the values beside a secret's name.
+ * inventory stage; this runs again on text sent to and received from the model. First the patterns of
+ * defense-patterns.ts (token formats, URL credentials, keyword connection strings such as `Password=...;` /
+ * `AccountKey=...;`, and secret-like assignments such as `SECRET_KEY = '...'`), then the values beside a
+ * secret's name.
  */
 export function scrubSecrets(text: string): string {
   let out = applyDefensePatterns(String(text ?? '')).text;

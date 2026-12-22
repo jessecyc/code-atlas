@@ -20,7 +20,7 @@
 import type { AnalysisIssue, FileClass, InventoryFile } from '@codeatlas/shared';
 import type { RawFile, RawSnapshot } from '../import/types.js';
 import { PRUNED_DIRECTORY_SKIP_REASON, prunedCategory } from '../import/paths.js';
-import { buildDirContext, classifyFilePath, classifyParts, isLargeData, pathExclusion, pathParts } from './inventory/classify.js';
+import { buildDirContext, classifyParts, isLargeData, pathExclusion, pathParts } from './inventory/classify.js';
 import type { BuildDirContext, PathParts } from './inventory/classify.js';
 import { containsAuthEntries, containsPrivateKeyBlock, secretFileRule } from './inventory/secret-files.js';
 import { redactSecretsInText } from './inventory/redact.js';
@@ -267,10 +267,6 @@ export function buildInventory(snapshot: RawSnapshot, opts: InventoryOptions): I
     redactedValues,
   );
   return { files, contents: ctx.contents, issues, redactedValues };
-}
-
-export function classifyPath(path: string): { language: string | null; fileClass: FileClass } {
-  return classifyFilePath(path);
 }
 
 /** Redact likely secrets in text content. Never guaranteed complete. */

@@ -6,7 +6,7 @@ import { create } from 'zustand';
 import type { AskScope } from '@codeatlas/shared';
 
 /** dialogs of the project menu; any page can open one (layout/ProjectDialogs.tsx shows it) */
-export type ProjectDialog = 'read-again' | 'save' | 'download' | 'mistake';
+export type ProjectDialog = 'read-again';
 
 export interface UiState {
   theme: 'system' | 'light' | 'dark';

@@ -4,9 +4,9 @@
  */
 import { createHash } from 'node:crypto';
 import type { ArchEdge, ArchNode, Door, FactRef, Flow, FlowStep, SourceRef, SymbolInfo } from '@codeatlas/shared';
-import { authorNotes, entryFiles, filesByRefs, fileVersions, isCode, pageHeadings } from '../ai/slots/files.js';
-import { around, boxLine, doorLine, factLine, section, startOf, type Span } from '../ai/slots/material.js';
-import type { SlotContext } from '../ai/slots/types.js';
+import type { AiContext } from '../ai/context.js';
+import { authorNotes, entryFiles, filesByRefs, fileVersions, isCode, pageHeadings } from '../ai/files.js';
+import { around, boxLine, doorLine, factLine, section, startOf, type Span } from '../ai/material.js';
 import { getEdgeDetail, type EdgeDetail } from '../analysis/query.js';
 import { ext } from '../analysis/query/ext-index.js';
 import { projectFacts } from './project-facts.js';
@@ -26,7 +26,6 @@ export interface Focus {
   facts: string[];
   /** most telling first: the budget may not be enough for all */
   spans: Span[];
-  files: string[];
   /** when this changes, a text about it was written from older code */
   writtenFrom: unknown;
 }
@@ -36,7 +35,7 @@ const MAX = { connections: 24, doors: 20, notes: 40, fileNames: 40, functions: 4
 const WHOLE_FILE_LINES = 350;
 
 /** null when this version of the project does not have it, or none of its text */
-export function focusOn(ctx: SlotContext, target: Target): Focus | null {
+export function focusOn(ctx: AiContext, target: Target): Focus | null {
   const { ix } = ctx.scope.entry;
   switch (target.type) {
     case 'node': {
@@ -81,7 +80,7 @@ interface Connection {
  * Proven connections that leave the area. One call is drawn between two functions, between their files and between
  * their folders; only the most exact of these is kept.
  */
-function connections(ctx: SlotContext, { nodeIds }: Area): Connection[] {
+function connections(ctx: AiContext, { nodeIds }: Area): Connection[] {
   const { ix } = ctx.scope.entry;
   const x = ext(ix);
   const levelOf = ({ edge, inward }: Connection): string => ix.nodeById.get(inward ? edge.source : edge.target)?.level ?? '';
@@ -100,7 +99,7 @@ function connections(ctx: SlotContext, { nodeIds }: Area): Connection[] {
     });
 }
 
-function connectionLine(ctx: SlotContext, edge: ArchEdge): string {
+function connectionLine(ctx: AiContext, edge: ArchEdge): string {
   const name = (id: string) => ctx.scope.entry.ix.nodeById.get(id)?.name ?? id;
   return factLine(ctx, `${name(edge.source)} -> ${name(edge.target)} (${edge.kind})`, edge.evidence.refs.map(placeOf));
 }
@@ -108,11 +107,11 @@ function connectionLine(ctx: SlotContext, edge: ArchEdge): string {
 const doorPlaces = (door: Door): FactRef[] =>
   [door.labelRef, ...door.answeredBy.map((a) => a.ref), ...door.effects.map((e) => e.ref)].filter((r): r is FactRef => r !== null);
 
-function doorsIn(ctx: SlotContext, area: Area): Door[] {
+function doorsIn(ctx: AiContext, area: Area): Door[] {
   return ctx.insight.doors.filter((d) => d.hidden === null && doorPlaces(d).some((r) => inArea(area, r)));
 }
 
-function factsIn(ctx: SlotContext, area: Area): string[] {
+function factsIn(ctx: AiContext, area: Area): string[] {
   const { services, data, settings } = ctx.insight.facts;
   const at = (text: string, refs: FactRef[]): string[] => {
     const here = refs.filter((r) => inArea(area, r));
@@ -130,14 +129,14 @@ function factsIn(ctx: SlotContext, area: Area): string[] {
 }
 
 /** Every place in the area that a fact points at. */
-function provenPlaces(ctx: SlotContext, area: Area): FactRef[] {
+function provenPlaces(ctx: AiContext, area: Area): FactRef[] {
   const inside = connections(ctx, area).flatMap((c) => c.edge.evidence.refs.map(placeOf));
   return [...doorsIn(ctx, area).flatMap(doorPlaces), ...inside].filter((r) => inArea(area, r));
 }
 
 // ------------------------------------------------------------------ parts, files, functions
 
-function nodeFocus(ctx: SlotContext, node: ArchNode): Focus | null {
+function nodeFocus(ctx: AiContext, node: ArchNode): Focus | null {
   const id = `node:${node.id}`;
   if (node.kind === 'system') return wholeProject(ctx, id, node.name);
   const symbol = ext(ctx.scope.entry.ix).symbolById.get(node.id);
@@ -146,7 +145,7 @@ function nodeFocus(ctx: SlotContext, node: ArchNode): Focus | null {
   return node.files.length ? partFocus(ctx, id, node) : outsideFocus(ctx, id, node);
 }
 
-function wholeProject(ctx: SlotContext, id: string, title: string): Focus {
+function wholeProject(ctx: AiContext, id: string, title: string): Focus {
   const starts = entryFiles(ctx, 6);
   const { readmePath } = ctx.insight.about;
   const files = [...(readmePath ? [readmePath] : []), ...starts];
@@ -155,12 +154,11 @@ function wholeProject(ctx: SlotContext, id: string, title: string): Focus {
     title,
     facts: projectFacts(ctx),
     spans: starts.flatMap((path) => startOf(ctx, path, 60)),
-    files,
     writtenFrom: { files: fileVersions(ctx, files), parts: ctx.insight.map.boxes.map((b) => `${b.id} ${b.title}`).sort() },
   };
 }
 
-function partFocus(ctx: SlotContext, id: string, node: ArchNode): Focus {
+function partFocus(ctx: AiContext, id: string, node: ArchNode): Focus {
   const { boxes, arrows } = ctx.insight.map;
   const area: Area = { files: new Set(node.files), lines: null, nodeIds: new Set([node.id]) };
   const box = boxes.find((b) => b.nodeIds.includes(node.id));
@@ -181,13 +179,12 @@ function partFocus(ctx: SlotContext, id: string, node: ArchNode): Focus {
       ...(node.files.length === 1 ? fileSpans(ctx, path) : startOf(ctx, path, 30)),
       ...places.filter((r) => r.path === path).slice(0, MAX.refsPerFile).flatMap((r) => around(r, 2, 14)),
     ]),
-    files: node.files,
     writtenFrom: fileVersions(ctx, node.files),
   };
 }
 
 /** null for a file that was left closed */
-function fileFocus(ctx: SlotContext, id: string, path: string): Focus | null {
+function fileFocus(ctx: AiContext, id: string, path: string): Focus | null {
   if (!ctx.source.lines(path)) return null;
   const symbols = ext(ctx.scope.entry.ix).symbolsByPath.get(path) ?? [];
   const area: Area = { files: new Set([path]), lines: null, nodeIds: new Set([`file:${path}`, ...symbols.map((s) => s.id)]) };
@@ -200,12 +197,11 @@ function fileFocus(ctx: SlotContext, id: string, path: string): Focus | null {
       ...factsIn(ctx, area),
     ],
     spans: [...fileSpans(ctx, path), ...usesOf(ctx, area)],
-    files: [path],
     writtenFrom: fileVersions(ctx, [path]),
   };
 }
 
-function codeFocus(ctx: SlotContext, path: string, startLine?: number, endLine = startLine): Focus | null {
+function codeFocus(ctx: AiContext, path: string, startLine?: number, endLine = startLine): Focus | null {
   if (startLine === undefined || endLine === undefined) return fileFocus(ctx, `code:${path}`, path);
   const focus = linesFocus(ctx, { id: '', title: lineTitle(path, startLine, endLine), path, from: startLine, to: endLine });
   if (!focus.writtenFrom.length) return null;
@@ -216,7 +212,7 @@ function codeFocus(ctx: SlotContext, path: string, startLine?: number, endLine =
 const lineTitle = (path: string, from: number, to: number): string => `${path}, ${from === to ? `line ${from}` : `lines ${from} to ${to}`}`;
 
 /** One function or some selected lines: they come first, then who uses them and the beginning of what they call. */
-function linesFocus(ctx: SlotContext, at: { id: string; title: string; path: string; from: number; to: number }): Focus & { writtenFrom: string[] } {
+function linesFocus(ctx: AiContext, at: { id: string; title: string; path: string; from: number; to: number }): Focus & { writtenFrom: string[] } {
   const { path, from, to } = at;
   const symbols = ext(ctx.scope.entry.ix).symbolsByPath.get(path) ?? [];
   const inside = symbols.filter((s) => s.startLine >= from && s.endLine <= to);
@@ -231,17 +227,16 @@ function linesFocus(ctx: SlotContext, at: { id: string; title: string; path: str
       ...factsIn(ctx, area),
     ],
     spans: [{ path, from, to }, ...usesOf(ctx, area), ...calledBy(ctx, named), ...startOf(ctx, path, 15)],
-    files: [path],
     writtenFrom: textOf(ctx, { path, line: from, endLine: to }),
   };
 }
 
-function symbolLine(ctx: SlotContext, s: SymbolInfo): string {
+function symbolLine(ctx: AiContext, s: SymbolInfo): string {
   return factLine(ctx, `${s.qualifiedName} in ${s.path}`, [{ path: s.path, line: s.startLine }]);
 }
 
 /** The places outside that use the area. */
-function usesOf(ctx: SlotContext, area: Area): Span[] {
+function usesOf(ctx: AiContext, area: Area): Span[] {
   return connections(ctx, area)
     .filter((c) => c.inward)
     .flatMap((c) => c.edge.evidence.refs.slice(0, 1).map(placeOf))
@@ -251,7 +246,7 @@ function usesOf(ctx: SlotContext, area: Area): Span[] {
 }
 
 /** The beginning of the project's own functions that these call. */
-function calledBy(ctx: SlotContext, symbols: SymbolInfo[]): Span[] {
+function calledBy(ctx: AiContext, symbols: SymbolInfo[]): Span[] {
   const x = ext(ctx.scope.entry.ix);
   return [...new Set(symbols.flatMap((s) => s.calls))]
     .flatMap((id) => x.symbolById.get(id) ?? [])
@@ -259,7 +254,7 @@ function calledBy(ctx: SlotContext, symbols: SymbolInfo[]): Span[] {
     .map((s) => ({ path: s.path, from: s.startLine, to: Math.min(s.endLine, s.startLine + 24) }));
 }
 
-export function fileSpans(ctx: SlotContext, path: string): Span[] {
+export function fileSpans(ctx: AiContext, path: string): Span[] {
   const lines = ctx.source.lines(path) ?? [];
   if (!lines.length) return [];
   if (lines.length <= WHOLE_FILE_LINES) return [{ path, from: 1, to: lines[lines.length - 1].line }];
@@ -267,7 +262,7 @@ export function fileSpans(ctx: SlotContext, path: string): Span[] {
   return [...startOf(ctx, path, 60), ...symbols.map((s) => ({ path, from: s.startLine, to: Math.min(s.endLine, s.startLine + 11) }))];
 }
 
-function largestFirst(ctx: SlotContext, files: string[]): string[] {
+function largestFirst(ctx: AiContext, files: string[]): string[] {
   const size = (path: string) => ctx.source.file(path)?.symbolCount ?? 0;
   return [...files].sort((a, b) => size(b) - size(a) || a.localeCompare(b));
 }
@@ -280,7 +275,7 @@ function listed(files: string[]): string {
 // ------------------------------------------------------------------ what has no files: databases, services, people, connections, steps
 
 /** A database or an outside service is known from the places that use it. */
-function outsideFocus(ctx: SlotContext, id: string, node: ArchNode): Focus {
+function outsideFocus(ctx: AiContext, id: string, node: ArchNode): Focus {
   const area: Area = { files: new Set(), lines: null, nodeIds: new Set([node.id]) };
   const edges = connections(ctx, area).map((c) => c.edge);
   const refs = [...node.evidence.refs, ...edges.flatMap((e) => e.evidence.refs)].map(placeOf);
@@ -289,11 +284,11 @@ function outsideFocus(ctx: SlotContext, id: string, node: ArchNode): Focus {
     title: node.name,
     facts: [section('What to explain', [factLine(ctx, node.name, refs)]), section('Connected to', edges.map((e) => connectionLine(ctx, e)), MAX.connections)],
     spans: refs.flatMap((r) => around(r, 4, 12)),
-    ...fromLines(ctx, refs),
+    writtenFrom: linesAt(ctx, refs),
   };
 }
 
-function edgeFocus(ctx: SlotContext, { edge, source, target, underlying }: EdgeDetail): Focus {
+function edgeFocus(ctx: AiContext, { edge, source, target, underlying }: EdgeDetail): Focus {
   const refs = underlying.map((u) => placeOf(u.ref));
   const about = [source, target].filter((n) => n.files.length).map((n) => `- ${n.name}: ${listed(n.files)}`);
   return {
@@ -305,11 +300,11 @@ function edgeFocus(ctx: SlotContext, { edge, source, target, underlying }: EdgeD
       section('Places where it happens', refs.map((r) => factLine(ctx, r.path, [r])), MAX.connections),
     ],
     spans: refs.flatMap((r) => around(r, 5, 12)),
-    ...fromLines(ctx, refs),
+    writtenFrom: linesAt(ctx, refs),
   };
 }
 
-function flowFocus(ctx: SlotContext, flow: Flow, stepId: string | undefined): Focus | null {
+function flowFocus(ctx: AiContext, flow: Flow, stepId: string | undefined): Focus | null {
   const step = flow.steps.find((s) => s.id === stepId);
   if (stepId && !step) return null;
   const door = ctx.insight.doors.find((d) => d.answeredBy.some((a) => a.flowId === flow.id));
@@ -328,16 +323,16 @@ function flowFocus(ctx: SlotContext, flow: Flow, stepId: string | undefined): Fo
       section('Just after it', lines(after)),
     ],
     spans: places.flatMap((r) => around(r, 2, 6)),
-    ...fromLines(ctx, places),
+    writtenFrom: linesAt(ctx, places),
   };
 }
 
 /** Code near a place changes often; only the lines that show the thing itself matter here. */
-function fromLines(ctx: SlotContext, refs: FactRef[]): Pick<Focus, 'files' | 'writtenFrom'> {
-  return { files: filesByRefs(refs), writtenFrom: refs.map((r) => [r.path, textOf(ctx, r)]) };
+function linesAt(ctx: AiContext, refs: FactRef[]): unknown {
+  return refs.map((r) => [r.path, textOf(ctx, r)]);
 }
 
-function textOf(ctx: SlotContext, { path, line, endLine = line ?? 0 }: FactRef): string[] {
+function textOf(ctx: AiContext, { path, line, endLine = line ?? 0 }: FactRef): string[] {
   const lines = (line !== null && ctx.source.lines(path)) || [];
   return lines.filter((l) => l.line >= line! && l.line <= endLine).map((l) => l.text);
 }

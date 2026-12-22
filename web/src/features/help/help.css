@@ -59,16 +59,6 @@
   grid-template-columns: minmax(0, 20rem) minmax(0, 1fr);
 }
 
-/* one fact line, as it looks on the pages */
-.help-example {
-  max-width: 44rem;
-  margin: var(--s-2) 0 var(--s-5);
-  padding: var(--s-3) var(--s-4);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-
 .help-two {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));

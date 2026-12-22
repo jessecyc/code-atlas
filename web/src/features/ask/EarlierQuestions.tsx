@@ -4,7 +4,7 @@
  */
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import type { Answer, ConversationListResponse, ConversationSummary, HomeResponse } from '@codeatlas/shared';
+import type { Answer, ConversationListResponse, ConversationSummary } from '@codeatlas/shared';
 import { ErrorState } from '../../components/ui';
 import { api, errorMessage, getJson } from '../../lib/api';
 import { agoText, count } from '../../lib/words';
@@ -27,25 +27,25 @@ export function earlierAnswersText(n: number): string {
 
 const SHOWN = 3;
 
-/** The name of what an earlier question was about; places are named by their path, parts as on the map. */
-export function aboutOf(scope: Answer['scope'], home: HomeResponse | undefined): About {
+/** The name of what an earlier question was about; places are named by their path. */
+export function aboutOf(scope: Answer['scope']): About {
   switch (scope.type) {
     case 'project':
       return WHOLE_PROJECT;
     case 'code':
       return { scope, label: scope.startLine ? `${scope.path}, ${linesText(scope.startLine, scope.endLine)}` : scope.path };
     case 'node':
-      return { scope, label: home?.map?.boxes.find((b) => b.nodeIds.includes(scope.nodeId))?.title ?? scope.nodeId.replace(/^[a-z]+:/, '').replace('#', ', ') };
+      return { scope, label: scope.nodeId.replace(/^[a-z]+:/, '').replace('#', ', ') };
     case 'edge':
       return { scope, label: 'a connection' };
     case 'flow':
-      return { scope, label: scope.stepId ? 'one step' : 'one thing it can do' };
+      return { scope, label: scope.stepId ? 'one step' : 'one feature' };
     case 'concept':
       return { scope, label: 'an idea' };
   }
 }
 
-export function EarlierQuestions({ projectId, home, showAll }: { projectId: string; home: HomeResponse | undefined; showAll: boolean }) {
+export function EarlierQuestions({ projectId, showAll }: { projectId: string; showAll: boolean }) {
   const list = useEarlierQuestions(projectId);
   const [all, setAll] = useState(showAll);
   const open = useMutation({
@@ -57,7 +57,7 @@ export function EarlierQuestions({ projectId, home, showAll }: { projectId: stri
         turns: answers.map((a) => ({
           id: a.id || newTurnId(),
           question: a.question,
-          about: aboutOf(a.scope, home),
+          about: aboutOf(a.scope),
           depth: a.depth,
           variant: 'default',
           status: 'done',

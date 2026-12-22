@@ -86,15 +86,6 @@
   font-size: var(--text-sm);
   color: var(--text-2);
 }
-.explain-ideas {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px var(--s-3);
-  margin: var(--s-3) 0 0;
-  font-size: var(--text-sm);
-  color: var(--text-2);
-}
 
 /* ---------- the panel ---------- */
 .ask-panel:focus {
@@ -116,15 +107,6 @@
   margin: -4px 0 var(--s-2);
   font-size: var(--text-sm);
   color: var(--text-2);
-}
-/* one fact below the other, each with the way to all of its kind */
-.ask-on-lines {
-  display: grid;
-  gap: var(--s-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: var(--text-sm);
 }
 /* what is always in reach: the next question, or the way to AI */
 .ask-dock {
@@ -186,7 +168,6 @@
 
 /* ---------- questions to choose from ---------- */
 .ask-questions,
-.ask-quick,
 .ask-earlier {
   list-style: none;
   margin: 0;
@@ -212,11 +193,9 @@
   border-color: var(--accent);
   background: var(--accent-soft);
 }
-.ask-quick > li + li,
 .ask-earlier > li + li {
   border-top: 1px solid var(--border);
 }
-.ask-quick-question,
 .ask-earlier button {
   width: 100%;
   border: 0;
@@ -224,45 +203,8 @@
   text-align: left;
   cursor: pointer;
 }
-.ask-quick-question {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--s-2);
-  min-height: 40px;
-  padding: var(--s-2) 0;
-  font-size: var(--text-md);
-  font-weight: 600;
-}
-.ask-quick-question:hover,
 .ask-earlier button:hover .ask-earlier-title {
   color: var(--accent-text);
-}
-.ask-quick-question svg {
-  color: var(--text-3);
-  transition: transform var(--motion);
-}
-.is-open > .ask-quick-question svg {
-  transform: rotate(90deg);
-}
-.ask-quick-answer {
-  display: grid;
-  justify-items: start;
-  gap: var(--s-3);
-  padding: 0 0 var(--s-4) calc(15px + var(--s-2));
-  font-size: var(--text-sm);
-}
-.ask-quick-fact p {
-  margin: 0 0 1px;
-  overflow-wrap: anywhere;
-}
-.ask-quick-quotes {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.ask-quick-quotes li + li {
-  margin-top: 2px;
 }
 .ask-earlier button {
   display: block;

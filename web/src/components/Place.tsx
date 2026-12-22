@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import type { FactRef, Quote as QuoteData, SourceRef } from '@codeatlas/shared';
 import { placeUrl } from '../lib/nav';
-import { Breakable } from '../features/flow/Breakable';
+import { Breakable } from './Breakable';
 import { Popover } from '../features/project/Popover';
 
 /** "server/index.js:203", "analysis.ipynb, cell 4, line 2" */

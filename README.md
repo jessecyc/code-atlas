@@ -1,21 +1,25 @@
 # CodeAtlas
 
-**Got an app you don't fully understand? Maybe an AI built it for you. CodeAtlas shows you what it is, what it can do and how it works, in plain words, and every line it shows leads to the place in the code it comes from.**
+**Your AI built the app, and it works. But could you say how it is built? CodeAtlas draws it for you: which files there are, what each one does, how they work together, and what runs when someone presses a button.**
 
-It's for anyone who has an app's code (the files the app is made of) and wants to understand it. You don't need to know how to code. If you can install a program and click around a website, you can do this.
+It's for people who build with AI tools such as Claude Code, Cursor or Lovable, and who want to really understand their own project. You don't need to know how to code. If you can install a program and click around a website, you can do this.
 
 **New here? Start with [Get it running](#get-it-running).** It takes about 15 minutes, once. A practice app is included, so you can try everything before you go looking for your own code.
 
-![The first page of a small to-do app in CodeAtlas: what it is, what you can do with it, and a map of its parts](docs/images/overview.png)
+![Everything that runs when somebody adds a task: seven steps through five files, from the screen to the database and back](docs/images/feature.png)
 
-What it answers:
+You already know what your app does, because you asked for it. CodeAtlas answers what comes after that:
 
-- **What is this, and what can I do with it?**
-- **What are its parts, and how do they work together?** Shown as a map you can click.
-- **What really happens when someone presses "Add"?** Step by step, with the code beside each step.
-- **How do I start it? What does it need? Where does it keep my data? Who does it contact? What should I know before I run it?**
+| Your question | The page | What you see |
+|---|---|---|
+| **How is my project built?** | Architecture | Every file as a card, sorted into layers, from what people see down to what is stored, with lines for who uses whom |
+| **What runs when I press this?** | Features | The files behind each button, in the order they run, with the functions in them and what gets saved |
+| **What does this file do, and what breaks if it changes?** | Files | One line for every file. Open one to see who uses it, what it uses, and which features depend on it |
+| **Where is everything kept?** | Data | Every database table and saved file, with the code that writes it and the code that reads it |
 
-**Why not just ask an AI chat?** You can, and CodeAtlas can help with that: it makes a short text with the facts of the project that you can paste into any AI. But a chat gives you one answer at a time, may guess, and may miss files without telling you. CodeAtlas reads every file it can, shows you what it left closed and why, and gives you complete lists you can check: every button, address, setting and stored file, each with its line in the code. When something can't be told from the files, it says so. It doesn't guess.
+**And then?** Before you ask your AI for a change, open the feature or the file and press **Copy for your coding AI**. You get a short text with the exact files, functions and everything that depends on them. Your AI starts in the right place, and knows what not to break.
+
+**Why not just ask the AI how it works?** You can. But a chat gives you one answer at a time, may guess, and may miss files without telling you. CodeAtlas reads every file, draws only connections that are in the code, and takes you to the line when you click. When something can't be told from the files, it says so.
 
 It's free, it runs on your own computer, and it only ever reads your code. It never changes it or runs it.
 
@@ -84,25 +88,25 @@ Leave the text window open while you use CodeAtlas. It's the engine. Closing it 
 
 CodeAtlas comes with a small app to practise on: a to-do list called TaskBoard. Nothing you click can break anything.
 
-**1. Open the practice app.** On the first page, click **Practice project**, then **TaskBoard**. After a few seconds you'll see its **Overview**.
+**1. Open the practice app.** On the first page, click **Practice project**, then **TaskBoard**. After a few seconds you'll see its **Architecture**.
 
-**2. Read the Overview from top to bottom.** It says what the app is, in its author's own words, what you can do with it, how its parts fit together, and what's good to know: how to start it, what it needs, where it keeps its data. At the end of each line there's a small green text such as `package.json:9`. That's the place it was found: a file, and the line in it. Click one if you're curious. Your browser's Back button brings you back.
+**2. Look at the layers.** Each card is one file. At the top are the files people see, at the bottom the ones that store things. The numbers and the line follow one feature through the files. You can choose another one at the top.
 
-**3. Look at the map.** Click **Map** at the top. Each box is one part of the app, and each arrow says what one part does with another. Click the box called **Server**. A panel on the right tells you what it is, what it works with and what's inside it.
+![The files of the to-do app in their layers, with one feature followed through them](docs/images/architecture.png)
 
-![The map of the to-do app with the Server box open](docs/images/map.png)
+**3. Click a card,** for example `taskService.js`. Lines show what it uses and what uses it. On the right it says the same in words. **Open this file** shows even more: each function in it, who calls it, and what to try out after you change it.
 
-**4. Follow one thing.** Click **What it can do**, then **"Add"**. You're now looking at everything that happens between someone pressing the button and their task being saved. Press **Next** to go through it one step at a time. The code of each step is shown beside it; you can ignore it.
+![One file with the files that use it, its functions, and what it uses](docs/images/file.png)
 
-![What happens when someone presses Add, one step at a time](docs/images/walkthrough.png)
+**4. Follow a button.** Click **Features** at the top, then **Create task**. This is what happens between someone pressing "Add" and their task being saved: seven steps through five files. Going right means deeper into the app, going left means coming back with the answer. (It's the first picture on this page.)
 
-**5. Ask something.** Click the green **Ask** button at the top right and pick a question, for example **How do I start it?** These answers come straight from the files. (Asking in your own words needs [AI](#explanations-by-ai-optional).)
+**5. See where things are kept.** Click **Data**. The app has two tables, `tasks` and `activity`. On the left is the code that writes them, on the right the code that reads them.
 
-![The Ask panel with the questions that are answered from the files](docs/images/ask.png)
+![The two tables of the to-do app, what writes them and what reads them](docs/images/data.png)
 
-**Want to be guided?** Click **Learn**. The guided tour takes you through a project in a few short stops. Next to it, **Ideas in this project** explains the general ideas the app is built on, such as "client and server", starting with an everyday comparison. Nothing is graded.
+**6. Copy something for your AI.** Go back to **Features** and press **Copy for your coding AI**. Paste it anywhere to see what's in it.
 
-**Lost a word?** The gear at the top right has **Help**, with a list of the words CodeAtlas uses.
+**Want to see the code itself?** Any function name or address you click takes you to its lines. And the gear at the top right has **Help**, with a list of the words CodeAtlas uses.
 
 ---
 
@@ -118,23 +122,21 @@ Once you know, click the CodeAtlas sign at the top left to go to your projects, 
 | **on GitHub** (a website where people store code) | Choose **GitHub link** and paste the address of the project's page, for example `https://github.com/someone/their-app`. Then click **Read the project**. |
 | **in a ZIP file** | Choose **ZIP file** and drop the file on the page. You don't need to unpack it. |
 
-A small app takes seconds. A big one can take several minutes. The Overview opens by itself.
+A small app takes seconds. A big one can take several minutes. The Architecture page opens by itself.
 
 **Is your GitHub project private?** (GitHub shows the word *Private* next to its name.) CodeAtlas can't open it from the address alone. The easy way round: sign in to GitHub, open your project, click the green **Code** button and then **Download ZIP**. In CodeAtlas, choose **ZIP file** and use that file. If you'd rather connect CodeAtlas to GitHub directly, click the gear at the top right, then **GitHub access**, and follow the short instructions there.
 
-**Did your app change since then?** Click its name at the top left, then **Read again**. **What changed** in the same menu shows what's different.
+**Did your AI change something since then?** Click the name of your app at the top left, then **Read again**. The drawings show the new state, and the older version stays in the same menu.
 
-**Got a project from somebody else?** Before you start it, open **Facts** and then **Before you run it**. It lists what the program does on your computer: what it starts or installs, whether it updates itself, what it saves and deletes, and what it sends to whom. CodeAtlas can't tell you whether a program is safe, but these are the facts to look at, or to show to someone who knows.
-
-**What kinds of apps does it understand?** It works best with three programming languages: JavaScript, TypeScript and Python. You don't need to know which one your app uses; just try it. With other languages it can still show you the files, the libraries and the names of what's inside, but not the steps. If your app turns out to be written in Python, also install [Python](https://www.python.org/downloads/) (free) and start CodeAtlas again before you import it. Without it, CodeAtlas finds much less in Python files.
+**What kinds of apps does it understand?** It works best with three programming languages: JavaScript, TypeScript and Python. You don't need to know which one your app uses; just try it. With other languages it can still show you the files and the names of what's inside, but not how they work together. If your app turns out to be written in Python, also install [Python](https://www.python.org/downloads/) (free) and start CodeAtlas again before you import it. Without it, CodeAtlas finds much less in Python files.
 
 ---
 
 ## Explanations by AI (optional)
 
-Everything above works without AI and costs nothing. It shows facts: what is written in the code, and what the author wrote about it. What facts alone can't give you is a judgement, such as "this app is for small shops that want to take orders online". Those places say **Available with AI**, and stay empty until you turn it on.
+Everything above works without AI and costs nothing.
 
-If you'd like them, you can connect CodeAtlas to Claude, an AI made by a company called Anthropic. Then it can write a plain summary of a project, explain a part, a step or a line of code, and answer questions in your own words. Every text names the places it's based on, and quotes that don't match your code are taken out.
+If you'd like explanations in plain words, you can connect CodeAtlas to Claude, an AI made by a company called Anthropic. Then **Explain this file** tells you how a file works, you can select lines of code and have them explained, and **Ask** answers any question about your project. Every answer names the places it's based on, and quotes that don't match your code are taken out.
 
 You need an account with Anthropic, and you add a few dollars to it in advance. This is separate from a Claude subscription, so having one doesn't cover it. CodeAtlas keeps an estimate of what you've spent and stops when it reaches $20 in a month, unless you change that.
 
@@ -158,23 +160,23 @@ You'll also need an **API key**, which is a long password that lets CodeAtlas us
 2. Rename the folder that has **start-codeatlas** in it to **code-atlas-old**, so you don't mix them up.
 3. Download and unpack the new version (Step 2).
 4. Open **code-atlas-old**, copy the folder called **data**, and paste it into the new folder, next to **start-codeatlas**. Your projects are in there. (Copy it, don't move it, so the old one still works if you want to go back.)
-5. Start the new one. The first start takes a few minutes again. When you open a project, the new version reads it again by itself, so it can show you everything it has learned to find. Once you're happy, you can delete **code-atlas-old**.
+5. Start the new one. The first start takes a few minutes again. When you open a project, the new version reads it again by itself, if that is needed to show you something new. Once you're happy, you can delete **code-atlas-old**.
 
-**To remove it:** delete the CodeAtlas folder. This also deletes your projects and notes in CodeAtlas, but never your original code. You can uninstall Node.js the way you'd uninstall any other program.
+**To remove it:** delete the CodeAtlas folder. This also deletes your projects in CodeAtlas, but never your original code. You can uninstall Node.js the way you'd uninstall any other program.
 
 ---
 
 ## What it can't do
 
-CodeAtlas reads your code the way you'd read a recipe: it can tell you what the recipe says, but it isn't in the kitchen watching. So there are things it can't know, and it says so on the page:
+CodeAtlas reads your code the way you'd read a recipe: it can tell you what the recipe says, but it isn't in the kitchen watching. So there are things it can't know:
 
-- **"Could not be followed"** means the app decides this only while it's running.
-- **"Can …"**, as in "Can contact GitHub", means it happens only under a condition.
-- **"Left closed"** means a file wasn't opened, such as a picture or a PDF. The reason is next to it.
+- Which way your app takes when it runs. A function that runs only under a condition is marked **sometimes**.
+- Connections your code makes up while it's running, for example a file name put together from pieces. They can be missing from a drawing.
+- **"No code was found that reads it"** means exactly that: every file was searched. Something outside your project may still use it.
 
-It can still get things wrong, so check anything important. That's what the places at the end of the lines are for.
+What a file does is quoted from the first sentence at the top of it, which your AI usually writes. If that sentence is out of date, so is the quote. Without one, CodeAtlas says what it found in the file.
 
-It won't fix or write code for you, it can't tell you whether a program is safe, and it can't promise to find every bug.
+It won't fix or write code for you, and it doesn't look for bugs.
 
 ---
 
@@ -184,7 +186,7 @@ Yes. CodeAtlas runs on your computer and your code stays there. There's no accou
 
 It only goes online for three things: to download its own parts the first time, to fetch a project from GitHub when you ask it to, and to ask Claude if you've turned the AI on.
 
-If you do turn the AI on, CodeAtlas sends short parts of the code a text is about, and your own questions, to Anthropic. You have to agree to this first, and you choose which projects it may use. The summary of a project you allowed is written by itself the first time you open it; you can switch that off. Everything else is written only when you ask for it.
+If you do turn the AI on, CodeAtlas sends short parts of the code a text is about, and your own questions, to Anthropic. You have to agree to this first, and you choose which projects it may use. Nothing is sent until you press a button or ask a question.
 
 CodeAtlas also looks for passwords and secret keys in your code and hides them. It catches the common kinds, but no tool catches everything, so don't rely on that alone.
 
@@ -219,18 +221,19 @@ The starter has been tested on Windows 11. The Mac steps use the same starter bu
 | Word | What it means |
 |---|---|
 | **Code** | The written instructions that make an app work |
-| **Project** or **repository** | All the files that make up one app |
+| **File** or **script** | One page of those instructions. An app has anything from a few to hundreds. |
+| **Function** | A piece of code with a name that does one job, such as `createTask()`. Files work together by calling each other's functions. |
+| **Layer** | Files with the same kind of job, such as all files that show something, or all files that store something |
+| **Screens** | What people see and press |
+| **Behind the screens** | Code that also runs in the browser, but isn't a screen itself |
+| **Ways in** | Where requests and commands arrive first, before they're passed on |
+| **Logic** | The code that decides what happens |
+| **Address** | Something a screen can ask the server for, such as `/api/tasks` |
+| **Server** | The part of an app that does the work behind the scenes |
+| **Database**, **table** | Where an app keeps its information. A table is one list in it, such as all tasks. |
 | **GitHub** | A website where people store and share code. You're probably reading this page on it. |
 | **Browser** | The program you use to visit websites, such as Chrome, Edge or Safari |
-| **Map** | How the parts of an app fit together, drawn as boxes and arrows |
-| **Server** | The part of an app that does the work behind the scenes |
-| **Address** | Something you can ask a server for, such as `/api/tasks`. The app's own pages use these. |
-| **Database** | Where an app keeps its information, like a very strict filing cabinet |
-| **Library** | Code written by others that an app uses, so it doesn't have to do everything itself |
-| **Setting** | Something you can change without touching the code, such as where to keep the data |
 | **`server/index.js:31`** | A place in the code: the file **index.js** in the folder **server**, line 31 |
-| **In the author's words** | Copied exactly from the project |
-| **Available with AI** | This needs Claude, because facts alone can't answer it |
 | **API key** | A long password that lets one program use another |
 
 ---
@@ -263,7 +266,7 @@ In Windows PowerShell, use `npm.cmd` if scripts are disabled. Settings go in `.e
 | [Publishing your own copy](docs/publish-to-github.md) | Step-by-step push guide |
 | [Requirements](CodeAtlas_BRD.md) · [Traceability](docs/requirements-traceability.md) · [Plan](PLAN.md) · [Progress](PROGRESS.md) | What was asked for and what's done |
 
-**Third-party licenses:** CodeAtlas relies on other open-source packages, each under its own license. Nearly all are permissive. The map layout engine, `elkjs`, is EPL-2.0, so if you hand out a *built* copy of the web app (`web/dist`), include the elkjs license notice.
+**Third-party licenses:** CodeAtlas relies on other open-source packages, each under its own license. All of them are permissive.
 
 </details>
 

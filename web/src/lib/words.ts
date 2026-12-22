@@ -7,15 +7,9 @@ import type {
   AnalysisJob,
   AnalysisStatus,
   Basis,
-  CheckItem,
-  DoorEffect,
-  DoorKind,
-  EffectKind,
-  FactsSection,
   FileKind,
   JobStage,
   ProjectSource,
-  StepWord,
 } from '@codeatlas/shared';
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -29,85 +23,16 @@ export interface ProjectPage {
 }
 /** the tabs, in their order */
 export const PROJECT_TABS: ProjectPage[] = [
-  { path: '', label: 'Overview' },
-  { path: 'explore', label: 'Map' },
-  { path: 'flows', label: 'What it can do' },
-  { path: 'facts', label: 'Facts' },
-  { path: 'code', label: 'Code' },
-  { path: 'learn', label: 'Learn' },
+  { path: '', label: 'Architecture' },
+  { path: 'features', label: 'Features' },
+  { path: 'files', label: 'Files' },
+  { path: 'data', label: 'Data' },
 ];
 /** pages opened from the project menu */
 export const PROJECT_MENU_PAGES: ProjectPage[] = [
-  { path: 'changes', label: 'What changed' },
-  { path: 'saved', label: 'Saved places and notes' },
+  { path: 'code', label: 'Code' },
   { path: 'settings', label: 'Project settings' },
 ];
-
-/** Sections of the Facts page, in their order. `lookedFor` completes "Nothing was found. CodeAtlas looked for ..." */
-export const FACTS_SECTIONS: { id: FactsSection; label: string; lookedFor: string }[] = [
-  { id: 'start', label: 'Start it', lookedFor: 'start commands, programs it needs and files you can double-click' },
-  { id: 'before', label: 'Before you run it', lookedFor: 'programs it installs or starts, files it saves or deletes, sites it contacts, passwords and keys in the files, and documents about security and privacy' },
-  { id: 'settings', label: 'Settings', lookedFor: 'settings the code reads and settings files with examples' },
-  { id: 'doors', label: 'Ways in', lookedFor: 'buttons, addresses, commands and timers' },
-  { id: 'data', label: 'Data', lookedFor: 'databases, files written by the code and browser storage' },
-  { id: 'services', label: 'Outside services', lookedFor: 'libraries of known services and web addresses the code contacts' },
-  { id: 'ai', label: 'AI', lookedFor: 'calls to AI providers, model names and instructions written for a model' },
-  { id: 'libraries', label: 'Libraries', lookedFor: 'lists of libraries and the lines that use them' },
-  { id: 'shape', label: 'Size and shape', lookedFor: 'code files, their size and how often other files use them' },
-  { id: 'check', label: 'Check-up', lookedFor: 'things in the code that are worth a look' },
-  { id: 'read', label: 'What was read', lookedFor: 'every file in the project' },
-];
-export function factsSectionLabel(id: FactsSection): string {
-  return FACTS_SECTIONS.find((s) => s.id === id)?.label ?? 'Facts';
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// What it can do
-// ---------------------------------------------------------------------------------------------------------------
-
-/** How doors are grouped on the page, in this order. */
-export const DOOR_GROUPS: { label: string; kinds: DoorKind[] }[] = [
-  { label: 'On screen', kinds: ['action'] },
-  { label: 'Addresses', kinds: ['address'] },
-  { label: 'Commands', kinds: ['command', 'notebook'] },
-  { label: 'By itself', kinds: ['schedule', 'message'] },
-];
-/** `verb` starts a sentence with a target; `undecided` is used when the target is chosen while the app runs. */
-export const EFFECT_WORDS: Record<EffectKind, { verb: string; undecided: string }> = {
-  reads: { verb: 'Reads', undecided: 'Reads from a place that is decided while the app runs' },
-  saves: { verb: 'Saves to', undecided: 'Saves to a place that is decided while the app runs' },
-  deletes: { verb: 'Deletes from', undecided: 'Deletes something that is decided while the app runs' },
-  'asks-ai': { verb: 'Asks AI:', undecided: 'Asks AI' },
-  'calls-service': { verb: 'Contacts', undecided: 'Contacts a service that is decided while the app runs' },
-  'sends-message': { verb: 'Sends a message to', undecided: 'Sends a message' },
-  'starts-program': { verb: 'Starts', undecided: 'Starts a program that is decided while the app runs' },
-  'browser-storage': { verb: 'Remembers in the browser:', undecided: 'Remembers something in the browser' },
-  'opens-page': { verb: 'Opens', undecided: 'Opens another page' },
-};
-export function effectText(e: Pick<DoorEffect, 'kind' | 'target'>): string {
-  const w = EFFECT_WORDS[e.kind];
-  return e.target ? `${w.verb} ${e.target}` : w.undecided;
-}
-
-/** One sentence per step word, for the help beside a list of steps. */
-export const STEP_MEANING: Record<StepWord, string> = {
-  'Starts here': 'What sets everything off: a press, a request or a command.',
-  Runs: 'Goes on to another piece of code.',
-  Asks: 'Sends a request to another part of the app and waits for the answer.',
-  Checks: 'Looks whether a condition is true before going on.',
-  Prepares: 'Builds or changes a value that is needed later.',
-  Reads: 'Gets stored data.',
-  Saves: 'Stores data.',
-  Deletes: 'Removes stored data.',
-  Answers: 'Sends the result back to whoever asked.',
-  'Stops with an error': 'Ends here and reports a problem.',
-  'Continues in the background': 'Goes on by itself; nothing waits for it.',
-  Shows: 'Changes what you see on the screen.',
-  'Asks an outside service': 'Contacts a service outside this project.',
-  'Asks AI': 'Sends text to an AI model and uses its answer.',
-  Repeats: 'Does the same for every item.',
-  'Could not be followed': 'The code decides this while it runs, so it cannot be read from the files.',
-};
 
 // ---------------------------------------------------------------------------------------------------------------
 // Facts and files
@@ -120,15 +45,6 @@ export const BASIS_WORDS: Record<Basis, string> = {
   library: 'General knowledge, true for any project',
   ai: 'Written by AI',
 };
-
-export const CHECK_GROUPS: { id: CheckItem['group']; label: string }[] = [
-  { id: 'fix', label: 'Worth fixing' },
-  { id: 'know', label: 'Good to know' },
-  { id: 'fine', label: 'Looks fine' },
-  { id: 'developer', label: 'For a developer to look at' },
-];
-
-export const checkGroupLabel = (id: CheckItem['group']): string => CHECK_GROUPS.find((g) => g.id === id)?.label ?? '';
 
 /** [one, many] */
 export const FILE_KIND_NAMES: Record<FileKind, [string, string]> = {
@@ -150,6 +66,7 @@ export const FILE_KIND_NAMES: Record<FileKind, [string, string]> = {
   'copied-in': ['file copied from elsewhere', 'files copied from elsewhere'],
   other: ['other file', 'other files'],
 };
+
 // ---------------------------------------------------------------------------------------------------------------
 // Reading a project
 // ---------------------------------------------------------------------------------------------------------------

@@ -3,13 +3,11 @@ import type { FastifyInstance } from 'fastify';
 import type { AppContext } from '../services/types.js';
 import { registerAiRoutes } from './ai.js';
 import { registerAnalysisRoutes } from './analysis.js';
+import { registerAskRoutes } from './ask.js';
 import { registerGitHubRoutes } from './github.js';
 import { registerInsightRoutes } from './insight.js';
-import { registerKnowledgeRoutes } from './knowledge.js';
-import { registerLearningRoutes } from './learning.js';
 import { registerMetaRoutes } from './meta.js';
 import { registerProjectRoutes } from './projects.js';
-import { registerWorkspaceRoutes } from './workspace.js';
 
 export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   registerMetaRoutes(app, ctx);
@@ -18,9 +16,6 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   registerAnalysisRoutes(app, ctx);
   registerInsightRoutes(app, ctx);
   registerAiRoutes(app, ctx);
-  registerKnowledgeRoutes(app, ctx);
-  registerLearningRoutes(app, ctx);
-  registerWorkspaceRoutes(app, ctx);
+  registerAskRoutes(app, ctx);
 }
 
-export { ApiHttpError } from './errors.js';

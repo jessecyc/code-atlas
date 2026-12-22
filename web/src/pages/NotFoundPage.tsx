@@ -2,7 +2,7 @@
 import { Link, useLocation } from 'react-router-dom';
 import { PageHead } from '../components/ui';
 import { useDocumentTitle } from '../features/project/hooks';
-import { Breakable } from '../features/flow/Breakable';
+import { Breakable } from '../components/Breakable';
 
 export function NotFoundPage() {
   useDocumentTitle('Page not found');

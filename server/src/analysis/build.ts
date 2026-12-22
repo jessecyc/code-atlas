@@ -123,7 +123,6 @@ export function buildAnalysisWithContext(input: BuildInput): { bundle: AnalysisB
     entryPoints: mappedEps,
     flows,
     technologies,
-    conceptInstances: [],
     coverage,
     overview,
     lenses,

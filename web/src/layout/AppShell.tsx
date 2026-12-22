@@ -1,11 +1,10 @@
 /**
- * The frame of every page: the bar, the page, and what can open on top of any page (an idea, find, the AI set-up, the
- * list of shortcuts, short messages).
+ * The frame of every page: the bar, the page, and what can open on top of any page (find, the AI set-up, the list of
+ * shortcuts, short messages).
  */
 import { useEffect, useRef, useState } from 'react';
 import { Outlet, useLocation, useMatch, useSearchParams } from 'react-router-dom';
 import { AiSetupDialog } from '../features/ai/AiSetupDialog';
-import { ConceptDrawer } from '../features/concept/ConceptDrawer';
 import { CommandPalette } from '../features/project/CommandPalette';
 import { Dialog } from '../features/project/Dialog';
 import { ShortcutsTable } from '../features/project/ShortcutsTable';
@@ -49,7 +48,6 @@ export function AppShell() {
       <main id="main" className="app-main" tabIndex={-1}>
         <Outlet />
       </main>
-      <ConceptDrawer />
       <CommandPalette open={finding} onClose={() => setFinding(false)} projectId={projectId} rev={rev} />
       <Dialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} title="Keyboard shortcuts">
         <ShortcutsTable />
