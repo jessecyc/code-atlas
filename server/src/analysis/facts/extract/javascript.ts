@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { looksLikeSql } from '../../parsers/sql.js';
 import { hasModifier, literalText, objProp, propName, unwrap } from '../../parsers/tsUtil.js';
 import { ANY_FOLDER, emptyFactsIr, MODEL_NAME, WEB_ADDRESS, type DeviceUse, type Expr, type FactsIr, type FileOpKind, type FunctionIr, type ImportIr, type ModuleIr } from './ir.js';
+import { tableOfCall, tableOfClass } from './js-tables.js';
 import { isEnvObject, Lowering, optionOf } from './lower.js';
 
 const FS_MODULE = /^(node:)?fs(\/promises)?$|^fs-extra$|^graceful-fs$/;
@@ -251,6 +252,7 @@ class JavaScriptReader {
     else if (ts.isVariableDeclaration(n)) this.readDeclaration(n, scope);
     else if (ts.isBinaryExpression(n)) this.readBinary(n, scope);
     else if (ts.isExportAssignment(n)) this.readDefaultExport(n);
+    else if (ts.isClassDeclaration(n)) this.table(tableOfClass(n), n);
     else if (ts.isTaggedTemplateExpression(n) && /(^|\.)(sql|query|raw)$/i.test(n.tag.getText())) this.readSql(n.template, true);
     else if (ts.isPropertyAssignment(n) && propName(n.name) === 'rejectUnauthorized' && n.initializer.kind === ts.SyntaxKind.FalseKeyword) this.risk('no-certificate-check', n);
     else if (ts.isJsxAttribute(n) && n.name.getText() === 'dangerouslySetInnerHTML' && !CLEANS_HTML.test(enclosingText(n))) this.risk('raw-html', n);
@@ -363,9 +365,14 @@ class JavaScriptReader {
     if (owner?.from === 'open' && n.arguments[0]) this.facts.opens.push({ url: this.lowering.lower(n.arguments[0]), ...this.at(n, scope) });
     this.readBrowserStorage(n, name, scope);
     this.readListen(n, name, owner, scope);
+    this.table(tableOfCall(n, (x) => this.importOf(x)?.from), n);
     if (AI_CALL.test(name)) this.readAiCall(n, name, scope);
     if (RUN_SQL.test(last) && n.arguments[0]) this.readSql(n.arguments[0], true);
     if (name === 'eval') this.risk('run-text', n);
+  }
+
+  private table(found: Omit<FactsIr['tables'][number], 'line'> | null, n: ts.Node): void {
+    if (found) this.facts.tables.push({ ...found, line: this.line(n) });
   }
 
   /** `fs.readFile`, `fs.promises.readFile`, or an imported `readFile` */

@@ -396,7 +396,7 @@ export class ParsedFactProvider implements FactProvider, SymbolTable {
     for (const h of f.httpCalls) {
       // inside a request helper the address comes from its callers, and each of them has its own entry
       if (h.addressFromCaller) add(h.line, h.fromSymbolId, { type: 'sent', line: h.line });
-      else add(h.line, h.fromSymbolId, { type: 'http', line: h.line, method: h.method, url: h.url, via: h.via, ...(h.wrapperSymbolId ? { wrapper: h.wrapperSymbolId } : {}) });
+      else add(h.line, h.fromSymbolId, { type: 'http', line: h.line, method: h.method, url: h.url, via: h.via, ...(h.wrapperSymbolId ? { wrapper: h.wrapperSymbolId } : {}), ...(h.service ? { service: h.service } : {}) });
     }
     // `insert(table)`: the name is a parameter, not a table
     const isParam = (from: string | null, name: string | null) => from !== null && name !== null && this.params(from).includes(name);

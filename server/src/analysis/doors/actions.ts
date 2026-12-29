@@ -1,5 +1,5 @@
 /**
- * Things a person can do on screen. Controls that ask for the same changing address, or have the same effect in the
+ * Things a person can do on screen. Controls that ask for the same changing address, or run the same function in the
  * browser, are one door: the most direct one gives it its name, the others are listed as more ways to do it.
  */
 import type { Door, DoorEffect, EntryPoint, FactRef, ParsedUiHandler } from '@codeatlas/shared';
@@ -89,7 +89,26 @@ function groupKey(c: Control, addresses: KnownAddresses, cx: DoorContext): strin
   if (asked.length) return `${side} asks ${asked.join(' ')} and does ${does.join(' ')}`;
   const { effects, notFollowed } = c.behind.reach;
   if (!effects.length || notFollowed.length || effects.some((e) => e.target === null)) return null;
-  return `${side} does ${effects.map((e) => `${e.kind}:${e.target}`).sort().join(' ')}`;
+  // "Add", "Delete" and "Clear all" may all save the same list: only the same function makes them one thing
+  return `${side} does ${effects.map((e) => `${e.kind}:${e.target}`).sort().join(' ')} in ${startOf(c, cx)}`;
+}
+
+/** the function a control runs: the one it names, or the one its few own lines call, with the places where the effects are */
+function startOf(c: Control, cx: DoorContext): string {
+  const start = cx.handlers.startOf(c.ep);
+  const name = typeof start === 'string' ? undefined : start.scope.symbol?.name;
+  const own = name && !/ handler$/.test(name) ? name : null;
+  const called = [...new Set(c.behind.reach.effects.map((e) => e.via[0] ?? ''))];
+  const fn = own ?? (called.length === 1 && called[0] ? called[0] : c.ep.id);
+  return `${fn} ${c.behind.reach.effects.map((e) => `${e.ref.path}:${e.ref.line}`).sort().join(' ')}`;
+}
+
+/** a handler that is only a name, and nothing in the project was found under it */
+function notFound(cx: DoorContext, ep: EntryPoint, fact: ParsedUiHandler): Door['notFollowed'] {
+  const start = cx.handlers.startOf(ep);
+  if (fact.handlerSymbolId || fact.bodyRange || (typeof start !== 'string' && !start.inferred && start.scope.symbol?.name !== fact.componentName)) return [];
+  const name = /^[\w$.]+$/.exec(fact.handlerText)?.[0];
+  return [{ text: name ? `Where ${name}() is written was not found.` : 'What this starts was not found.', ref: refOf(ep.ref) }];
 }
 
 /** the control says what it does with its own text; a title or a text for screen readers describes a picture */
@@ -168,7 +187,7 @@ function actionDoor(cx: DoorContext, group: Control[], addresses: KnownAddresses
     effects,
     ...(leftOut.length ? { leftOut } : {}),
     answers: [],
-    notFollowed: uniqueByText([...main.behind.reach.notFollowed, ...asked.flatMap((d) => d.notFollowed)]),
+    notFollowed: uniqueByText([...(own.length || asks.length ? [] : notFound(cx, ep, fact)), ...main.behind.reach.notFollowed, ...asked.flatMap((d) => d.notFollowed)]),
     hidden: hiddenReason(cx, main, own.length > 0 || asks.length > 0),
   };
 }

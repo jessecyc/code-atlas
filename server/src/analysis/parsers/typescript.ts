@@ -15,7 +15,7 @@ import { PARSER, basename, collapse, emptyParsed, fileId, firstParagraph, newSym
 import { JsAnswers } from './jsAnswers.js';
 import { JsControls } from './jsControls.js';
 import { JsValues } from './jsValues.js';
-import { newFileLink, type CallMeta, type FileLink, type MutationTarget, type ParseUnit } from './linkTypes.js';
+import { CONTEXT, newFileLink, type CallMeta, type FileLink, type MutationTarget, type ParseUnit } from './linkTypes.js';
 import { resolveJsSpecifier, type ResolverContext } from './resolve.js';
 import { parseSqlTables, type SqlTable } from './sql.js';
 import { JsPatterns } from './tsPatterns.js';
@@ -76,8 +76,17 @@ type ArmExit = ParsedConditionalArm['exits'];
  * callee of a simple factory call (`createClient()`, resolved later through return annotations or
  * import bindings), or 'Array' / 'Object' for literals. Null when nothing useful is known.
  */
+/** `useContext(AuthContext)` -> "AuthContext" */
+function contextRead(e: ts.Expression): string | null {
+  const u = unwrap(e);
+  const [name] = ts.isCallExpression(u) && /^(React\.)?(useContext|use)$/.test(exprPath(u.expression)) ? u.arguments : [];
+  return name && ts.isIdentifier(name) ? name.text : null;
+}
+
 function initType(e: ts.Expression): string | null {
   const u = unwrap(e);
+  const context = contextRead(u);
+  if (context) return CONTEXT + context;
   if (ts.isConditionalExpression(u)) return initType(u.whenTrue) ?? initType(u.whenFalse);
   if (ts.isBinaryExpression(u) && LOGICAL_OPS.has(u.operatorToken.kind)) return initType(u.right);
   if (ts.isNewExpression(u)) return exprPath(u.expression);
@@ -585,7 +594,10 @@ export class JsExtractor {
     else if (ts.isThrowStatement(node)) this.onThrow(node, scope);
     else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) this.patterns.onMemberAccess(node, scope);
     else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) this.onAssignment(node, scope);
-    else if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) this.controls.onJsxElement(node, scope);
+    else if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      this.onProvider(node, scope);
+      this.controls.onJsxElement(node, scope);
+    }
     else if (ts.isTaggedTemplateExpression(node)) this.patterns.onTaggedTemplate(node, scope);
     else if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) this.controls.onMarkup(node, scope);
     else if (ts.isPropertyAssignment(node) && ts.isObjectLiteralExpression(unwrap(node.initializer)) && ts.isObjectLiteralExpression(node.parent)) {
@@ -735,6 +747,8 @@ export class JsExtractor {
     if (returned.length === 1 && this.isMutationHook(first)) this.link.mutationHooks.set(sym, this.mutationTarget(first as ts.CallExpression, 'request', scope));
     this.link.returned.set(sym, returned.map((e) => initType(e) ?? exprPath(e)));
     const object = unwrap(first);
+    const context = returned.map((e) => contextRead(e) ?? (ts.isIdentifier(unwrap(e)) ? contextRead(declaredIn(fn, (unwrap(e) as ts.Identifier).text) ?? e) : null)).find((c) => c);
+    if (context) this.link.contextHooks.set(sym, context);
     if (returned.length === 1 && ts.isObjectLiteralExpression(object)) this.link.returnedMembers.set(sym, new Map(functionNames(object, 0).map((m) => [m.name ?? '', m.expr])));
     if (returned.length > MAX_FOLLOWED_RETURNS) return;
     const options = returned.map((e) => this.values.read(e, sym));
@@ -849,6 +863,27 @@ export class JsExtractor {
     this.link.takenOut.set(scope.sym, names);
   }
 
+  /** `<AuthContext.Provider value={{ user, login }}>`, also with the object kept under a name or in useMemo */
+  private onProvider(el: ts.JsxOpeningElement | ts.JsxSelfClosingElement, scope: Scope): void {
+    const tag = /^([\w$]*Context)(?:\.Provider)?$/.exec(el.tagName.getText(this.sf))?.[1];
+    const given = tag && scope.sym ? el.attributes.properties.find((a): a is ts.JsxAttribute => ts.isJsxAttribute(a) && a.name.getText(this.sf) === 'value') : undefined;
+    const written = given?.initializer && ts.isJsxExpression(given.initializer) ? given.initializer.expression : undefined;
+    if (!tag || !scope.sym || !written) return;
+    let value = unwrap(written);
+    const around = ts.findAncestor(el, isFunctionLike) as ts.FunctionLikeDeclaration | undefined;
+    if (ts.isIdentifier(value) && around) value = unwrap(declaredIn(around, value.text) ?? value);
+    if (ts.isCallExpression(value) && /useMemo$/.test(exprPath(value.expression))) {
+      const made = value.arguments[0] && unwrap(value.arguments[0]);
+      const [back] = made && isFunctionLike(made) ? returnedExpressions(made) : [];
+      if (back) value = unwrap(back);
+    }
+    if (!ts.isObjectLiteralExpression(value)) return;
+    const known = this.link.returnedMembers.get(scope.sym) ?? new Map<string, string>();
+    for (const m of functionNames(value, 0)) known.set(m.name ?? '', m.expr);
+    this.link.returnedMembers.set(scope.sym, known);
+    this.link.contexts.set(tag, scope.sym);
+  }
+
   /** A field that is set in two places has no single value. */
   private setFieldValue(cls: SymbolInfo, field: string, value: ts.Expression): void {
     const key = `${cls.qualifiedName}.${field}`;
@@ -893,7 +928,7 @@ export class JsExtractor {
     if (scope.inFunction && !reqCall && !ts.isIdentifier(decl.name) && ts.isCallExpression(init)) {
       for (const n of bindingNames(decl.name)) scope.params.add(n);
     }
-    if (!reqCall && ts.isObjectBindingPattern(decl.name) && ts.isCallExpression(init)) this.recordTakenOut(decl.name, exprPath(init.expression), scope);
+    if (!reqCall && ts.isObjectBindingPattern(decl.name) && ts.isCallExpression(init)) this.recordTakenOut(decl.name, contextRead(init) ? CONTEXT + contextRead(init) : exprPath(init.expression), scope);
     // const { A, B } = process.env
     if (ts.isObjectBindingPattern(decl.name) && exprPath(init) === 'process.env') {
       for (const el of decl.name.elements) {
@@ -909,7 +944,7 @@ export class JsExtractor {
       const c = exprPath(init.expression);
       if (!/[()[\]\s…]/.test(c)) {
         const inst = this.instancesFor(moduleLevel ? null : scope.sym);
-        if (!inst.has(name)) inst.set(name, c);
+        if (!inst.has(name)) inst.set(name, contextRead(init) ? CONTEXT + contextRead(init) : c);
       }
     }
     // symbolise module-level object literals that carry functions (service objects, controllers)
@@ -1292,6 +1327,16 @@ function returnedExpressions(fn: ts.FunctionLikeDeclaration): ts.Expression[] {
   };
   visit(fn.body);
   return out;
+}
+
+/** the value a name was given directly in the body of a function */
+function declaredIn(fn: ts.FunctionLikeDeclaration, name: string): ts.Expression | undefined {
+  if (!fn.body || !ts.isBlock(fn.body)) return undefined;
+  for (const s of fn.body.statements) {
+    if (!ts.isVariableStatement(s)) continue;
+    for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === name) return d.initializer;
+  }
+  return undefined;
 }
 
 /** Names in an argument that may stand for functions: `save`, `this.save`, `{ onDone: finish }`. */

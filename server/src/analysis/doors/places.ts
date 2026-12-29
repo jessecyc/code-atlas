@@ -5,6 +5,7 @@
  */
 import type { DoorEffect, DoorStep, EffectKind, FactRef, ProjectFacts } from '@codeatlas/shared';
 import { joined } from '../flows/effects.js';
+import { ownName } from '../facts/tables.js';
 import { DATA_AT_RUNTIME, PLACE_AT_RUNTIME } from '../flows/outline.js';
 
 type FileUse = 'reads' | 'saves' | 'deletes';
@@ -17,6 +18,8 @@ export class KnownPlaces {
   private readonly files = new Map<string, string[]>();
   /** tables a line uses: all of them */
   private readonly tables = new Map<string, string[]>();
+  /** the class or variable the code uses for a table -> the table, so that every page calls it the same */
+  private readonly named = new Map<string, string>();
 
   constructor(facts: ProjectFacts | null | undefined) {
     for (const f of facts?.data.files.items ?? []) {
@@ -25,6 +28,7 @@ export class KnownPlaces {
       }
     }
     for (const t of facts?.data.tables ?? []) {
+      for (const name of [t.name, t.calledAs]) if (name) this.named.set(ownName(name), t.name);
       for (const r of t.readAt) add(this.tables, keyOf('reads', r), t.name);
       for (const r of t.writtenAt) for (const use of ['saves', 'deletes'] as const) add(this.tables, keyOf(use, r), t.name);
     }
@@ -37,6 +41,10 @@ export class KnownPlaces {
     return tables ? { names: tables, options: [] } : files.length === 1 ? { names: files, options: [] } : { names: [], options: files };
   }
 
+  private table(target: string): string {
+    return this.named.get(ownName(target)) ?? target;
+  }
+
   /** what an effect names: the certain places, or in one text the files of which the line handles one */
   private namesAt(use: FileUse, ref: FactRef): string[] {
     const { names, options } = this.at(use, ref);
@@ -47,7 +55,7 @@ export class KnownPlaces {
   effects(effects: DoorEffect[]): DoorEffect[] {
     const named = effects.flatMap((e) => {
       const names = isFileUse(e.kind) && isOpen(e.target) ? this.namesAt(e.kind, e.ref) : [];
-      return names.length ? names.map((target) => ({ ...e, target })) : [e];
+      return names.length ? names.map((target) => ({ ...e, target })) : [isFileUse(e.kind) && e.target ? { ...e, target: this.table(e.target) } : e];
     });
     // one line per place; it happens only sometimes when each of the lines does so
     const seen = new Map<string, DoorEffect>();
@@ -69,7 +77,8 @@ export class KnownPlaces {
 
   step(step: DoorStep): DoorStep {
     const use = USE_OF_STEP[step.word];
-    if (!use || !step.ref || !isOpen(step.text)) return step;
+    if (!use || !step.ref) return step;
+    if (!isOpen(step.text)) return { ...step, text: this.table(step.text) };
     const { names, options } = this.at(use, step.ref);
     if (names.length) return { ...step, text: names.join(', ') };
     return options.length ? { ...step, text: oneOf(options), decidedWhileRunning: options } : step;

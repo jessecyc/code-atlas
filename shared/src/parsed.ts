@@ -61,6 +61,8 @@ export interface ParsedRoute {
   line: number;
   /** express | fastify | koa | hono | next | flask | fastapi | django | aiohttp | http | other */
   framework: string;
+  /** the name other code uses instead of the address: `path("new/", view, name="post_new")` */
+  name?: string;
   /** symbol id of the enclosing router/app variable if any */
   routerName?: string;
   /** additional middleware expressions applied (e.g. validate, auth) */
@@ -99,6 +101,8 @@ export interface ParsedHttpCall {
   wrapperSymbolId?: string;
   /** inside such a function: the address is handed in by its callers, and each caller has its own entry */
   addressFromCaller?: boolean;
+  /** outside service reached through its own library, which writes no address: `stripe.customers.create()` */
+  service?: string;
 }
 
 export interface ParsedDataAccess {

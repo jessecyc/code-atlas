@@ -181,6 +181,7 @@ function isTestName(p: PathParts): boolean {
     /_test\.(py|go|rb|exs|dart|cpp|cc|c)$/.test(n) ||
     /_spec\.rb$/.test(n) ||
     n === 'conftest.py' ||
+    n === 'tests.py' ||
     /[a-z0-9](Test|Tests|Spec|IT)\.(java|kt|cs|swift|scala|groovy)$/.test(p.name) ||
     /^Test[A-Z][A-Za-z0-9]*\.(java|kt|cs|swift|scala)$/.test(p.name)
   );

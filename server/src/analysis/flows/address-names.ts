@@ -38,6 +38,7 @@ const ACTIONS = new Set(
 const ONE_THING = new Set(['settings', 'stats', 'statistics', 'news', 'status', 'progress', 'analytics', 'metrics', 'health', 'preferences', 'series', 'lens', 'address', 'details', 'access', 'canvas', 'diagnostics']);
 /** last words that describe a state or a choice: "read ready" says nothing */
 const NOT_A_THING = /^(ready|readyz|live|livez|alive|ping|health|healthz|status|me|self|all|latest|current|new|next|previous|home|index|root)$/;
+const SIGN_IN: Record<string, string> = { login: 'Log in', signin: 'Log in', logout: 'Log out', signout: 'Log out', register: 'Register', signup: 'Sign up' };
 const MIN_SHARED = 3;
 const MAX_SHARE = 0.1;
 
@@ -76,6 +77,8 @@ export class AddressNames {
     if (!parts.length || path.startsWith('/^') || isCatchAll(path) || /\.\w{2,5}$/.test(path)) return null;
     const written = parts.filter((s) => !isParameter(s) && !/^(api|v\d+)$/i.test(s));
     if (!written.length) return null;
+    const signIn = method === 'GET' ? undefined : SIGN_IN[parts[parts.length - 1].toLowerCase().replace(/[-_]/g, '')];
+    if (signIn) return { label: signIn, from: 'path-action', hint: 'named after the last word of the address' };
     const address = { method, parts, written };
     return this.fromHandler(ep, address) ?? this.fromAction(address) ?? this.fromWork(ep, address) ?? this.fromShape(address);
   }
@@ -133,7 +136,9 @@ export class AddressNames {
     if (isParameter(last)) {
       const verb = { GET: 'get', DELETE: 'delete', PUT: 'update', PATCH: 'update' }[method];
       if (!verb) return null;
-      const by = splitWords(last);
+      // `/delete/<int:id>` and `/reset_password/<token>` say what is done themselves
+      if (method === 'GET' && VERBS.has(what[0])) return shape(what);
+      const by = splitWords(last.replace(/^<\w+:/, '<'));
       const one = this.oneOf(what);
       const isId = by.join('') === (one ?? what).join('') || /^(id|[a-z]{1,3}id|uuid|slug|key|name)$/.test(by.join('')) || by[by.length - 1] === 'id';
       return isId && one ? shape([verb, 'one', ...one]) : method === 'GET' ? shape([verb, ...what, 'by', ...by]) : null;

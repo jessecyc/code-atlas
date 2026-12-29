@@ -470,7 +470,10 @@ export interface DataFacts {
   }[];
   tables: {
     name: string;
-    fields: { name: string; type: string | null; key: 'primary' | 'foreign' | null }[];
+    /** name the code uses for the table when that is another one: the class `User` for "users" */
+    calledAs?: string;
+    /** `of`: the table a row of which this field names, as the code writes it */
+    fields: { name: string; type: string | null; key: 'primary' | 'foreign' | null; of?: string }[];
     ref: FactRef;
     readAt: FactRef[];
     writtenAt: FactRef[];

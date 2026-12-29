@@ -19,7 +19,11 @@ export interface CodeIndex {
   nameOf: (s: SymbolInfo) => string;
   /** one line of the stored code, '' when it is not kept */
   lineAt: (path: string, line: number) => string;
+  /** the first lines of a file: what it says about itself and what it imports */
+  headOf: (path: string) => string;
 }
+
+const HEAD_LINES = 60;
 
 const FUNCTION_KINDS = new Set(['function', 'method', 'component', 'route-handler', 'class']);
 export const isFunction = (s: SymbolInfo): boolean => FUNCTION_KINDS.has(s.kind);
@@ -62,7 +66,11 @@ export function indexCode(bundle: AnalysisBundle, insight: Insight, read: ReadFi
     const lines = texts.get(path) ?? texts.set(path, (read(path) ?? '').split('\n')).get(path)!;
     return lines[line - 1] ?? '';
   };
-  return { bundle, insight, symbols, byPath, fileNodes, unitOf, functionAt, nameOf, lineAt };
+  const headOf = (path: string): string => {
+    lineAt(path, 1);
+    return texts.get(path)!.slice(0, HEAD_LINES).join('\n');
+  };
+  return { bundle, insight, symbols, byPath, fileNodes, unitOf, functionAt, nameOf, lineAt, headOf };
 }
 
 export const lineOf = (ref: FactRef): number => ref.line ?? 1;

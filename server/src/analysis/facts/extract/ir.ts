@@ -130,7 +130,7 @@ export interface DeclaredTable {
   name: string;
   /** name the code uses for the table (`companies = Table("companies", ...)`) */
   variable: string | null;
-  fields: { name: string; type: string | null; key: 'primary' | 'foreign' | null }[];
+  fields: { name: string; type: string | null; key: 'primary' | 'foreign' | null; of?: string }[];
   line: number;
 }
 

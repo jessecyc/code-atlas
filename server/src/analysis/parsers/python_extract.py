@@ -28,6 +28,12 @@ REDIS_POP = {"blpop", "brpop", "lpop", "rpop", "brpoplpush", "blmove"}
 MONGO_OPS = {"insert_one", "insert_many", "find", "find_one", "update_one", "update_many", "delete_one", "delete_many", "replace_one", "aggregate", "count_documents", "bulk_write", "find_one_and_update", "find_one_and_delete", "find_one_and_replace", "distinct"}
 DJANGO_READ = {"filter", "get", "all", "exclude", "count", "first", "last", "exists", "values", "values_list", "order_by", "annotate", "aggregate", "select_related", "prefetch_related", "in_bulk", "iterator", "latest", "earliest", "raw"}
 DJANGO_WRITE = {"create", "update", "delete", "get_or_create", "update_or_create", "bulk_create", "bulk_update"}
+# a query that goes on after one of these still gives rows of the same table
+QUERY_STEPS = {"filter", "filter_by", "where", "order_by", "limit", "offset", "options", "distinct", "execution_options", "with_for_update", "all", "first", "one", "one_or_none", "first_or_404", "one_or_404", "get", "get_or_404", "scalar", "scalars", "scalar_one", "scalar_one_or_none", "unique", "paginate", "exclude", "select_related", "prefetch_related", "last", "latest", "earliest", "iterator"}
+# calls that take the class of the rows they give, or a query for them
+TAKES_CLASS = {"select", "query", "get", "get_one", "get_or_404", "first_or_404", "one_or_404", "get_object_or_404", "get_list_or_404", "select_from", "insert", "update", "delete", "scalar", "scalars", "execute", "exec", "paginate", "merge"}
+MODEL_QUERY = QUERY_STEPS | {"count", "join", "outerjoin", "group_by", "having", "with_entities", "exists", "delete", "update", "from_statement"}
+CLASS_NAME = re.compile(r"^_?[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*$")
 PANDAS_READ = re.compile(r"^read_(csv|parquet|json|excel|sql|sql_query|sql_table|feather|pickle|table|html|xml|orc|hdf|fwf|ndjson|ipc|avro|delta)$")
 PANDAS_WRITE = re.compile(r"^(to|write)_(csv|parquet|json|excel|sql|feather|pickle|hdf|orc|xml|ndjson|ipc|avro|delta|database)$")
 STATUS_NAME = re.compile(r"HTTP_(\d{3})_")
@@ -196,7 +202,7 @@ class Extractor(object):
             "allNames": None, "imports": [], "symbols": [], "moduleVars": [], "constants": {},
             "classBases": {}, "classFields": {}, "instances": [], "calls": [], "routes": [], "mounts": [],
             "http": [], "data": [], "cli": [], "jobs": [], "messaging": [], "env": [], "ui": [], "answers": [], "starts": [], "cliGroups": [],
-            "values": {}, "results": {}, "returned": {}, "appMiddleware": [],
+            "values": {}, "results": {}, "returned": {}, "appMiddleware": [], "routerPrefixes": {}, "templates": [], "formModels": {},
             "branches": [], "errors": [], "dynamic": [], "airflow": [], "langgraph": [],
             "conditionals": [], "tryRegions": [],
         }
@@ -234,6 +240,10 @@ class Extractor(object):
         self.pressed_calls = {}    # id of a button call -> its control entry
         self.paired_status = {}    # id of a response call -> the status returned with it
         self.given_clients = {}    # class name -> fields that hold a Redis client the file makes and hands to it
+        self.rows = {}             # (function, name) -> class of the database rows the name holds
+        self.changed = {}          # function -> classes of the rows it changed and has not saved yet
+        self.saved = set()         # functions that already said what they save
+        self.after = {}            # id of a call -> the methods called on its result: x.filter(...).delete()
 
     # ------------------------------------------------------------------ text
     def seg(self, node, maxlen=MAX_TEXT):
@@ -561,6 +571,7 @@ class Extractor(object):
         for st in tree.body:
             self.visit(st)
         self.out["moduleVars"] = sorted(self.module_vars)
+        self.out["routerPrefixes"] = {n: [r["prefix"], r["overridable"]] for n, r in self.routers.items() if n in self.module_vars and (r["prefix"] or r["overridable"])}
         for d in self.dags:
             self.out["airflow"].append(d)
         for g in self.graphs.values():
@@ -965,6 +976,12 @@ class Extractor(object):
                     if isinstance(t, ast.Name):
                         self.task_vars[t.id] = self.strval(tid) or self.seg(tid, 40)
         self.visit(node.value)
+        about = (self.sym_scope() or "").split(".")
+        if len(about) > 1 and about[-1] == "Meta" and any(isinstance(t, ast.Name) and t.id == "model" for t in node.targets) and dotted(node.value):
+            self.out["formModels"][about[-2]] = dotted(node.value).split(".")[-1]
+        page = self.strval(node.value) if any(isinstance(t, ast.Name) and t.id == "template_name" for t in node.targets) else None
+        if page:
+            self.out["templates"].append([page, node.lineno, self.sym_scope()])
         for t in node.targets:
             self.assign_target(t, node.value, node)
 
@@ -986,6 +1003,7 @@ class Extractor(object):
 
     def assign_target(self, t, value, node):
         self.page_part(t, value)
+        self.note_rows(t, value)
         if isinstance(t, (ast.Tuple, ast.List)):
             for e in t.elts:
                 if isinstance(e, ast.Name) and self.scope.kind == "module" and not self.in_function():
@@ -1222,6 +1240,7 @@ class Extractor(object):
         rows = self.literal_rows(node)
         registers = rows and any(isinstance(n, ast.Call) and (dotted(n.func) or "").split(".")[-1] in REGISTRATIONS for st in node.body for n in ast.walk(st))
         if not registers:
+            self.note_rows(node.target, node.iter)
             self.generic(node)
             return
         # `for name, text in (("run", "..."), ...): sub.add_parser(name, help=text)` registers once per row
@@ -1722,6 +1741,9 @@ class Extractor(object):
         args_prev = collapse(", ".join([self.seg(a, 60) for a in node.args] + [(k.arg + "=" if k.arg else "**") + self.seg(k.value, 40) for k in node.keywords]), 80)
         entry = [scope, callee_text, node.lineno, args_prev, id(node) in self.awaited, param_root, False, self.followed(node, root, param_root)]
         self.out["calls"].append(entry)
+        inner = node.func.value if isinstance(node.func, ast.Attribute) else None
+        if isinstance(inner, ast.Call):
+            self.after[id(inner)] = (node.func.attr,) + self.after.get(id(node), ())
         # (folder / "a.json").read_text(): these names only belong to a path, whatever stands before the dot
         if callee is None and isinstance(node.func, ast.Attribute) and node.func.attr in PATH_CALLS:
             self.path_call(node, node.func.attr)
@@ -1941,6 +1963,13 @@ class Extractor(object):
             self.out["cli"].append({"name": stem, "framework": "fire", "handler": dotted(a0), "line": node.lineno, "handlerIsRef": True})
             return
 
+        # ---- pages filled in and sent
+        page = self.page_sent(last, canon, node, args)
+        if page:
+            self.out["templates"].append([page, node.lineno, scope])
+            if last != "get_template":
+                return
+
         # ---- routes registered by call
         if last in ("include_router", "register_blueprint", "mount") and args:
             if last == "mount":
@@ -2062,6 +2091,8 @@ class Extractor(object):
             return
 
         # ---- data access
+        if self.orm_call(node, parts, last, recv, origin):
+            return
         if last in ("execute", "executemany", "executescript", "exec_driver_sql", "fetch", "fetchrow", "fetchval") and a0 is not None:
             sql_node = a0
             if isinstance(a0, ast.Call) and (dotted(a0.func) or "").split(".")[-1] == "text" and a0.args:
@@ -2138,26 +2169,10 @@ class Extractor(object):
         if origin == "chroma-collection" and last in ("add", "upsert", "update", "delete", "query", "get"):
             self.data("read" if last in ("query", "get") else "write", self.origin_detail.get(recv) or recv, "chroma." + last, "chromadb", node)
             return
-        if len(parts) >= 3 and parts[-2] == "objects" and (last in DJANGO_READ or last in DJANGO_WRITE):
-            self.data("write" if last in DJANGO_WRITE else "read", parts[-3], parts[-3] + ".objects." + last, "django-orm", node)
-            return
         if last in ("create_all", "drop_all") and recv and self.uses("sqlalchemy", "sqlmodel", "flask_sqlalchemy") and re.search(r"(^|\.)(metadata|db)$", recv):
             # makes (or removes) every table the code describes
             self.data("write", None, recv + "." + last, "sqlalchemy", node)
             return
-        if self.uses("sqlalchemy", "sqlmodel", "flask_sqlalchemy") and (origin == "sqlalchemy-session" or re.search(r"(^|\.)(session|db\.session|Session|db|sess)$", recv or "")):
-            if last in ("add", "add_all", "delete", "merge", "commit", "flush", "bulk_save_objects", "bulk_insert_mappings"):
-                tgt = None
-                if a0 is not None and isinstance(a0, ast.Call):
-                    tgt = dotted(a0.func)
-                self.data("write", tgt, "session." + last, "sqlalchemy", node)
-                return
-            if last in ("query", "get", "scalars", "scalar", "exec", "get_one"):
-                tgt = dotted(a0) if a0 is not None and isinstance(a0, (ast.Name, ast.Attribute)) else None
-                if a0 is not None and isinstance(a0, ast.Call) and (dotted(a0.func) or "").split(".")[-1] == "select" and a0.args:
-                    tgt = dotted(a0.args[0])
-                self.data("read", tgt, "session." + last, "sqlalchemy", node)
-                return
         if self.uses("pymongo", "motor") and last in MONGO_OPS:
             tgt = parts[-2] if len(parts) >= 3 else None
             if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Subscript):
@@ -2165,6 +2180,145 @@ class Extractor(object):
             write = re.match(r"^(insert|update|delete|replace|bulk|find_one_and)", last) is not None
             self.data("write" if write else "read", tgt, (tgt or recv) + "." + last, "pymongo", node)
             return
+
+    # ------------------------------------------------------------------ rows of the database
+    def note_rows(self, target, value):
+        """`user = User(...)`, `for post in Post.objects.all()`: which table the rows behind a name belong to"""
+        scope = self.sym_scope()
+        if isinstance(target, ast.Name):
+            model = self.model_of(value)
+            if model:
+                self.rows[(scope, target.id)] = model
+            else:
+                self.rows.pop((scope, target.id), None)
+        elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+            model = self.rows.get((scope, target.value.id))
+            if model and model not in self.changed.setdefault(scope, []):
+                self.changed[scope].append(model)
+
+    def links_of(self, node):
+        """a.b(x).c -> [("a", None), ("b", call), ("c", None)]; empty when it does not start with a name"""
+        out = []
+        call = None
+        while True:
+            if isinstance(node, ast.Await):
+                node = node.value
+            elif isinstance(node, ast.Call):
+                call, node = node, node.func
+            elif isinstance(node, ast.Subscript):
+                call, node = None, node.value
+            elif isinstance(node, ast.Attribute):
+                out.append((node.attr, call))
+                call, node = None, node.value
+            elif isinstance(node, ast.Name):
+                out.append((node.id, call))
+                return out[::-1]
+            else:
+                return []
+
+    def model_of(self, node, depth=0):
+        """The class whose rows an expression gives: User(...), select(User)..., User.query..., a name that holds one."""
+        if node is None or depth > 6:
+            return None
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return self.model_of(node.elts[0], depth + 1) if node.elts else None
+        if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
+            return self.model_of(node.elt, depth + 1)
+        links = self.links_of(node)
+        if not links:
+            return None
+        first = links[0][0]
+        if first == "self" and len(links) == 1:
+            return (self.enclosing_class() or "").split(".")[-1] or None
+        held = self.rows.get((self.sym_scope(), first))
+        if held and all(call is not None and name in QUERY_STEPS for name, call in links[1:]):
+            return held
+        if held and len(links) == 2 and links[1][0] == "save" and re.search(r"(Form|Serializer)$", held):
+            return held  # post = form.save(commit=False)
+        for i, (name, call) in enumerate(links):
+            if i and name in ("objects", "query") and call is None and CLASS_NAME.match(links[i - 1][0]):
+                return links[i - 1][0]
+            if call is not None and name in TAKES_CLASS:
+                for a in call.args[:3]:
+                    found = self.model_in(a, depth + 1)
+                    if found:
+                        return found
+        return first if links[0][1] is not None and len(links) == 1 and CLASS_NAME.match(first) else None
+
+    def model_in(self, node, depth):
+        """the class named by an argument: select(User), select(User.name), get(User, id), scalars(select(User))"""
+        links = self.links_of(node)
+        if links and all(call is None for _, call in links):
+            known = [name for name, _ in links if CLASS_NAME.match(name)]
+            if known:
+                return known[0]
+        return self.model_of(node, depth)
+
+    def orm_call(self, node, parts, last, recv, origin):
+        """Rows that are read, saved or removed through SQLAlchemy or Django. True when the call was one of those."""
+        a0 = node.args[0] if node.args else None
+        ops = (last,) + self.after.get(id(node), ())
+        scope = self.sym_scope()
+
+        def write(target, statement, via):
+            self.saved.add(scope)
+            self.data("write", target, statement, via, node)
+            return True
+
+        # User.query.filter_by(...).first(), Post.objects.filter(...).delete()
+        if len(parts) >= 3 and "(" not in recv and CLASS_NAME.match(parts[-3]):
+            model = parts[-3]
+            if parts[-2] == "objects" and (last in DJANGO_READ or last in DJANGO_WRITE):
+                done = next((op for op in ops if op in DJANGO_WRITE), None)
+                if done:
+                    return write(model, model + ".objects." + done, "django-orm")
+                self.data("read", model, model + ".objects." + last, "django-orm", node)
+                return True
+            if parts[-2] == "query" and last in MODEL_QUERY:
+                done = next((op for op in ops if op in ("delete", "update")), None)
+                if done:
+                    return write(model, model + ".query." + done, "sqlalchemy")
+                self.data("read", model, model + ".query." + last, "sqlalchemy", node)
+                return True
+        if last in ("get_object_or_404", "get_list_or_404") and a0 is not None:
+            self.data("read", self.model_in(a0, 0), last, "django-orm", node)
+            return True
+        # post.save(), post.delete(), form.save()
+        if self.uses("django", "rest_framework") and len(parts) == 2 and last in ("save", "delete", "asave", "adelete"):
+            model = self.rows.get((scope, parts[0]))
+            if model and not re.search(r"(Form|FormSet|Serializer)$", model):
+                return write(model, model + "." + last.lstrip("a"), "django-orm")
+            if last == "save" and (model or re.search(r"(form|serializer)$", parts[0], re.I)):
+                return write(model, "form.save", "django-orm")  # the form says which table (see formModels)
+        library = self.uses("sqlalchemy", "sqlmodel", "flask_sqlalchemy")
+        if self.canon(recv or "") in ("flask.session", "quart.session"):
+            return False
+        if library and recv == "db" and last in ("get_or_404", "first_or_404", "one_or_404", "paginate") and a0 is not None:
+            self.data("read", self.model_in(a0, 0), "db." + last, "sqlalchemy", node)
+            return True
+        if not (recv and (re.search(r"(^|\.)db\.session$", recv) or (library and (origin == "sqlalchemy-session" or re.search(r"(^|\.)(session|Session|db|sess)$", recv))))):
+            return False
+        if last in ("add", "add_all", "delete", "merge", "bulk_save_objects", "bulk_insert_mappings"):
+            return write(self.model_in(a0, 0), "session." + last, "sqlalchemy")
+        if last in ("commit", "flush"):
+            changed = self.changed.pop(scope, [])
+            for model in changed:
+                write(model, "session." + last, "sqlalchemy")
+            if not changed:
+                # what is saved was said where it was handed over
+                self.data("write", None, last if scope in self.saved else "session." + last, "sqlalchemy", node)
+            return True
+        if last in ("execute", "query", "get", "get_one", "scalars", "scalar", "exec"):
+            asked = next((name for name, call in self.links_of(a0) if call is not None and name in ("select", "insert", "update", "delete")), None)
+            target = self.model_in(a0, 0)
+            if last == "execute" and not asked and not target:
+                return False
+            done = asked if asked in ("insert", "update", "delete") else next((op for op in ops[1:] if op in ("delete", "update")), None) if last == "query" else None
+            if done:
+                return write(target, "session." + done, "sqlalchemy")
+            self.data("read", target, "session." + last, "sqlalchemy", node)
+            return True
+        return False
 
     def path_call(self, node, method):
         self.data("read" if method.startswith("read") else "write", self.strval(node.func.value), "Path." + method, "open", node)
@@ -2189,6 +2343,18 @@ class Extractor(object):
             return [const_str(e).upper() for e in m.elts if const_str(e)]
         return None
 
+    def page_sent(self, last, canon, node, args):
+        """the page of render_template("list.html"), render(request, "list.html"), TemplateResponse(request, "list.html")"""
+        if last not in ("render_template", "render", "render_to_response", "render_to_string", "TemplateResponse", "get_template"):
+            return None
+        if last == "render" and not self.uses("django"):
+            return None
+        for a in list(args[:2]) + [kw(node, "name"), kw(node, "template_name"), kw(node, "template_name_or_list")]:
+            text = self.strval(a) if a is not None else None
+            if text and re.search(r"\.\w+$", text):
+                return text
+        return None
+
     def add_route_call(self, node, method, path, view, router_var, framework):
         if path is None:
             return
@@ -2201,7 +2367,7 @@ class Extractor(object):
             "method": method, "rawPath": path, "ownPrefix": rinfo.get("prefix") or "", "overridable": bool(rinfo.get("overridable")),
             "handler": hd, "handlerIsSymbol": False, "line": node.lineno, "framework": framework,
             "routerVar": router_var, "routerScope": "" if (router_var in self.module_vars or router_var == "__urls__" or not self.in_function()) else (self.sym_scope() or ""),
-            "middleware": [], "handlerText": self.seg(view, 80),
+            "middleware": [], "handlerText": self.seg(view, 80), "name": self.strval(kw(node, "name") or kw(node, "endpoint")),
         })
 
     def node_name(self, n):

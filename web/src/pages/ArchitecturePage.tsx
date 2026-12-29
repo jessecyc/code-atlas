@@ -17,7 +17,7 @@ export function ArchitecturePage() {
 function Architecture({ data, shown, version, urls }: PageData) {
   const [sp, setSp] = useSearchParams();
   const selected = shown.byPath.get(sp.get('file') ?? '') ?? null;
-  const long = data.features.filter((f) => f.kind !== 'load' && filesOf(f, version).length > 1);
+  const long = data.features.filter((f) => f.kind !== 'load' && f.kind !== 'display' && filesOf(f, version).length > 1);
   // without a choice the first feature is followed: one real way through the layers says more than every line at once
   const everything = sp.get('feature') === ALL;
   const feature = everything ? null : (long.find((f) => f.id === sp.get('feature')) ?? long.find((f) => isShort(filesOf(f, version))) ?? long[0] ?? null);

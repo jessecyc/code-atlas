@@ -19,6 +19,7 @@ import type {
 import { aiOperation, isAiFunction } from './aiProviders.js';
 import { basename, collapse, isStatusCode, joinRoutePath } from './common.js';
 import { withBase } from './requests.js';
+import { JsStores } from './jsStores.js';
 import { jsPackageName, resolveJsSpecifier } from './resolve.js';
 import { classifySql, looksLikeSql } from './sql.js';
 import { addEmbeddedTables, type JsExtractor } from './typescript.js';
@@ -39,8 +40,14 @@ import {
 interface Origin {
   kind: string;
   detail?: string | null;
+  /** library of a model, when it is not Mongoose */
+  via?: string;
 }
 
+/** a router that is exported without a name */
+const DEFAULT_ROUTER = '(default)';
+/** what a router hands back when these are called is the router itself */
+const KEEPS_ROUTER = /^(use|get|post|put|patch|delete|all|options|head|on)$/;
 const ROUTER_KINDS = new Set(['express-app', 'express-router', 'fastify', 'koa', 'koa-router', 'hono']);
 const ROUTER_NAME = /^(app|router|api|apiRouter|server|routes|fastify|instance|\w+Router|\w+Routes|\w+App)$/;
 const ROUTE_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'del', 'options', 'head', 'all']);
@@ -81,6 +88,9 @@ const PRISMA_READ = new Set(['findMany', 'findUnique', 'findFirst', 'findUniqueO
 const PRISMA_WRITE = new Set(['create', 'createMany', 'createManyAndReturn', 'update', 'updateMany', 'upsert', 'delete', 'deleteMany']);
 const MONGOOSE_STRONG = new Set(['find', 'findOne', 'findById', 'findByIdAndUpdate', 'findByIdAndDelete', 'findByIdAndRemove', 'findOneAndUpdate', 'findOneAndDelete', 'findOneAndReplace', 'insertMany', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'countDocuments', 'estimatedDocumentCount', 'aggregate', 'replaceOne', 'bulkWrite']);
 const MONGO_WRITE = /^(insert|update|delete|replace|findOneAndUpdate|findOneAndDelete|findOneAndReplace|findByIdAndUpdate|findByIdAndDelete|findByIdAndRemove|bulkWrite|create|save|remove)/;
+/** calls on a model that other classes have too: they count only when the class is known to be one */
+const MODEL_CALL = /^(create|exists|where|distinct|find\w*|bulkCreate|destroy|update|upsert|count)$/;
+const MODEL_WRITE = /^(insert|update|delete|replace|findOneAnd(Update|Delete|Replace)|findByIdAnd(Update|Delete|Remove)|findOrCreate|bulkWrite|bulkCreate|create|save|remove|destroy|upsert|increment|decrement)/;
 const REDIS_READ = new Set(['get', 'mget', 'hget', 'hgetall', 'hmget', 'exists', 'keys', 'scan', 'lrange', 'llen', 'smembers', 'sismember', 'scard', 'zrange', 'zrangebyscore', 'zscore', 'zcard', 'ttl', 'getex', 'hexists', 'hkeys', 'hvals', 'xread', 'xrange']);
 const REDIS_WRITE = new Set(['set', 'setex', 'setnx', 'mset', 'del', 'unlink', 'hset', 'hmset', 'hdel', 'hincrby', 'incr', 'incrby', 'decr', 'decrby', 'expire', 'pexpire', 'sadd', 'srem', 'zadd', 'zrem', 'zincrby', 'xadd', 'append', 'getdel', 'flushall', 'flushdb', 'rpoplpush', 'lmove', 'ltrim', 'lrem', 'lset']);
 const REDIS_PUSH = new Set(['lpush', 'rpush', 'lPush', 'rPush']);
@@ -114,7 +124,11 @@ export class JsPatterns {
   private processArgvSeen = false;
   private sqlDriverCache: string | null | undefined;
 
-  constructor(private readonly x: JsExtractor) {}
+  private readonly stores: JsStores;
+
+  constructor(private readonly x: JsExtractor) {
+    this.stores = new JsStores(x);
+  }
 
   // -------------------------------------------------------------------------
   // origins
@@ -164,6 +178,7 @@ export class JsPatterns {
     for (const d of decls) {
       const o = this.originOfExpr(d.init);
       if (o && !this.origins.has(d.key)) this.origins.set(d.key, o);
+      this.stores.onDeclaration(d.key, d.init);
     }
     this.x.link.sqlDriver = this.fileSqlDriver();
     this.collectMongooseModels();
@@ -171,6 +186,10 @@ export class JsPatterns {
 
   private originOfExpr(e0: ts.Expression): Origin | null {
     const e = unwrap(e0);
+    // one made before, else a new one: mongoose.models.User || mongoose.model('User', schema)
+    if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.BarBarToken || e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) {
+      return this.originOfExpr(e.right) ?? this.originOfExpr(e.left);
+    }
     if (ts.isNewExpression(e)) {
       const c = exprPath(e.expression);
       const parts = c.split('.');
@@ -216,6 +235,11 @@ export class JsPatterns {
       if (spec && jsPackageName(spec) === 'express' && calleeE.name.text === 'Router') return { kind: 'express-router' };
       return null;
     }
+    // Router().use(tags).use(articles)
+    if (ts.isPropertyAccessExpression(calleeE) && KEEPS_ROUTER.test(calleeE.name.text) && !ts.isIdentifier(unwrap(calleeE.expression))) {
+      const inner = this.originOfExpr(calleeE.expression);
+      if (inner && ROUTER_KINDS.has(inner.kind)) return inner;
+    }
     // new Hono().basePath('/api')
     if (ts.isPropertyAccessExpression(calleeE) && calleeE.name.text === 'basePath') {
       const inner = this.originOfExpr(calleeE.expression);
@@ -237,6 +261,7 @@ export class JsPatterns {
     if (pkg === 'hono' && last === 'basePath') return { kind: 'hono', detail: literalText(arg0) ?? '' };
     if (pkg === 'knex') return { kind: 'knex' };
     if (pkg === 'mongoose' && last === 'model') return { kind: 'mongoose-model', detail: literalText(arg0) };
+    if (last === 'define' && parts.length > 1 && literalText(arg0) && (this.x.importedPkgs.has('sequelize') || /(^|\.)sequelize$/.test(parts.slice(0, -1).join('.')))) return { kind: 'mongoose-model', detail: literalText(arg0), via: 'sequelize' };
     if (pkg === 'redis' && last === 'createClient') return { kind: 'redis', detail: 'redis' };
     if ((pkg === 'mysql' || pkg === 'mysql2') && /^create(Pool|Connection)$/.test(last)) return { kind: 'sql-db', detail: pkg };
     if (pkg === 'sqlite' && last === 'open') return { kind: 'sql-db', detail: 'sqlite' };
@@ -362,6 +387,7 @@ export class JsPatterns {
 
   onCall(node: ts.CallExpression, callee: string, scope: Scope): void {
     const ex = unwrap(node.expression);
+    this.stores.onCall(node, callee, scope);
     if (ts.isPropertyAccessExpression(ex)) {
       const method = ex.name.text;
       const recv = ex.expression;
@@ -374,6 +400,8 @@ export class JsPatterns {
       this.cliMember(node, method, recv, scope);
       this.x.controls.onMemberCall(node, method, recv, scope);
       this.listen(method, recv, scope);
+      const page = /^(render|view)$/.test(method) && /^(res|reply|response|ctx)$/.test(exprPath(recv)) ? literalText(node.arguments[0]) : null;
+      if (page) this.x.link.templates.push({ name: page, line: this.x.lineOf(node), scope: scope.sym });
     } else if (ts.isIdentifier(ex)) {
       this.identifierCall(node, ex.text, scope);
     } else if (ts.isElementAccessExpression(ex) && !ts.isStringLiteralLike(ex.argumentExpression) && !ts.isNumericLiteral(ex.argumentExpression)) {
@@ -423,6 +451,8 @@ export class JsPatterns {
     let root: string | null = null;
     if (ts.isIdentifier(u)) root = u.text;
     else if (ts.isPropertyAccessExpression(u) && u.expression.kind === ts.SyntaxKind.ThisKeyword) root = `this.${u.name.text}`;
+    const chained = root ? null : this.chainedRouter(u);
+    if (chained) return chained;
     if (!root) return null;
     const origin = this.origins.get(root);
     if (origin && ROUTER_KINDS.has(origin.kind)) return { framework: this.frameworkOf(origin.kind), root };
@@ -457,6 +487,17 @@ export class JsPatterns {
     return null;
   }
 
+  /** `const api = Router().use(tags).use(articles)`, `export default new Hono().get("/", list)` */
+  private chainedRouter(e: ts.Expression): { framework: string; root: string } | null {
+    const origin = ts.isCallExpression(e) || ts.isNewExpression(e) ? this.originOfExpr(e) : null;
+    if (!origin || !ROUTER_KINDS.has(origin.kind)) return null;
+    let at: ts.Node = e;
+    while (ts.isPropertyAccessExpression(at.parent) || ts.isCallExpression(at.parent) || ts.isParenthesizedExpression(at.parent)) at = at.parent;
+    const holder = at.parent;
+    const root = ts.isVariableDeclaration(holder) && ts.isIdentifier(holder.name) ? holder.name.text : ts.isExportAssignment(holder) ? DEFAULT_ROUTER : null;
+    return root ? { framework: this.frameworkOf(origin.kind), root } : null;
+  }
+
   /** the receiver is configured like an HTTP server somewhere in this file: `<name>.use(`, `.listen(` or `.set(` */
   private configuredLikeServerMemo = new Map<string, boolean>();
   private configuredLikeServer(name: string): boolean {
@@ -477,6 +518,7 @@ export class JsPatterns {
 
   private routerKey(root: string, scope: Scope): string {
     const bare = root.replace(/^this\./, '');
+    if (root === DEFAULT_ROUTER) return `${this.x.path}::${root}`;
     if (!root.startsWith('this.') && this.x.link.moduleVars.has(bare) && !scope.params.has(bare)) return `${this.x.path}::${bare}`;
     return `${this.x.path}::${scope.sym?.qualifiedName ?? ''}::${root}`;
   }
@@ -616,7 +658,7 @@ export class JsPatterns {
     if (ts.isIdentifier(u)) {
       const o = this.origins.get(u.text);
       if (o) return ROUTER_KINDS.has(o.kind);
-      if (/router|routes|Router|Routes|api$|Api$|App$/.test(u.text)) return true;
+      if (/router|routes|Router|Routes|api$|Api$|App$|[cC]ontroller$/.test(u.text)) return true;
       const b = this.x.link.bindings.get(u.text);
       // an imported internal module is a candidate mount; the post-pass decides
       if (b && b.resolvedPath) return !this.x.byQName.has(u.text) && !/auth|guard|valid|limit|log|error|cors|session|csrf|verify|require|protect|check/i.test(u.text);
@@ -1024,12 +1066,9 @@ export class JsPatterns {
       this.pushData('write', literalText(args[0]), callee.slice((root ?? '').length + 1), 'knex', node, scope);
       return;
     }
-    // mongodb native: db.collection('tasks').find(...)
-    if (ts.isCallExpression(recvU) && /(^|\.)collection$/.test(exprPath(recvU.expression)) && literalText(recvU.arguments[0])) {
-      const coll = literalText(recvU.arguments[0]);
-      this.pushData(MONGO_WRITE.test(method) ? 'write' : 'read', coll, `${coll}.${method}`, 'mongodb', node, scope);
-      return;
-    }
+    // a row of a model: goal.save(), goal.remove()
+    const model = ts.isIdentifier(recvU) ? this.stores.modelOfRow(recvU.text, method) : null;
+    if (model) this.modelCall(node, callee, model, method, scope);
     // mongoose models. A capitalised receiver alone is not evidence: `GOALS.find((g) => ...)` on an
     // imported constant array is Array.prototype.find. Require positive Mongoose evidence: the receiver
     // was created by mongoose.model(), this file uses mongoose, or (checked in the post-pass) the
@@ -1041,8 +1080,12 @@ export class JsPatterns {
       const callbackArg = !!a0 && isFunctionLike(a0); // array methods take a callback; Mongoose queries take a filter
       if (!callbackArg && !this.isLocalLiteral(name)) {
         const isModel = o?.kind === 'mongoose-model';
-        if (isModel && (MONGOOSE_STRONG.has(method) || /^(create|exists|where|find\w*)$/.test(method))) {
-          this.pushData(MONGO_WRITE.test(method) ? 'write' : 'read', o?.detail ?? name, `${name}.${method}`, 'mongoose', node, scope);
+        if (isModel && (MONGOOSE_STRONG.has(method) || MODEL_CALL.test(method))) {
+          this.pushData(MODEL_WRITE.test(method) ? 'write' : 'read', o?.detail ?? name, `${name}.${method}`, o?.via ?? 'mongoose', node, scope);
+          return;
+        }
+        if (!o && MODEL_CALL.test(method) && !MONGOOSE_STRONG.has(method) && !this.x.importedPkgs.has('mongoose')) {
+          this.modelCall(node, callee, name, method, scope);
           return;
         }
         if (!o && MONGOOSE_STRONG.has(method)) {
@@ -1087,6 +1130,14 @@ export class JsPatterns {
       const kind = method === 'getItem' || method === 'key' ? 'read' : method === 'setItem' || method === 'removeItem' || method === 'clear' ? 'write' : null;
       if (kind) this.pushData(kind, this.urlText(args[0]), `${recvPath.replace(/^window\./, '')}.${method}`, 'localStorage', node, scope);
     }
+  }
+
+  /** `Goal.create(...)` or `goal.save()`: kept when `Goal` is a model, which another file may say */
+  private modelCall(node: ts.CallExpression, callee: string, model: string, method: string, scope: Scope): void {
+    const fact: ParsedDataAccess = { kind: MODEL_WRITE.test(method) ? 'write' : 'read', target: model, statement: `${model}.${method}`, line: this.x.lineOf(node), via: 'mongoose', fromSymbolId: scope.sym?.id ?? null };
+    const origin = this.origins.get(model);
+    if (origin?.kind === 'mongoose-model') this.x.pf.dataAccess.push({ ...fact, target: origin.detail ?? model, via: origin.via ?? fact.via });
+    else if (!scope.params.has(model) && this.x.link.bindings.get(model)?.resolvedPath) this.x.link.pendingModelFacts.push({ fact, local: model, method, callee, onlyModels: true });
   }
 
   private literalNames: Set<string> | null = null;
