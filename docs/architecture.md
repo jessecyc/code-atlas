@@ -74,7 +74,7 @@ SQLite tables (`server/src/db/schema.ts`):
 | Questions | `conversations`, `answers`; `bookmarks`, `notes`, `feedback` and `node_aliases` are kept from earlier versions |
 | System | `settings`, `secrets`, `events` |
 
-The format of the database is `user_version` (6). Migrations run at start-up in one transaction each. Before the first one, a full copy is written next to the database (`VACUUM INTO codeatlas.before-format-<n>.db`); if that fails, nothing is changed and the server does not start. A database of a newer format is refused.
+The format of the database is `user_version` (6). Migrations run at start-up in one transaction each. Before the first one, a copy without the saved keys is written next to the database (`VACUUM INTO codeatlas.before-format-<n>.db`); if that fails, nothing is changed and the server does not start. A database of a newer format is refused.
 
 - **Revisions are immutable snapshots.** Every `SourceRef` carries `revisionId`. Older revisions stay browsable (`?rev=`) and can be deleted.
 - **Deleting a project** removes all derived rows and retained uploads, and reports limitations (for example, data already sent to an AI provider).

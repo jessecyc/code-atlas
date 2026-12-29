@@ -14,7 +14,7 @@
 import type { ImportOptions, RawSnapshot } from './types.js';
 import { throwIfAborted } from './errors.js';
 import { SnapshotCollector } from './collector.js';
-import { ImportFilter, MAX_IGNORE_FILE_BYTES, isIgnoreFilePath } from './filter.js';
+import { ImportFilter, MAX_IGNORE_FILE_BYTES, MAX_IMPORT_IGNORE_FILES, isIgnoreFilePath } from './filter.js';
 import { commonRootFolder, normalizeEntryPath, stripRoot } from './paths.js';
 
 export interface UploadedFile {
@@ -39,8 +39,6 @@ export async function importUploadedFileList(files: UploadedFile[], opts: Import
   const { limits, signal } = opts;
   const collector = new SnapshotCollector(limits, 'upload');
   const considered = files.slice(0, Math.min(files.length, limits.maxArchiveEntries));
-  /** ignore files read while preparing the rules (re-used when the file itself is imported) */
-  const readCache = new Map<UploadedFile, Buffer>();
 
   if (opts.applyExclusionRules !== false) {
     const filePaths: string[] = [];
@@ -55,12 +53,13 @@ export async function importUploadedFileList(files: UploadedFile[], opts: Import
       .map((f) => ({ f, n: normalizeEntryPath(f.relativePath) }))
       .filter(({ f, n }) => n.ok && !n.isDir && !f.skipReason && isIgnoreFilePath(rel(n.path)) && (f.read || Buffer.isBuffer(f.content)) && declaredSize(f) <= MAX_IGNORE_FILE_BYTES)
       .map(({ f, n }) => ({ f, path: rel((n as { path: string }).path) }))
-      .sort((a, b) => a.path.split('/').length - b.path.split('/').length || a.path.localeCompare(b.path));
+      .sort((a, b) => a.path.split('/').length - b.path.split('/').length || a.path.localeCompare(b.path))
+      .slice(0, MAX_IMPORT_IGNORE_FILES);
+    // The content is not kept: only admitted files may stay in memory, because only those count against the limits.
     for (const g of ignoreFiles) {
       throwIfAborted(signal);
       const content = await contentOf(g.f);
       if (content.length > MAX_IGNORE_FILE_BYTES) continue;
-      readCache.set(g.f, content);
       filter.addIgnoreFile(g.path, content.toString('utf8'));
     }
     collector.setFilter(filter, root);
@@ -85,7 +84,7 @@ export async function importUploadedFileList(files: UploadedFile[], opts: Import
     const admit = collector.admit(decision.path, declaredSize(file));
     if (admit === 'stop') break;
     if (admit === 'skipped') continue;
-    const content = readCache.get(file) ?? (await contentOf(file));
+    const content = await contentOf(file);
     collector.addContent(decision.path, content);
   }
 

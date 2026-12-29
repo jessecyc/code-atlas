@@ -25,6 +25,7 @@ import { pathParts } from '../analysis/inventory/classify.js';
 import { LEFT_OUT_AT_IMPORT } from '../analysis/inventory/closed.js';
 import { formatBytes } from '../import/collector.js';
 import { secretFileRule } from '../analysis/inventory/secret-files.js';
+import { OWNER_ONLY_FOLDER } from '../private-files.js';
 import type { AppContext } from '../services/types.js';
 import { ApiHttpError } from './errors.js';
 
@@ -125,7 +126,7 @@ export async function receiveUpload(app: AppContext, req: FastifyRequest, absDir
   let zipSaved = false;
   let fileName: string | null = null;
   let totalBytes = 0;
-  await fsp.mkdir(absDir, { recursive: true });
+  await fsp.mkdir(absDir, { recursive: true, mode: OWNER_ONLY_FOLDER });
   try {
     for await (const part of req.parts({ preservePath: true })) {
       if (part.type === 'field') {

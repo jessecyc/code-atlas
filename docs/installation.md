@@ -116,12 +116,12 @@ Invalid values fall back to the default with a warning at start-up.
 
 What happens then:
 
-- **A copy is made first.** When the new version needs another format of the database, it writes a complete copy next to it before it changes anything: `data/codeatlas.before-format-6.db` (if that name is taken, `…-6-2.db`). The text window says so once, and *Settings, Privacy and data* names it.
+- **A copy is made first.** When the new version needs another format of the database, it writes a copy next to it before it changes anything. The copy holds everything but the keys saved in Settings: `data/codeatlas.before-format-6.db` (if that name is taken, `…-6-2.db`). The text window says so once, and *Settings, Privacy and data* names it.
 - **If the copy cannot be written** (for example because the disk is full), nothing is changed and CodeAtlas doesn't start. The message says why.
 - **Projects are read again** by themselves when you open them, if the new version needs that, from the copies that were kept.
 - **Pages that no longer exist** (Overview, Map, What it can do, Facts, Learn, What changed, saved places and notes) lead to the page that answers the same question now. Notes you had written stay in the database, but no page shows them; the version before still does (see below).
 
-**Going back to the old version:** stop CodeAtlas, put the copy in the place of the database in the old version's data folder (rename `codeatlas.before-format-6.db` to `codeatlas.db`, and delete `codeatlas.db-wal` and `codeatlas.db-shm` if they are there), then start the old version. What you did since the update isn't in it. An old version never opens a newer database: it stops with a message and changes nothing.
+**Going back to the old version:** stop CodeAtlas, put the copy in the place of the database in the old version's data folder (rename `codeatlas.before-format-6.db` to `codeatlas.db`, and delete `codeatlas.db-wal` and `codeatlas.db-shm` if they are there), then start the old version. What you did since the update isn't in it, and neither are keys you saved in Settings: enter those again. An old version never opens a newer database: it stops with a message and changes nothing.
 
 **When everything works,** you can delete the copy. It still holds projects you delete later.
 

@@ -164,6 +164,7 @@ Each entry says what was decided, the alternatives considered, the trade-off, an
 - **Decision:** Before the first migration of an existing database, the server writes a full copy next to it and refuses to start if it cannot. Analyses carry a version; those of an older version are read again from the stored files when the project is opened, unless a person stopped that.
 - **Why:** The new version removes tables and cannot be opened by the old one. People must be able to go back, and must not have to add their projects again.
 - **Trade-off:** The copy needs as much space as the database, and it keeps projects that are deleted later. The app says both.
+- **Changed on 2026-12-29:** the copy leaves out the API key and the GitHub token, so that a key removed in Settings is gone. Going back means entering them again.
 
 ## D-024 "Before you run it" shows facts and never judges (ended with D-025)
 

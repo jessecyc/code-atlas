@@ -57,7 +57,7 @@ CodeAtlas never runs the code you import, never installs anything for it and nev
 
 ## What is stored
 
-Everything is in one folder: \`${dataDir}\`
+Everything is in one folder: \`${dataDir}\`. On macOS and Linux, other accounts on this computer (except an administrator) cannot open the files in it.
 
 - **Database (\`codeatlas.db\`):**
   - your projects and their versions, with a copy of every text file that was read. Likely secrets are replaced in this copy, but finding all of them is never guaranteed;
@@ -66,7 +66,7 @@ Everything is in one folder: \`${dataDir}\`
   - your questions with their answers;
   - what you kept with an earlier CodeAtlas, if you did: notes, saved places, names for parts, and what you learned. No page shows them any more;
   - settings, what AI has cost, and counts of what was used in the app. These counts never contain code, questions or texts.
-- **Copies from before an upgrade (named like \`codeatlas.before-format-6.db\`):** before a newer CodeAtlas changes the form of the database, it writes a full copy of it here, with the same kind of content. ${
+- **Copies from before an upgrade (named like \`codeatlas.before-format-6.db\`):** before a newer CodeAtlas changes the form of the database, it writes a copy of it here, with the same kind of content. Your saved API key and GitHub token are left out. ${
     copies.length ? `There ${copies.length === 1 ? 'is one' : `are ${copies.length}`} right now.` : 'There is none right now.'
   } Delete a copy when you no longer want to go back to the CodeAtlas it belongs to.
 - **Uploads (\`uploads/\`):** a ZIP file or folder you upload is written here **as it is** while it is read. It is deleted as soon as an analysis of it succeeds. If reading fails or you cancel it, the upload stays so that you can try again, until a later try succeeds or you delete the project. Folder uploads never write files that are secret-bearing by name (such as \`.env\` and private keys); only their name and size are noted. A ZIP file is kept whole, including such files, until it is deleted.
@@ -92,7 +92,7 @@ Files that usually hold secrets (\`.env\`, private keys, passwords) and folders 
 - **Deleting a project** deletes its versions, file copies, results, uploads, texts written by AI, questions and answers, and what you kept about it with an earlier CodeAtlas (notes, saved places, names, what you learned). The database overwrites the deleted parts.
 - **What stays after that:** what an earlier CodeAtlas kept about what you learned in general, and what AI has cost (without the name of the project), so that the monthly limit stays right.
 - CodeAtlas cannot delete what was already sent to Anthropic, files you downloaded from CodeAtlas, or your own copies of the folder.
-- A copy made before an upgrade keeps everything as it was then, also projects you deleted later. Delete such a copy yourself in the folder above.
+- A copy made before an upgrade keeps everything but your saved keys as it was then, also projects you deleted later. Delete such a copy yourself in the folder above.
 `;
   return {
     markdown,

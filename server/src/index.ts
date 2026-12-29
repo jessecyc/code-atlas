@@ -20,6 +20,8 @@ import { createJobExecutor } from './jobs/analyze.js';
 import { inProcess, inThread } from './jobs/analysis-thread.js';
 import { JobRunner } from './jobs/runner.js';
 import { cleanUpAfterRestart } from './jobs/service.js';
+import { uploadsRoot } from './jobs/uploads.js';
+import { closeToOthers } from './private-files.js';
 import { errorBody, registerErrorHandling } from './routes/errors.js';
 import { registerAnalysisPreload } from './routes/helpers.js';
 import { registerRoutes } from './routes/index.js';
@@ -92,7 +94,10 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
 
   const db = openDatabase(dataDir, {
     onUpgradeCopy: ({ file, from, to }) => app.log.info({ copy: file }, `The database was copied before its upgrade from format ${from} to ${to}. The copy is at ${file}`),
+    onCopyKeepsKeys: (file) =>
+      app.log.warn({ file }, `This copy of the database from before an upgrade may still hold a key that was saved in Settings: ${file}. Delete it if you do not need it.`),
   });
+  closeToOthers(uploadsRoot(dataDir));
   const repos = createRepos(db);
   const settings = new SettingsService(repos, serverOpts);
   const bundles = new BundleCache(repos, 4);

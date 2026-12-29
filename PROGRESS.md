@@ -588,3 +588,25 @@ Carry on from the stop of Chat 14: finish the two interrupted fixes, then the mi
 - What a file does is as good as the sentence at its top. Without one, the page says what was found in the file.
 - Texts by AI were only tested with a stand-in, never with the real service (no key was used).
 - Idea for later: mark the files that changed since the last reading in the drawing.
+
+---
+
+## Chat 17 — 2026-12-29
+
+### What the user asked
+> "is there any security problem existing or potential? i care because this is a public repo"
+> "Fix all three"
+
+### What was found
+No secret in any commit, and no known vulnerability in a dependency. Three weaknesses in the code, each reproduced with fake data.
+
+### What was done
+- **A ZIP could use far more memory than the import limit.** Every `.gitignore` in it was read and kept before the limits applied: 4.4 MB took 4.1 GB. ZIP and folder imports now read at most 500 ignore files, as sub-folder imports from GitHub already did, and keep none of them. The same ZIP now takes 1.1 GB (the limit is 1 GB).
+- **Other accounts on the same computer could read the saved keys (macOS and Linux).** The database, its copies and the uploads are now for the owner only, also those that exist already (`server/src/private-files.ts`).
+- **A key removed in Settings stayed in the copy from before an upgrade**, and for a while in the `-wal` file. Copies no longer hold saved keys, earlier copies are cleaned at start-up, and the `-wal` file is emptied when a key changes. Going back to an old version means entering the keys again (D-023).
+- **Documents:** security, installation, architecture, decision D-023, and the privacy text in the app.
+- **Checks:** types, build and secret scan pass. Old and new code give the same result for a practice project, nested ignore files, 700 ignore files and a folder upload. Tried: a fresh start, an upgrade from format 5 with keys, a damaged copy, and both practice projects in the running app. 🟡 The test suite is not in this repository, so it was not run and has no tests for this yet.
+
+### Known limits
+- On Windows, access to the database follows the folder that CodeAtlas is in.
+- For the owner to switch on in GitHub: private vulnerability reporting (SECURITY.md points to it), Dependabot alerts and security updates, a rule that protects `main`.

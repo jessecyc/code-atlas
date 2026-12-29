@@ -20,7 +20,7 @@ import type { Entry, ZipFile } from 'yauzl';
 import type { ImportOptions, RawSnapshot } from './types.js';
 import { ImportError, canceledError, throwIfAborted } from './errors.js';
 import { SnapshotCollector, formatBytes } from './collector.js';
-import { ImportFilter, MAX_IGNORE_FILE_BYTES, isIgnoreFilePath } from './filter.js';
+import { ImportFilter, MAX_IGNORE_FILE_BYTES, MAX_IMPORT_IGNORE_FILES, isIgnoreFilePath } from './filter.js';
 import { commonRootFolder, normalizeEntryPath, stripRoot } from './paths.js';
 
 /** Entries smaller than this are not subject to the compression-ratio check. */
@@ -203,7 +203,6 @@ export async function importZipFile(zipPath: string, opts: ImportOptions): Promi
     const { entries, entryCapHit } = await listEntries(zip, limits.maxArchiveEntries, signal);
 
     // Prepare the import-time exclusion rules from the complete listing.
-    const cached = new Map<Entry, Buffer>();
     if (opts.applyExclusionRules !== false) {
       const filePaths: string[] = [];
       for (const e of entries) {
@@ -224,10 +223,10 @@ export async function importZipFile(zipPath: string, opts: ImportOptions): Promi
         ignoreEntries.push({ entry: e.entry, path: rel(n.path) });
       }
       ignoreEntries.sort((a, b) => a.path.split('/').length - b.path.split('/').length || a.path.localeCompare(b.path));
-      for (const g of ignoreEntries) {
+      // The content is not kept: only what pass 2 admits may stay in memory, because only that counts against the limits.
+      for (const g of ignoreEntries.slice(0, MAX_IMPORT_IGNORE_FILES)) {
         throwIfAborted(signal);
         const content = await readEntry(zip, g.entry, signal);
-        cached.set(g.entry, content);
         filter.addIgnoreFile(g.path, content.toString('utf8'));
       }
       collector.setFilter(filter, root);
@@ -267,7 +266,7 @@ export async function importZipFile(zipPath: string, opts: ImportOptions): Promi
       if (admit === 'stop') break;
       if (admit === 'skipped') continue;
 
-      const content = cached.get(entry) ?? (await readEntry(zip, entry, signal));
+      const content = await readEntry(zip, entry, signal);
       collector.addContent(decision.path, content);
       if (collector.isStopped) break;
     }
