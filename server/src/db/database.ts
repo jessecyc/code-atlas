@@ -237,6 +237,15 @@ function secureEarlierFiles(dataDir: string, file: string, onCopyKeepsKeys: Open
   }
 }
 
+/** A new database file that only its owner can read. SQLite gives the files it adds (-wal, -shm) the same permissions. */
+function createForOwner(file: string): void {
+  try {
+    fs.closeSync(fs.openSync(file, 'wx', OWNER_ONLY_FILE));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; // it is there already
+  }
+}
+
 /**
  * Open (creating if needed) <dataDir>/codeatlas.db, or an in-memory DB for ':memory:'. A database of an earlier format is
  * copied before it is upgraded (see copyBeforeUpgrade).
@@ -246,8 +255,7 @@ export function openDatabase(dataDir: string, opts: OpenOptions = {}): Db {
   if (dataDir !== ':memory:') {
     fs.mkdirSync(dataDir, { recursive: true, mode: OWNER_ONLY_FOLDER });
     file = path.join(dataDir, 'codeatlas.db');
-    // SQLite gives the files it adds (-wal, -shm) the permissions of this one
-    if (!fs.existsSync(file)) fs.closeSync(fs.openSync(file, 'a', OWNER_ONLY_FILE));
+    createForOwner(file);
     secureEarlierFiles(dataDir, file, opts.onCopyKeepsKeys);
   }
   const db = new Db(file);
