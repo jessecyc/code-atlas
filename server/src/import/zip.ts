@@ -66,12 +66,15 @@ function openZip(zipPath: string): Promise<ZipFile> {
   });
 }
 
-function invalidArchive(detail?: string): ImportError {
-  return new ImportError(
+/** `cause` is for the log: what the reader of the archive reports is of no use to somebody who only made a ZIP file. */
+function invalidArchive(cause?: unknown): ImportError {
+  const error = new ImportError(
     'invalid-archive',
-    `The file is not a readable ZIP archive${detail ? ` (${detail})` : ''}.`,
-    'Re-create the ZIP from the project folder (standard ZIP, no encryption) and upload it again.',
+    'This is not a ZIP file, or it is damaged.',
+    'Make the ZIP file again from the project folder, without a password, and add that one.',
   );
+  error.cause = cause;
+  return error;
 }
 
 function bombError(detail: string): ImportError {
@@ -177,7 +180,7 @@ export async function importZipFile(zipPath: string, opts: ImportOptions): Promi
   } catch {
     throw new ImportError('archive-missing', 'The uploaded archive could not be found.', 'Upload the ZIP file again.');
   }
-  if (!stat.isFile()) throw invalidArchive('not a file');
+  if (!stat.isFile()) throw invalidArchive();
   if (stat.size > limits.maxUploadBytes) {
     throw new ImportError(
       'archive-too-large',
@@ -191,12 +194,12 @@ export async function importZipFile(zipPath: string, opts: ImportOptions): Promi
   try {
     zip = await openZip(zipPath);
   } catch (e) {
-    throw invalidArchive(e instanceof Error ? e.message.slice(0, 120) : undefined);
+    throw invalidArchive(e);
   }
 
   const collector = new SnapshotCollector(limits, 'archive');
   const mapError = (err: unknown): ImportError =>
-    err instanceof ImportError ? err : invalidArchive(err instanceof Error ? err.message.slice(0, 120) : undefined);
+    err instanceof ImportError ? err : invalidArchive(err);
 
   try {
     // Pass 1: list the central directory (no content is read).

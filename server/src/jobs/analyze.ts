@@ -65,7 +65,8 @@ async function runJob(run: Run, params: JobParams): Promise<void> {
       await finishCanceled(run);
     } else {
       await finishFailed(run, describeFailure(err));
-      app.log.warn({ jobId: tracker.job.id, code: errorCode(err) }, 'analysis job failed');
+      const cause = err instanceof Error && err.cause instanceof Error ? err.cause.message.slice(0, 200) : undefined;
+      app.log.warn({ jobId: tracker.job.id, code: errorCode(err), cause }, 'analysis job failed');
     }
   }
 }

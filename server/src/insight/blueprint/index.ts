@@ -26,7 +26,7 @@ function build(scope: RevisionScope, read: ReadFile): Built | null {
   const beside = new Set(asides.flatMap((a) => a.files));
   const paths = [...ix.fileNodes.keys()].filter((p) => !beside.has(p) && isPartOfApp(ix, p));
   const inApp = new Set(paths);
-  const links = linksOf(ix).filter((l) => inApp.has(l.from) && inApp.has(l.to));
+  const links = linksOf(ix, read).filter((l) => inApp.has(l.from) && inApp.has(l.to));
   const placed = placeFiles(ix, links, paths);
   const layers = new Map([...placed].map(([p, x]) => [p, x.layer]));
   const versions = versionsOf(ix);

@@ -19,6 +19,12 @@
   flex-direction: column;
   overflow: auto;
 }
+/* what scrolls holds its own hidden labels (.sr-only): otherwise they make the whole page longer than the window */
+.code-main,
+.files-list,
+.code-about {
+  position: relative;
+}
 
 /* ---------- files ---------- */
 .files {

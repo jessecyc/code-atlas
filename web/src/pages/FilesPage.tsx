@@ -8,7 +8,7 @@ import { ExplainPanel } from '../features/ask/ExplainPanel';
 import { fileText } from '../features/blueprint/agentText';
 import { pageUrl, useFile, type Shown, type Urls } from '../features/blueprint/data';
 import { Job } from '../features/blueprint/FileCard';
-import { CopyForAgent, VersionSwitch, WithBlueprint, type PageData } from '../features/blueprint/Frame';
+import { CopyForAgent, NothingToDraw, VersionSwitch, WithBlueprint, type PageData } from '../features/blueprint/Frame';
 import { LayerTag } from '../features/blueprint/layers';
 import { callText, fileName, shortNames } from '../features/blueprint/names';
 import { Relations } from '../features/blueprint/Relations';
@@ -46,6 +46,8 @@ function AllFiles({ data, shown, urls }: PageData) {
   const [find, setFind] = useState('');
   const wanted = find.trim().toLowerCase();
   const files = shown.files.filter((f) => !wanted || `${f.path} ${f.job?.text ?? ''} ${f.main.join(' ')}`.toLowerCase().includes(wanted));
+  // package.json and .env are files too: somebody who looks for them must not read that they are not there
+  const others = wanted ? data.others.map((g) => ({ ...g, files: g.files.filter((p) => p.toLowerCase().includes(wanted)) })).filter((g) => g.files.length) : data.others;
   return (
     <div className="ui-page bp-wide">
       <PageHead title="Files" lede="Every file of your app, what it does and how it is connected." />
@@ -60,7 +62,11 @@ function AllFiles({ data, shown, urls }: PageData) {
         />
         <VersionSwitch data={data} />
       </div>
-      {files.length ? null : <EmptyState title="No file matches">Try a part of its name, or a word from what it does.</EmptyState>}
+      {files.length || others.length ? null : wanted ? (
+        <EmptyState title="No file matches">Try a part of its name, or a word from what it does.</EmptyState>
+      ) : (
+        <NothingToDraw data={data} urls={urls} />
+      )}
       {BLUEPRINT_LAYERS.map((layer) => {
         const mine = files.filter((f) => f.layer === layer.id);
         return mine.length ? (
@@ -72,7 +78,7 @@ function AllFiles({ data, shown, urls }: PageData) {
           </section>
         ) : null;
       })}
-      {wanted ? null : <Others groups={data.others} urls={urls} />}
+      <Others key={String(Boolean(wanted))} groups={others} urls={urls} open={Boolean(wanted)} />
     </div>
   );
 }
@@ -123,7 +129,7 @@ function FileTable({ files, shown, urls }: { files: BlueprintFile[]; shown: Show
 }
 
 /** What is in the project besides, so that no file is left without a word. */
-function Others({ groups, urls }: { groups: PageData['data']['others']; urls: Urls }) {
+function Others({ groups, urls, open }: { groups: PageData['data']['others']; urls: Urls; open: boolean }) {
   if (!groups.length) return null;
   return (
     <Section title="Everything else in your project" note="These files are not in the drawing. Each group says why.">
@@ -135,7 +141,7 @@ function Others({ groups, urls }: { groups: PageData['data']['others']; urls: Ur
                 <th scope="row">{g.title}</th>
                 <td>
                   {g.why}
-                  <details>
+                  <details open={open}>
                     <summary>{count(g.files.length, 'file')}</summary>
                     <span className="bp-names">
                       {g.files.slice(0, MAX_OTHERS).map((p) => (

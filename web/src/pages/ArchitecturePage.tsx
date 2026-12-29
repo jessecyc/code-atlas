@@ -1,10 +1,10 @@
 /** Architecture: how the app is built. One drawing of all files in layers, and a table of who works with whom. */
 import { Link, useSearchParams } from 'react-router-dom';
 import { BLUEPRINT_LAYERS, type BlueprintLayer, type Feature, type FileLink } from '@codeatlas/shared';
-import { EmptyState, PageHead, Section } from '../components/ui';
+import { PageHead, Section } from '../components/ui';
 import { filesOf, type Shown, type Urls } from '../features/blueprint/data';
 import { FileCard, StartHere } from '../features/blueprint/FileCard';
-import { VersionSwitch, WithBlueprint, type PageData } from '../features/blueprint/Frame';
+import { NothingToDraw, VersionSwitch, WithBlueprint, type PageData } from '../features/blueprint/Frame';
 import { LayerDiagram } from '../features/blueprint/LayerDiagram';
 import { LayerTag } from '../features/blueprint/layers';
 import { callText, shortNames } from '../features/blueprint/names';
@@ -36,7 +36,7 @@ function Architecture({ data, shown, version, urls }: PageData) {
     return (
       <div className="ui-page">
         <PageHead title="Architecture" />
-        <EmptyState title="There is no code to draw">CodeAtlas looked for JavaScript, TypeScript, Python and other code. This project holds only documents or data.</EmptyState>
+        <NothingToDraw data={data} urls={urls} />
       </div>
     );
   }
