@@ -27,6 +27,8 @@ export interface PlainError {
   message: string;
   /** set for problems that come with advice */
   advice?: { code: string; recovery?: string; status: number };
+  /** what went wrong underneath, for the log only */
+  cause?: string;
 }
 
 const SMALLER = 'Choose one folder of it, or leave out large folders with the list of files to skip, and try again.';
@@ -56,9 +58,12 @@ const OUT_OF_SPACE = /invalid (?:string|array|typed array) length|array buffer a
 export function toPlainError(err: unknown): PlainError {
   const known = err instanceof RangeError && OUT_OF_SPACE.test(err.message) ? tooLarge() : err;
   const message = known instanceof Error ? known.message : String(known);
-  return known instanceof ImportError ? { message, advice: { code: known.code, recovery: known.recovery, status: known.status } } : { message };
+  const cause = known instanceof Error && known.cause instanceof Error ? { cause: known.cause.message.slice(0, 200) } : {};
+  return known instanceof ImportError ? { message, advice: { code: known.code, recovery: known.recovery, status: known.status }, ...cause } : { message, ...cause };
 }
 
-export function fromPlainError({ message, advice }: PlainError): Error {
-  return advice ? new ImportError(advice.code, message, advice.recovery, advice.status) : new Error(message);
+export function fromPlainError({ message, advice, cause }: PlainError): Error {
+  const error = advice ? new ImportError(advice.code, message, advice.recovery, advice.status) : new Error(message);
+  if (cause) error.cause = new Error(cause);
+  return error;
 }
