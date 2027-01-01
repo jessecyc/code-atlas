@@ -100,7 +100,9 @@ export function LayerDiagram({ data, shown, version, selected, onSelect, route, 
     }
     if (route && !drawn) return [];
     if (route) {
-      const steps = route.slice(1).flatMap((to, i) => walk(route[i], to, { look: 'strong', arrow: true }, `r${i}`, ((i % 3) - 1) * 6));
+      const between = (from: string, to: string) => shown.links.filter((l) => l.from === from && l.to === to);
+      const asks = (from: string, to: string) => between(from, to).length > 0 && between(from, to).every((l) => l.kind === 'asks');
+      const steps = route.slice(1).flatMap((to, i) => walk(route[i], to, { look: 'strong', dashed: asks(route[i], to), arrow: true }, `r${i}`, ((i % 3) - 1) * 6));
       return [...steps, ...ends.filter((e) => onWay.has(e.end) && onRoute.has(e.path)).flatMap((e) => walk(e.path, e.end, { look: 'strong', dashed: true, arrow: true }, undefined, 11))];
     }
     return [
