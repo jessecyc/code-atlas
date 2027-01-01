@@ -80,6 +80,7 @@ function LinkList({ title, empty, links, end, names, onSelect }: { title: string
 
 /** Nothing is chosen: how to read the drawing, and the files most of the app runs through. */
 export function StartHere({ shown, feature, onSelect }: { shown: Shown; feature: Feature | null; onSelect: (path: string) => void }) {
+  const names = shortNames(shown.files.map((f) => f.path));
   const busiest = shown.files
     .map((f) => ({ f, users: new Set((shown.usedBy.get(f.path) ?? []).map((l) => l.from)).size, uses: new Set((shown.uses.get(f.path) ?? []).map((l) => l.to)).size }))
     .filter((x) => x.f.layer !== 'helpers' && x.users + x.uses > 2)
@@ -116,7 +117,7 @@ export function StartHere({ shown, feature, onSelect }: { shown: Shown; feature:
             {busiest.map(({ f, users, uses }) => (
               <li key={f.path}>
                 <button type="button" onClick={() => onSelect(f.path)}>
-                  {f.name}
+                  {names.get(f.path)}
                 </button>
                 <span>
                   used by {users}, uses {count(uses, 'file')}

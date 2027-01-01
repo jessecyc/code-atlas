@@ -200,3 +200,14 @@ Each entry says what was decided, the alternatives considered, the trade-off, an
 - **Decision:** A file that runs in the browser is a screen or behind the screens. Any other file is placed by the first of these that applies: it starts the app, it answers addresses or commands, it asks an AI, most of its functions work with stored data, it contacts another service. Three or more users and hardly anything it uses itself make it a helper; the rest is logic. Names of folders and files only help where the code leaves it open, such as a folder of screens or of instructions for an AI. The page of the file says which reason applied.
 - **Why:** Folder names differ from project to project, and in code written by AI they often don't match what is inside. What a file does can be read.
 - **Trade-off:** A file that does everything (a whole app in one script) lands in one layer. That's worth seeing: it's how the project is built.
+
+## D-029 What was not found is said, not left out
+
+- **Decision:** A button stays in the list of features also when nothing behind it was found. If the way could not be followed to its end, the feature says where. An address without a caller is called "no caller found", not "unused". Different buttons are one feature only when they run the same code.
+- **Why:** On 22 projects, four of them published ones, the most harmful mistakes were silent ones: a button that was missing, or two that were shown as one. Somebody who changes code with an AI relies on this list being complete.
+- **Trade-off:** The list gets longer by buttons that only change the screen. They stand last, and the drawings and tables leave them out.
+
+## D-030 CI reads a project on the oldest Node.js that is promised
+
+- **Decision:** `scripts/smoke.mjs` starts CodeAtlas, reads the practice projects, asks for their pages and stops it. CI runs it with Node.js 22.13.0 and the current versions.
+- **Why:** On several supported versions CodeAtlas started, but could read no project: the thread that reads could not load TypeScript, and one query failed. Types and a build cannot show that.

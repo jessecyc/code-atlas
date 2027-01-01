@@ -95,7 +95,7 @@ The format of the database is `user_version` (6). Migrations run at start-up in 
 - **Every view is a URL:** the feature that is followed (`?feature=`), the chosen file (`?file=`, `?path=`), one feature (`?id=`), the version of the project (`?rev=`) and of a server written twice (`?v=`). `web/src/lib/nav.ts` maps targets to addresses; addresses of earlier versions redirect (`lib/oldAddresses.ts`).
 - **Drawings** are page elements in a CSS grid with measured lines (`features/blueprint/lines.tsx`, D-026). Below each is a table with the same information.
 - **Width:** the pages follow their own width, not that of the window, because Ask takes a part of it. On a phone a feature is one column.
-- **Words:** `web/src/lib/visibleText.test.ts` keeps internal words (levels, node, partial, inferred, …) out of the pages.
+- **Words:** `web/src/lib/visibleText.test.ts` (one of the tests the maintainer keeps, D-019) keeps internal words (levels, node, partial, inferred, …) out of the pages.
 
 ## 7. Performance notes (measured)
 

@@ -4,7 +4,7 @@
 
 | Requirement | Version | Why |
 |---|---|---|
-| Node.js | **≥ 22.13** (tested with 26.13.1; `.nvmrc` pins 26) | Server, build and tests. Uses the built-in `node:sqlite` module, so no native database driver needs compiling. |
+| Node.js | **≥ 22.13** (every change is tried with 22.13.0, 24 and 26; `.nvmrc` pins 26) | Server, build and tests. Uses the built-in `node:sqlite` module, so no native database driver needs compiling. |
 | npm | ≥ 10 (tested with 11.20) | Installs dependencies (npm workspaces) |
 | Python | **≥ 3.8**, optional (tested with 3.15) | Reads Python files completely, through the standard-library `ast` module. Without it, only names, imports and addresses are found in them, and the app says so. |
 | Browser | Current Chrome, Edge, Firefox or Safari | Web UI |
@@ -138,6 +138,8 @@ What happens then:
 | "This project is too large to read in one go" | Raise `CODEATLAS_ANALYSIS_MEMORY` (for example `8GB`), or add only one folder inside the project, or add files to skip. |
 | Not every file came in because a limit was reached | Files to skip, `.gitignore`, `.codeatlasignore` and build folders are applied *while* files are read, so leaving out large data or generated folders helps. Or raise the `CODEATLAS_MAX_*` limits above. |
 | *Database schema version … is newer than this CodeAtlas build supports* | An older CodeAtlas was started on the data of a newer one. Start the newer one, or see *Going back* above. |
+| *There is no room left on the disk …* | Make some room and try again. What was read before is still there. |
+| The starter says *The problem is the file in which CodeAtlas keeps your projects* | It is newer than this CodeAtlas, damaged, or may not be written to. The window says what to do in each case. Installing again does not help. |
 | *CodeAtlas has to upgrade its database … The copy could not be written* | Make room on the disk, or let CodeAtlas write to the data folder. Nothing was changed. |
 | `npm` fails in Windows PowerShell with *"running scripts is disabled on this system"* / 已停用指令碼執行 | PowerShell blocks `npm.ps1`. Type `npm.cmd` instead of `npm` (for example `npm.cmd start`), or use Command Prompt. No security setting has to change. |
 | Port 4317 in use | The starter picks the next free port by itself. With `npm start`, close the other program or set `CODEATLAS_PORT` in `.env`. |

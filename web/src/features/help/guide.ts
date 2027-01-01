@@ -45,7 +45,7 @@ export const WHAT_IS_READ: ReadingRow[] = [
     found:
       'Everything on the pages: the files and how they use each other, what you can press, the addresses, commands and timers, what the code reads, saves and contacts, and every step that can be followed.',
   },
-  { files: 'Web pages (HTML, Vue and Svelte)', found: 'The code inside them, the files they load, and their buttons and forms.' },
+  { files: 'Web pages (HTML, Vue and Svelte)', found: 'The code inside them, the files they load, their buttons and forms, and the server code that fills them in.' },
   {
     files: 'Lists of libraries and setup files, such as package.json, requirements.txt, Dockerfile and GitHub workflows',
     found: 'How it is started, and the names of the settings it expects. Values are never kept.',
@@ -58,6 +58,7 @@ export const WHAT_IS_READ: ReadingRow[] = [
 /** What no reading of the files can tell (shown in Help). */
 export const CANNOT_TELL: string[] = [
   'Which way the program takes when it runs. CodeAtlas reads the files and never starts them.',
+  'What a name stands for when the program decides that only while it runs. The page of a feature then says “What could not be followed”.',
   'What happens inside an outside service after it was asked.',
   'Whether everything works with your real data.',
 ];

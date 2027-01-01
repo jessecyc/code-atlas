@@ -44,7 +44,8 @@ shell. See [docs/installation.md](docs/installation.md).
 | `npm run build` | Build the web UI |
 | `npm run typecheck` | Type-check `shared`, `server`, `web` and `scripts` |
 | `npm run scan:secrets` | Secret scan of every committable file (see section 6) |
-| `npm run check` | typecheck + build + secret scan: **run this before every push** |
+| `npm run smoke` | Starts CodeAtlas with an empty data folder, reads the practice projects and stops it |
+| `npm run check` | typecheck + build + secret scan + smoke: **run this before every push** |
 
 ## 4. Trying out a change
 

@@ -610,3 +610,15 @@ No secret in any commit, and no known vulnerability in a dependency. Three weakn
 ### Known limits
 - On Windows, access to the database follows the folder that CodeAtlas is in.
 - For the owner to switch on in GitHub: private vulnerability reporting (SECURITY.md points to it), Dependabot alerts and security updates, a rule that protects `main`.
+
+### Review before the launch (same chat)
+> "conduct a thorough review and optimization from different points of view … ensure this one is good enough and market launch ready"
+
+**How it was done:** every page walked through in a browser (desktop, phone, dark, keyboard, screen-reader rules); 22 projects read and checked against their code, four of them published ones; failures provoked on purpose (full disk, damaged database, closed window, eight AI requests at once, old Node.js versions).
+
+- **What the pages say is right more often (D-029).** Stored data is followed through Prisma, Drizzle, Mongoose, Sequelize, TypeORM, Supabase, Firestore, Django and Flask-SQLAlchemy, and `path.open()` in Python. Buttons are no longer merged or dropped. Server pages and their forms, React contexts, server actions and router prefixes from other files are connected. Server-only files no longer count as running in the browser. What could not be followed is said. Analysis version 2.1.0: projects are read again when they are opened.
+- **Two faults that would have stopped people:** no project could be read on Node.js 22 before 22.22.3, 24 before 24.11.1 and 25.0 (D-030), and after one failed write (full disk) nothing could be saved until a restart.
+- **Reliability:** a job never stays "being read" after a storage error, a project is never stored without its job, closing the window puts everything away, old downloads are removed, every valid branch name can be imported, parallel AI requests keep to the monthly limit, and the starter gives fitting advice for data problems.
+- **Pages:** eight fixes from the walk through the screens; names of features are what stands on the button.
+- **Checks:** types, build, secret scan and the new `npm run smoke` on Node.js 22.13.0, 22.24, 24.0 and 26.0. 🟡 The maintainer's tests were not run. They may expect the former names of features, the group "Addresses no screen asks for", and `execArgv` of the thread.
+- **Known limits:** not tried on a real Mac or on Windows in this round. In languages other than JavaScript, TypeScript and Python there are still no steps. A single script of 3 MB with tens of thousands of event listeners takes minutes.

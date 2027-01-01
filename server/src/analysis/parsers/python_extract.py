@@ -36,6 +36,7 @@ MODEL_QUERY = QUERY_STEPS | {"count", "join", "outerjoin", "group_by", "having",
 CLASS_NAME = re.compile(r"^_?[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*$")
 PANDAS_READ = re.compile(r"^read_(csv|parquet|json|excel|sql|sql_query|sql_table|feather|pickle|table|html|xml|orc|hdf|fwf|ndjson|ipc|avro|delta)$")
 PANDAS_WRITE = re.compile(r"^(to|write)_(csv|parquet|json|excel|sql|feather|pickle|hdf|orc|xml|ndjson|ipc|avro|delta|database)$")
+FILE_MODE = re.compile(r"^(?=.*[rwax])[rwaxbt+]{1,3}$")
 STATUS_NAME = re.compile(r"HTTP_(\d{3})_")
 HTTP_CLIENTS = ("requests", "httpx", "httpx2")
 STDLIB = getattr(sys, "stdlib_module_names", frozenset())
@@ -2130,6 +2131,13 @@ class Extractor(object):
             write = bool(mode) and any(c in mode for c in "wax+")
             self.data("write" if write else "read", self.strval(a0), "open(" + (mode or "r") + ")", "open", node)
             return
+        if last == "open" and recv and callee not in ("io.open", "codecs.open", "os.open"):
+            # path.open("w", encoding="utf-8"): a mode or an encoding tells it from Image.open(file) and dialog.open()
+            mode = self.strval(a0) if a0 is not None else self.strval(kw(node, "mode"))
+            if (mode and FILE_MODE.match(mode)) or (a0 is None and kw(node, "encoding") is not None):
+                write = bool(mode) and any(c in mode for c in "wax+")
+                self.data("write" if write else "read", self.strval(node.func.value), "Path.open(" + (mode or "r") + ")", "open", node)
+                return
         if last in ("read_text", "read_bytes", "write_text", "write_bytes") and recv:
             self.path_call(node, last)
             return

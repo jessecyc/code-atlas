@@ -75,12 +75,17 @@ const A_FIELD = /^(field|text field|list) in /;
 const NEEDS_A_THING = /^(add|create|new|save|update|edit|change|delete|remove|submit|send|go|ok|yes|done|confirm|apply|search|load|open|show|view|x|×|✕|✖|[+\-–])$/i;
 const IN_PROGRESS = /(\.\.\.|…)$/;
 
+/** "Saving… / Save note": what stands on the button before it is pressed */
+function beforePress(label: string): string {
+  const texts = label.split(' / ');
+  const resting = texts.filter((t) => !IN_PROGRESS.test(t));
+  return texts.length === 2 && resting.length === 1 ? resting[0] : label; // "Sign up / Sign in" are two buttons in one
+}
+
 /** What people read on the control. What the server calls it is used when the control says too little by itself. */
 function titleOf(door: Door, address: Door | null): string {
   const answered = address && (address.labelFrom !== 'literal' || door.hidden === 'unlabelled') ? address.label : null;
-  // "Saving… / Save note": what stands there before it is pressed
-  const texts = firstLabel(door).split(' / ');
-  const text = texts.length === 2 ? (texts.find((t) => !IN_PROGRESS.test(t)) ?? texts[0]) : firstLabel(door);
+  const text = beforePress(firstLabel(door));
   const clear = door.hidden !== 'unlabelled' && !door.label.includes('…') && !NEEDS_A_THING.test(text.trim()) && /\p{L}{2}/u.test(text);
   return clear ? text : (answered ?? text);
 }
@@ -91,7 +96,7 @@ const labelsOf = (d: Door): Feature['triggers'] => (d.usedBy.length ? d.usedBy.m
 
 function source(door: Door, title: string, kind: Feature['kind'], triggers: Feature['triggers'], doors: Door[], about: string | null = null): FeatureSource {
   const unique = [...new Map(triggers.map((t) => [t.label, t])).values()];
-  return { door, feature: { id: door.id, title, about, kind, triggers: unique, files: [], effects: effectsOf(doors), open: [...new Map(doors.flatMap((d) => d.notFollowed).map((n) => [n.text, n])).values()] } };
+  return { door, feature: { id: door.id, title, about, kind, triggers: unique.map((t) => ({ ...t, label: beforePress(t.label) })), files: [], effects: effectsOf(doors), open: [...new Map(doors.flatMap((d) => d.notFollowed).map((n) => [n.text, n])).values()] } };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

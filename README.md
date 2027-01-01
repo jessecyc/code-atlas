@@ -205,6 +205,7 @@ The full details are in [Security and privacy](docs/security-privacy.md).
 | **The dots stopped, or the window seems frozen** | You probably clicked inside the window, which pauses it. Click it once more and press the `Esc` key. |
 | **"The download did not finish"** | Check your internet connection and start CodeAtlas again. On a work or school computer, the network may be blocking it; try from home. |
 | **"Preparing the pages failed"** or **"CodeAtlas could not start"** | Close the window and start CodeAtlas once more. It sets itself up again, and your projects are kept. |
+| **"The problem is the file in which CodeAtlas keeps your projects"** | Starting again won't help here. Read the lines below that sentence: they say what to do. Nothing was deleted. |
 | **Windows won't let you run the file at all** | Open the CodeAtlas folder, click once in the address bar at the top of the window, type `cmd` and press Enter. In the black window, type `node scripts\launch.mjs` and press Enter. |
 | **The browser says "can't reach this page"** | CodeAtlas isn't running, or the address is different today. Look at the text window: it shows the address to use. If the window is closed, start CodeAtlas again. |
 | **A line says some files could not be read** | Click it. It names the files and the reason. You can still use all the rest. |
