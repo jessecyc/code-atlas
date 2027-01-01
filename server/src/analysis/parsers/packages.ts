@@ -6,6 +6,7 @@ import type { SymbolInfo } from '@codeatlas/shared';
 import type { PackageOrigin } from './callers.js';
 import { returnTypeOf } from './common.js';
 import type { Linker, Unit } from './link.js';
+import { packageSpec } from './resolve.js';
 
 const MAX_DEPTH = 12;
 const CALL = '(...)';
@@ -47,7 +48,7 @@ export class PackageTracer {
       const b = u.link.bindings.get(parts.slice(0, k).join('.'));
       if (!b) continue;
       if (b.resolvedPath) return this.exported(u, parts.slice(0, Math.max(k, 2)).join('.'), depth) ?? this.exported(u, parts.slice(0, k).join('.'), depth);
-      return this.linker.isExternalSpec(u, b.specifier) ? { module: b.specifier, imported: b.imported, direct: true } : null;
+      return this.linker.isExternalSpec(u, b.specifier) ? { module: packageSpec(b.specifier), imported: b.imported, direct: true } : null;
     }
     return null;
   }

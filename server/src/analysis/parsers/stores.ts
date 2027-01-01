@@ -3,10 +3,10 @@
  * the import says to whom: `stripe.customers.create()` counts when `stripe` was made from the "stripe" package, in
  * whichever file of the project that happened.
  */
-import type { ParsedDataAccess, ParsedHttpCall } from '@codeatlas/shared';
+import type { ParsedDataAccess, ParsedHttpCall, SymbolInfo } from '@codeatlas/shared';
 import { resourceForServicePackage } from '../resources.js';
-import type { Project, ProjectFile } from './callers.js';
-import type { CallMeta, StoreSite } from './linkTypes.js';
+import type { PackageOrigin, Project, ProjectFile } from './callers.js';
+import type { CallMeta, FileLink, StoreSite } from './linkTypes.js';
 import { jsPackageName } from './resolve.js';
 
 const LIBRARY: Record<StoreSite['via'], RegExp> = {
@@ -61,16 +61,24 @@ const SUPABASE_PARTS = /\.(auth|storage|functions)\b|\.rpc$/;
 const FIREBASE_ASKS = /^(signIn(?!WithRedirectResult)\w+|signOut|createUser\w*|send\w+|update(Profile|Email|Password)|deleteUser|upload\w*|getDownloadURL|deleteObject|listAll|list|verifyIdToken|getUser\w*|setCustomUserClaims)$/;
 
 export function settleServices(project: Project): void {
+  // finding out where an object comes from takes time, and most projects ask only one or two services, if any
+  if (!project.files.some(({ pf, link }) => pf.imports.some((i) => serviceOfPackage(link, i.specifier)))) return;
   for (const file of project.files) {
     const { pf, link } = file;
     if (link.lang === 'other') continue;
     const found: ParsedHttpCall[] = [];
+    const origins = new Map<string, PackageOrigin | null>();
+    const originOf = (expr: string, scope: SymbolInfo | null): PackageOrigin | null => {
+      const key = `${scope?.id ?? ''} ${expr}`;
+      if (!origins.has(key)) origins.set(key, project.packageOf(link, expr, scope));
+      return origins.get(key) ?? null;
+    };
     for (const meta of link.calls) {
       const { callee, line } = meta.call;
       if (meta.external || meta.paramRoot || meta.call.resolvedSymbolId) continue;
       const name = callee.slice(callee.lastIndexOf('.') + 1);
       if (STAYS_HERE.test(name)) continue;
-      const service = serviceOf(project, file, meta, callee, name);
+      const service = serviceOf(link, originOf, meta, callee, name);
       if (!service) continue;
       meta.external = true;
       if (!found.some((h) => h.line === line && h.service === service)) found.push({ method: null, url: null, line, via: callee, fromSymbolId: meta.scope?.id ?? null, service });
@@ -79,13 +87,18 @@ export function settleServices(project: Project): void {
   }
 }
 
-function serviceOf(project: Project, file: ProjectFile, meta: CallMeta, callee: string, name: string): string | null {
+/** the outside service behind a package: "@sendgrid/mail", or "google.cloud.storage" in Python */
+function serviceOfPackage(link: FileLink, module: string): ReturnType<typeof resourceForServicePackage> {
+  const service = resourceForServicePackage(link.lang === 'js' ? (jsPackageName(module) ?? module) : module.split('.')[0]) ?? resourceForServicePackage(module);
+  return service?.kind === 'external' && !NOT_WORTH_A_STEP.has(service.id) ? service : null;
+}
+
+function serviceOf(link: FileLink, originOf: (expr: string, scope: SymbolInfo | null) => PackageOrigin | null, meta: CallMeta, callee: string, name: string): string | null {
   const member = callee.includes('.');
   // only names that lead to an import can belong to a package
-  const origin = project.packageOf(file.link, member ? callee.slice(0, callee.lastIndexOf('.')) : callee, meta.scope);
-  if (!origin) return null;
-  const service = resourceForServicePackage(file.link.lang === 'js' ? (jsPackageName(origin.module) ?? origin.module) : origin.module.split('.')[0]) ?? resourceForServicePackage(origin.module);
-  if (!service || service.kind !== 'external' || NOT_WORTH_A_STEP.has(service.id)) return null;
+  const origin = originOf(member ? callee.slice(0, callee.lastIndexOf('.')) : callee, meta.scope);
+  const service = origin && serviceOfPackage(link, origin.module);
+  if (!service) return null;
   if (service.id === 'ext:supabase') return SUPABASE_PARTS.test(callee) ? service.name : null;
   if (service.id === 'ext:firebase') return FIREBASE_ASKS.test(member ? name : origin.imported) ? service.name : null;
   if (!member) return null;

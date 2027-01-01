@@ -11,6 +11,8 @@ const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 const SERVER_ONLY_FILE = /^(?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*['"]use server['"]/;
 const BEFORE_EVERY_PAGE = /^(.*\/)?(middleware|instrumentation)\.[jt]s$/;
 const BROWSER_ONLY_FILE = /^(?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*['"]use client['"]/;
+/** code that Supabase runs, also what its functions share */
+const EDGE_FUNCTION = /(^|\/)supabase\/functions\//;
 /** packages that do not run in a browser */
 const SERVER_PACKAGE =
   /(?:from\s+|require\(\s*|import\s+)['"](?:node:[\w/]+|fs(?:\/promises)?|child_process|net|server-only|next\/(?:headers|server)|@prisma\/client|mongoose|mongodb|pg|mysql2?(?:\/promise)?|better-sqlite3|sqlite3?|postgres|ioredis|redis|express|fastify|koa|nodemailer|resend|stripe|bcrypt(?:js)?|jsonwebtoken|firebase-admin(?:\/[\w-]+)?|drizzle-orm\/(?!.*-core)[\w-]+)['"]/;
@@ -122,7 +124,7 @@ export function placeFiles(ix: CodeIndex, links: FileLink[], paths: string[]): M
 function serverFiles(ix: CodeIndex, links: FileLink[], paths: string[], routes: Map<string, number>): Set<string> {
   const plain = paths.filter((p) => /\.[cm]?[jt]s$/.test(p) && !BROWSER_ONLY_FILE.test(ix.headOf(p)));
   const actions = new Set(plain.filter((p) => SERVER_ONLY_FILE.test(ix.headOf(p))));
-  const found = new Set(plain.filter((p) => SERVER_PACKAGE.test(ix.headOf(p)) || routes.has(p) || (BEFORE_EVERY_PAGE.test(p) && /['"]next\/server['"]|NextResponse/.test(ix.headOf(p)))));
+  const found = new Set(plain.filter((p) => EDGE_FUNCTION.test(p) || SERVER_PACKAGE.test(ix.headOf(p)) || routes.has(p) || (BEFORE_EVERY_PAGE.test(p) && /['"]next\/server['"]|NextResponse/.test(ix.headOf(p)))));
   const couldBe = new Set(plain);
   // a set takes in what is added while it is walked through; a request to an address is no use of its file
   for (const p of found) for (const l of links) if (l.to === p && l.kind === 'uses' && couldBe.has(l.from)) found.add(l.from);

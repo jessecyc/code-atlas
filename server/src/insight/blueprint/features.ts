@@ -73,6 +73,8 @@ export function featuresOf(ix: CodeIndex, scope: RevisionScope, layers: Map<stri
 const A_FIELD = /^(field|text field|list) in /;
 /** words that need the rest of the screen: "Add" what? */
 const NEEDS_A_THING = /^(add|create|new|save|update|edit|change|delete|remove|submit|send|go|ok|yes|done|confirm|apply|search|load|open|show|view|x|×|✕|✖|[+\-–])$/i;
+/** of these, the ones that do say what is done: "Add" says more than "Notify", the name of a request that follows */
+const SAYS_WHAT = /^(add|create|new|save|update|edit|change|delete|remove|search|load)$/i;
 const IN_PROGRESS = /(\.\.\.|…)$/;
 
 /** "Saving… / Save note": what stands on the button before it is pressed */
@@ -87,7 +89,8 @@ function titleOf(door: Door, address: Door | null): string {
   const answered = address && (address.labelFrom !== 'literal' || door.hidden === 'unlabelled') ? address.label : null;
   const text = beforePress(firstLabel(door));
   const clear = door.hidden !== 'unlabelled' && !door.label.includes('…') && !NEEDS_A_THING.test(text.trim()) && /\p{L}{2}/u.test(text);
-  return clear ? text : (answered ?? text);
+  const better = answered && (/\s/.test(answered.trim()) || door.hidden === 'unlabelled' || !SAYS_WHAT.test(text.trim()));
+  return !clear && better ? answered : text;
 }
 
 const versionsOf = (door: Door, byId: Map<string, Door>): number => byId.get(mainAsk(door) ?? '')?.answeredBy.length ?? 1;
@@ -171,7 +174,7 @@ export function journeyOf(ix: CodeIndex, scope: RevisionScope, door: Door, versi
     const around = ix.functionAt(path, lineOf(s.ref!));
     if (around && kind !== 'answers') addRun(stop, ix.nameOf(around), around.startLine, around.doc ?? null, when);
     const text = s.text;
-    if (!stop.does.some((d) => d.kind === kind && d.text === text)) stop.does.push({ kind, text, when, ref: s.ref });
+    addDoes(stop, { kind, text, when, ref: s.ref });
   }
   return { stops: joined(stops), helpers: [...helpers] };
 }
@@ -188,9 +191,16 @@ function messengerOf(ix: CodeIndex, caller: SymbolInfo, line: string): SymbolInf
   return caller.calls.flatMap((id) => ix.symbols.get(id) ?? []).find((s) => s.path !== caller.path && called.has(s.name)) ?? null;
 }
 
+/** What is done on two ways through the code is told once, and without a condition: neither of the two is the whole truth. */
+function addDoes(stop: JourneyStop, done: JourneyStop['does'][number]): void {
+  const same = stop.does.find((d) => d.kind === done.kind && d.text === done.text);
+  if (!same) stop.does.push({ ...done });
+  else if (same.when !== done.when) same.when = null;
+}
+
 function addRun(stop: JourneyStop, name: string, line: number, doc: string | null, when: string | null): void {
   const known = stop.runs.find((r) => r.name === name && r.line === line);
-  if (known) known.when = known.when && when ? known.when : null;
+  if (known) known.when = known.when === when ? when : null;
   else stop.runs.push({ name, line, doc, when });
 }
 
@@ -206,7 +216,7 @@ function joined(stops: JourneyStop[]): JourneyStop[] {
     const last = out.at(-1);
     if (last && last.path === s.path) {
       for (const r of s.runs) addRun(last, r.name, r.line, r.doc, r.when);
-      for (const d of s.does) if (!last.does.some((x) => x.kind === d.kind && x.text === d.text)) last.does.push(d);
+      for (const d of s.does) addDoes(last, d);
     } else out.push(s);
   }
   return out;

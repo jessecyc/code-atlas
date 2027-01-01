@@ -77,6 +77,8 @@ export class AddressNames {
     if (!parts.length || path.startsWith('/^') || isCatchAll(path) || /\.\w{2,5}$/.test(path)) return null;
     const written = parts.filter((s) => !isParameter(s) && !/^(api|v\d+)$/i.test(s));
     if (!written.length) return null;
+    // Supabase: the address is the name that somebody gave to the function
+    if (path.startsWith('/functions/v1/') && parts.length === 3) return { label: sentence(splitWords(parts[2])), from: 'path-action', hint: 'named after the folder of the function' };
     const signIn = method === 'GET' ? undefined : SIGN_IN[parts[parts.length - 1].toLowerCase().replace(/[-_]/g, '')];
     if (signIn) return { label: signIn, from: 'path-action', hint: 'named after the last word of the address' };
     const address = { method, parts, written };

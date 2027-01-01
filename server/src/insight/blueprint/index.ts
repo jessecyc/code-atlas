@@ -74,7 +74,8 @@ function build(scope: RevisionScope, read: ReadFile): Built | null {
     services: ix.insight.facts.services.connects
       .map((c) => ({
         name: c.name,
-        ai: ix.insight.facts.ai.calls.some((x) => c.name.includes(x.provider)),
+        // asked through its library, or by a request to its address
+        ai: ix.insight.facts.ai.calls.some((x) => c.name.includes(x.provider)) || sources.some((s) => s.feature.effects.some((e) => e.kind === 'asks-ai' && c.name.includes(e.what))),
         usedBy: usesOf(ix, c.proof.filter((p) => p.how === 'request' || p.how === 'library').map((p) => p.ref), inApp),
       }))
       .filter((c) => c.usedBy.length),

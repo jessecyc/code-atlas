@@ -5,6 +5,7 @@
  */
 import ts from 'typescript';
 import type { StoreSite } from './linkTypes.js';
+import { packageSpec } from './resolve.js';
 import type { JsExtractor } from './typescript.js';
 import { exprPath, literalText, unwrap, type Scope } from './tsUtil.js';
 
@@ -118,7 +119,7 @@ export class JsStores {
   private firebaseFunction(node: ts.CallExpression): Found[] {
     const ex = unwrap(node.expression);
     const binding = ts.isIdentifier(ex) ? this.x.link.bindings.get(ex.text) : undefined;
-    if (!binding || !FIREBASE_STORE.test(binding.specifier)) return [];
+    if (!binding || !FIREBASE_STORE.test(packageSpec(binding.specifier))) return [];
     const operation = binding.imported;
     const kind = FIREBASE_WRITE.test(operation) ? 'write' : FIREBASE_READ.test(operation) ? 'read' : null;
     return kind ? [{ kind, target: this.collectionOf(node.arguments[0]), operation, via: 'firestore', client: '', sure: true }] : [];
@@ -133,7 +134,7 @@ export class JsStores {
     const callee = unwrap(e.expression);
     if (ts.isIdentifier(callee)) {
       const binding = this.x.link.bindings.get(callee.text);
-      if (!binding || !FIREBASE_STORE.test(binding.specifier) || !COLLECTION.test(binding.imported)) return null;
+      if (!binding || !FIREBASE_STORE.test(packageSpec(binding.specifier)) || !COLLECTION.test(binding.imported)) return null;
       const named = e.arguments.map((a) => literalText(a)).find((t) => t !== null);
       return named?.split('/')[0] ?? this.collectionOf(e.arguments[0]);
     }

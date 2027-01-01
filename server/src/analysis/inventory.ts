@@ -50,6 +50,12 @@ export function isFolderEntry(f: { path: string }): boolean {
 /** Exclusion reasons that mean "secret-bearing" (counted in the secrets issue). */
 export const SECRET_REASONS: ReadonlySet<string> = new Set(['secret-file', 'secret-content']);
 
+/**
+ * A short file that a tool wrote is still a part of how the app works: Lovable puts "automatically generated" over the
+ * lines that connect an app to its database. What is set aside is the bulk that nobody reads.
+ */
+const SHORT_FILE = 60;
+
 /** Classes whose content may carry a generated-file header. */
 const GENERATED_CANDIDATES: ReadonlySet<FileClass> = new Set(['source', 'test', 'schema', 'config', 'other']);
 
@@ -130,7 +136,7 @@ function inventoryOne(raw: RawFile, ctx: Context): InventoryFile {
   entry.redactions = redacted.count;
   entry.sha = sha256Hex(content);
   entry.lines = countLines(text);
-  if (GENERATED_CANDIDATES.has(fileClass) && hasGeneratedHeader(text)) entry.fileClass = 'generated';
+  if (GENERATED_CANDIDATES.has(fileClass) && entry.lines > SHORT_FILE && hasGeneratedHeader(text)) entry.fileClass = 'generated';
   return entry;
 }
 

@@ -13,7 +13,7 @@ export interface Server {
 }
 
 const FRAMEWORK_NAMES: Record<string, string> = {
-  express: 'Express', fastify: 'Fastify', koa: 'Koa', hono: 'Hono', next: 'Next.js', nest: 'NestJS', flask: 'Flask', fastapi: 'FastAPI', starlette: 'Starlette', django: 'Django', aiohttp: 'aiohttp',
+  express: 'Express', fastify: 'Fastify', koa: 'Koa', hono: 'Hono', next: 'Next.js', nest: 'NestJS', flask: 'Flask', fastapi: 'FastAPI', starlette: 'Starlette', django: 'Django', aiohttp: 'aiohttp', supabase: 'Supabase functions',
 };
 
 /** answers whatever nothing else answers: `*`, `/{rest:path}`, `/^\/(?!api).*` (a pattern without "anything" is an address) */

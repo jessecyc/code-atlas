@@ -34,6 +34,9 @@ Tiers:
 - **Database detection needs positive evidence.** For example, Mongoose models must come from `mongoose.model()`; array methods such as `find` on ordinary arrays are never data access.
 - **Tables are followed by the name the code uses:** SQL, Prisma, Drizzle, Mongoose, the MongoDB driver, Sequelize, TypeORM, Supabase and Firestore in JavaScript and TypeScript; SQL, SQLAlchemy, Flask-SQLAlchemy and the Django ORM (with model forms) in Python. A table whose name is decided while the program runs is shown as "data chosen while it runs".
 - **Handlers are followed through** React contexts (`const { login } = useAuth()`), custom hooks that return functions, form hooks (`useFormState`, `useActionState`) and server actions.
+- **Supabase functions** (`supabase/functions/<name>/`, started with `Deno.serve()` or `serve()`) are addresses, and `supabase.functions.invoke('<name>')` or a request to `/functions/v1/<name>` leads to them.
+- **Packages imported from a web address** count as the package: esm.sh, Skypack, unpkg, jsDelivr, `deno.land/x`, `npm:` and `jsr:` of Deno, and the Firebase files of gstatic.com.
+- **Generated files** are set aside when their first lines say so and they have more than 60 lines. Shorter ones, such as the one that connects an app to its database, are read.
 - **Buttons are one feature when they run the same code.** Different buttons with the same effect stay apart. Buttons for which no saving, request or AI was found are listed as *Other buttons*.
 - **Gaps are said:** when the code behind a button, or a call on its way, was not found, the feature lists it under *What could not be followed*.
 - **Calls on builtin or external receivers** (`this.entries = new Map()`, a redis client) are never bound to project functions by name.

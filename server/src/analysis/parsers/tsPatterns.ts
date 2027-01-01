@@ -44,6 +44,8 @@ interface Origin {
   via?: string;
 }
 
+/** where Supabase answers for a function: https://<project>.supabase.co/functions/v1/<name> */
+const EDGE_ADDRESS = '/functions/v1';
 /** a router that is exported without a name */
 const DEFAULT_ROUTER = '(default)';
 /** what a router hands back when these are called is the router itself */
@@ -388,6 +390,7 @@ export class JsPatterns {
   onCall(node: ts.CallExpression, callee: string, scope: Scope): void {
     const ex = unwrap(node.expression);
     this.stores.onCall(node, callee, scope);
+    this.edgeFunction(node, callee, scope);
     if (ts.isPropertyAccessExpression(ex)) {
       const method = ex.name.text;
       const recv = ex.expression;
@@ -928,6 +931,21 @@ export class JsPatterns {
   // -------------------------------------------------------------------------
   // HTTP clients
   // -------------------------------------------------------------------------
+
+  /**
+   * A Supabase function: the folder gives the address, `Deno.serve(handler)` (formerly `serve(handler)`) the code.
+   * A screen starts it with `supabase.functions.invoke('name')`. In many apps made with AI, these hold the calls to the AI.
+   */
+  private edgeFunction(node: ts.CallExpression, callee: string, scope: Scope): void {
+    if (callee.endsWith('.functions.invoke')) {
+      this.pushHttp('supabase', node, scope, { url: node.arguments[0], method: 'POST', base: EDGE_ADDRESS });
+      return;
+    }
+    const name = /(?:^|\/)supabase\/functions\/([^_/][^/]*)\/[^/]+\.[jt]sx?$/.exec(this.x.path)?.[1];
+    const handlers = node.arguments.filter((a) => !/\.fetch$/.test(exprPath(unwrap(a)))); // `Deno.serve(app.fetch)`: the app has its own addresses
+    if (!name || !handlers.length || !(callee === 'Deno.serve' || (callee === 'serve' && /deno\.land\/std|@std\/http/.test(this.x.link.bindings.get('serve')?.specifier ?? '')))) return;
+    this.addRoute(node, 'all', `${EDGE_ADDRESS}/${name}`, handlers, { framework: 'supabase', root: DEFAULT_ROUTER }, scope);
+  }
 
   private httpMember(node: ts.CallExpression, callee: string, method: string, recv: ts.Expression, scope: Scope): void {
     const root = rootIdent(recv);
