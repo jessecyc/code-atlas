@@ -31,7 +31,7 @@ import type { BetaMessage, MessageCreateParamsNonStreaming } from '@anthropic-ai
 import type { z } from 'zod';
 import type { AiClient, AiRequest, AiResult, AiRuntimeSettings, AiUsageRecord } from './index.js';
 import { AiUnavailableError, type AiErrorDetail, type AiUnavailableReason } from './errors.js';
-import { DEFAULT_MODEL_ID, estimateCostUsd } from './pricing.js';
+import { DEFAULT_MODEL_ID, estimateCostUsd, estimateTokens } from './pricing.js';
 import { SAFETY_PREAMBLE, scrubSecrets } from './prompts.js';
 
 /** Generous default: adaptive thinking consumes part of max_tokens before the JSON answer is written. */
@@ -51,8 +51,14 @@ export const SDK_MAX_RETRIES = 2;
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** Minimal transport seam: the real SDK in production, a fake object in tests (no network). */
+export interface RequestOptions {
+  signal?: AbortSignal;
+  /** told what had arrived when an answer was stopped before its end */
+  onStopped?: (partial: BetaMessage) => void;
+}
+
 export interface MessagesTransport {
-  create(params: MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<BetaMessage>;
+  create(params: MessageCreateParamsNonStreaming, options?: RequestOptions): Promise<BetaMessage>;
 }
 
 /** largest delay timers accept (2^31 - 1 ms, about 24.8 days); larger values would fire immediately */
@@ -93,9 +99,13 @@ export function createSdkTransport(settings: Pick<AiRuntimeSettings, 'apiKey' | 
         if (outer.aborted) ctrl.abort();
         else outer.addEventListener('abort', onAbort, { once: true });
       }
+      let stream: ReturnType<typeof client.beta.messages.stream> | null = null;
       try {
-        return await client.beta.messages.stream(params, { signal: ctrl.signal }).finalMessage();
+        stream = client.beta.messages.stream(params, { signal: ctrl.signal });
+        return await stream.finalMessage();
       } catch (e) {
+        // what was written until then is billed, although nobody reads it
+        if (ctrl.signal.aborted && stream?.currentMessage) options?.onStopped?.(withWrittenTokens(stream.currentMessage));
         if (timedOut && !outer?.aborted) {
           throw new AiUnavailableError('timeout', 'The AI answer took too long and was stopped. Try again, or ask a narrower question.', {
             code: 'timeout',
@@ -110,6 +120,12 @@ export function createSdkTransport(settings: Pick<AiRuntimeSettings, 'apiKey' | 
       }
     },
   };
+}
+
+/** The provider tells the number of written tokens only at the end of an answer, so it is estimated for one that was stopped. */
+function withWrittenTokens(message: BetaMessage): BetaMessage {
+  const written = estimateTokens(message.content.map((c) => ('text' in c && c.text) || ('thinking' in c && c.thinking) || '').join(''));
+  return { ...message, usage: { ...message.usage, output_tokens: Math.max(message.usage.output_tokens, written) } };
 }
 
 // ------------------------------------------------------------------------------------------ request
@@ -546,6 +562,18 @@ export function stopReasonError(msg: Pick<BetaMessage, 'stop_reason' | 'stop_det
 
 // ------------------------------------------------------------------------------------------ client
 
+/** Alone it would be allowed, together with the answers that are being written it could pass the limit. */
+export function tooManyForTheCap(): AiUnavailableError {
+  const summary = 'Another AI answer is being written, and both together could pass your monthly AI limit.';
+  const recovery = 'Wait until the other answer is there, then try again.';
+  return new AiUnavailableError('spend-cap', `${summary} ${recovery}`, { code: 'spend_cap_busy', summary, recovery });
+}
+
+/** The most that a request can cost, before it is sent. */
+export function highestCostUsd(params: MessageCreateParamsNonStreaming): number {
+  return estimateCostUsd(params.model, { inputTokens: estimateTokens(JSON.stringify([params.system, params.messages])), outputTokens: params.max_tokens });
+}
+
 export class AnthropicAiClient implements AiClient {
   readonly model: string;
   /** estimated spend by this client instance (added to the month's spend for the cap check) */
@@ -583,7 +611,7 @@ export class AnthropicAiClient implements AiClient {
 
     let msg: BetaMessage;
     try {
-      msg = await this.transport.create(params, req.signal ? { signal: req.signal } : undefined);
+      msg = await this.transport.create(params, { signal: req.signal, onStopped: (partial) => void this.recordUsage(req, partial) });
     } catch (e) {
       throw mapProviderError(e, { model: this.model });
     }

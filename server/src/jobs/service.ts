@@ -18,25 +18,40 @@ export function jobView(app: AppContext, job: JobRow): AnalysisJob {
   return running ? { ...view, message: `Waiting for "${running.name}" to finish` } : view;
 }
 
-export function createSourceJob(
-  app: AppContext,
-  project: Project,
-  source: ProjectSource,
-  opts: { refresh: boolean; uploadDir?: string | null; jobId?: string; retryOf?: string | null },
-): JobRow {
-  const job = app.repos.db.tx(() => {
-    const j = app.repos.jobs.create({
-      id: opts.jobId,
-      projectId: project.id,
-      kind: opts.refresh ? 'refresh' : 'import',
-      params: { type: 'source', source, uploadDir: opts.uploadDir ?? null, refresh: opts.refresh },
-      message: WAITING,
-      retryOf: opts.retryOf ?? null,
-    });
-    app.repos.projects.update(project.id, { latestJobId: j.id, status: 'queued' });
-    return j;
-  });
+interface SourceJobOptions {
+  refresh: boolean;
+  uploadDir?: string | null;
+  jobId?: string;
+  retryOf?: string | null;
+}
+
+export function createSourceJob(app: AppContext, project: Project, source: ProjectSource, opts: SourceJobOptions): JobRow {
+  const job = app.repos.db.tx(() => addSourceJob(app, project.id, source, opts));
   app.runner.enqueue(job.id, project.id);
+  return job;
+}
+
+/** A new project together with the job that reads it: there is never one without the other. */
+export function createProject(app: AppContext, input: Omit<Parameters<AppContext['repos']['projects']['create']>[0], 'status'>, opts: { jobId: string; uploadDir?: string }): { project: Project; job: JobRow } {
+  const made = app.repos.db.tx(() => {
+    const { id } = app.repos.projects.create({ ...input, status: 'queued' });
+    const job = addSourceJob(app, id, input.source, { refresh: false, ...opts });
+    return { project: app.repos.projects.get(id)!, job };
+  });
+  app.runner.enqueue(made.job.id, made.project.id);
+  return made;
+}
+
+function addSourceJob(app: AppContext, projectId: string, source: ProjectSource, opts: SourceJobOptions): JobRow {
+  const job = app.repos.jobs.create({
+    id: opts.jobId,
+    projectId,
+    kind: opts.refresh ? 'refresh' : 'import',
+    params: { type: 'source', source, uploadDir: opts.uploadDir ?? null, refresh: opts.refresh },
+    message: WAITING,
+    retryOf: opts.retryOf ?? null,
+  });
+  app.repos.projects.update(projectId, { latestJobId: job.id, status: 'queued' });
   return job;
 }
 

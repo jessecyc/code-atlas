@@ -6,6 +6,7 @@
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ApiError } from '@codeatlas/shared';
 import { z } from 'zod';
+import { DISK_FULL, isDiskFull } from '../disk-full.js';
 import { ImportError } from '../import/index.js';
 
 export class ApiHttpError extends Error {
@@ -101,6 +102,7 @@ export function registerErrorHandling(app: FastifyInstance): void {
     if (fe.statusCode && fe.statusCode >= 400 && fe.statusCode < 500) {
       return reply.status(fe.statusCode).send(errorBody(code ? code.toLowerCase() : 'bad_request', fe.message.slice(0, 300)));
     }
+    if (isDiskFull(err)) return reply.status(507).send(errorBody(DISK_FULL.code, DISK_FULL.message, DISK_FULL.recovery));
     req.log.error({ err: { name: err.name, code, message: String(err.message ?? '').slice(0, 200) }, route: req.routeOptions?.url }, 'unhandled error');
     return reply
       .status(500)

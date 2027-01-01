@@ -30,6 +30,7 @@ import * as util from 'node:util'; // namespace import: parseEnv is missing in N
 export const MIN_NODE = [22, 13];
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_PORT = 4317;
+const DEFAULT_HOST = '127.0.0.1';
 /** what a finished install must contain; a stamp without them is not trusted */
 const TSX = path.join('node_modules', 'tsx', 'dist', 'cli.mjs');
 const VITE = path.join('node_modules', 'vite', 'bin', 'vite.js');
@@ -55,20 +56,28 @@ function readText(file) {
   }
 }
 
-/**
- * Port to try first: the environment wins over the .env file, and the file is read with the parser the server
- * uses. The starter then hands its choice to the server, so the two can never disagree.
- */
-export function readPort(env, envFileText) {
-  let fromFile;
+/** A setting as the server will see it: the environment wins over the .env file, which is read with the same parser. */
+function readSetting(name, env, envFileText) {
   try {
-    fromFile = util.parseEnv((envFileText ?? '').replace(/^\uFEFF/, '')).CODEATLAS_PORT;
+    return env[name] || util.parseEnv((envFileText ?? '').replace(/^\uFEFF/, ''))[name];
   } catch {
-    /* an unreadable .env: the server reports it */
+    return env[name]; // an unreadable .env: the server reports it
   }
-  const port = Number(env.CODEATLAS_PORT || fromFile || DEFAULT_PORT);
+}
+
+/** Port to try first. The starter then hands its choice to the server, so the two can never disagree. */
+export function readPort(env, envFileText) {
+  const port = Number(readSetting('CODEATLAS_PORT', env, envFileText) || DEFAULT_PORT);
   return Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_PORT;
 }
+
+/** Where CodeAtlas answers on this computer. A server that listens everywhere also answers on the usual address. */
+export function readHost(env, envFileText) {
+  const host = readSetting('CODEATLAS_HOST', env, envFileText)?.trim() || DEFAULT_HOST;
+  return host === '0.0.0.0' || host === '::' ? DEFAULT_HOST : host;
+}
+
+const addressOf = (host, port) => `http://${host.includes(':') ? `[${host}]` : host}:${port}`;
 
 /**
  * Turn one server output line into something worth showing, or null to hide it.
@@ -147,7 +156,7 @@ export function needsBuild(root) {
  * 'busy' connected, but no answer in time (CodeAtlas does that while analysing a very large project) ·
  * 'other' a different program.
  */
-export function probe(port, id, timeoutMs = 2000) {
+export function probe(port, id, timeoutMs = 2000, host = DEFAULT_HOST) {
   return new Promise((resolve) => {
     let connected = false;
     const finish = (answer) => {
@@ -156,7 +165,7 @@ export function probe(port, id, timeoutMs = 2000) {
       req.destroy();
     };
     const timer = setTimeout(() => finish(connected ? 'busy' : 'free'), timeoutMs);
-    const req = http.get({ host: '127.0.0.1', port, path: '/api/health', agent: false }, (res) => {
+    const req = http.get({ host, port, path: '/api/health', agent: false }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (c) => {
@@ -181,21 +190,21 @@ export function probe(port, id, timeoutMs = 2000) {
 }
 
 /** A port can look free and still be refused (Windows reserves ranges), so try to use it. */
-function canListen(port) {
+function canListen(port, host) {
   return new Promise((resolve) => {
     const s = net.createServer();
     s.once('error', () => resolve(false));
-    s.listen({ port, host: '127.0.0.1' }, () => s.close(() => resolve(true)));
+    s.listen({ port, host }, () => s.close(() => resolve(true)));
   });
 }
 
 /** First usable port from `first` on, or what to tell the user instead. */
-export async function choosePort(first, id) {
+export async function choosePort(first, id, host = DEFAULT_HOST) {
   for (let port = first; port < Math.min(first + 20, 65536); port++) {
-    const who = await probe(port, id);
+    const who = await probe(port, id, undefined, host);
     if (who === 'ours' || who === 'other-copy') return { port, who };
     if (who === 'busy' && port === first) return { port, who };
-    if (who === 'free' && (await canListen(port))) return { port, who };
+    if (who === 'free' && (await canListen(port, host))) return { port, who };
   }
   return { port: first, who: 'none-free' };
 }
@@ -298,6 +307,18 @@ function sayWhatNext() {
   say('under "Help, it didn\'t work".');
 }
 
+/** The database is newer, damaged, or may not be written to (server/src/db/database.ts). Setting up again changes nothing there. */
+const DATA_PROBLEM = /failed to start: .*(database|readonly|SQLITE|unable to open|EACCES|EPERM|EROFS|ENOSPC|disk (is )?full)/i;
+
+function sayAboutData() {
+  say('\nThe problem is the file in which CodeAtlas keeps your projects, not CodeAtlas itself. Nothing was deleted.');
+  say('  - If it says that the database is newer: use the newer CodeAtlas that you had before.');
+  say('  - If it says that it cannot be written or opened: make room on the disk, or let your account write to the folder.');
+  say('  - If it says that it is damaged or not a database: move the folder "data" somewhere else and start again.');
+  say('    CodeAtlas then begins empty, and you can add your projects again.');
+  say('The README says how to get help, under "Help, it didn\'t work".');
+}
+
 async function install() {
   say('\nStep 1 of 3: downloading the parts CodeAtlas needs.');
   say('This happens the first time, and again after an update or a move. It can take a few minutes.');
@@ -368,7 +389,7 @@ async function main() {
   const claim = await claimFolder(id);
   if (!claim.owner) {
     if (claim.state?.phase === 'ready') {
-      const url = `http://127.0.0.1:${claim.state.port}`;
+      const url = addressOf(claim.state.host ?? DEFAULT_HOST, claim.state.port);
       say(`\nCodeAtlas is already running. Opening ${url}`);
       openBrowser(url);
       return 0;
@@ -379,9 +400,11 @@ async function main() {
     return 1;
   }
 
-  const wanted = readPort(process.env, readText(path.join(ROOT, '.env')));
-  const { port, who } = await choosePort(wanted, id);
-  const url = `http://127.0.0.1:${port}`;
+  const envFile = readText(path.join(ROOT, '.env'));
+  const host = readHost(process.env, envFile);
+  const wanted = readPort(process.env, envFile);
+  const { port, who } = await choosePort(wanted, id, host);
+  const url = addressOf(host, port);
   if (who === 'ours') {
     say(`\nCodeAtlas is already running. Opening ${url}`);
     openBrowser(url);
@@ -417,16 +440,21 @@ async function main() {
     server.on('close', (c) => resolve(c ?? 0));
   }).then((c) => (code = c));
   let stopping = false;
-  for (const signal of ['SIGINT', 'SIGTERM']) {
+  // SIGHUP: the window was closed, and nothing can be written to it any more. Stay until the server has put everything away.
+  process.stdout.on('error', () => undefined);
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => {
       stopping = true;
-      server.kill(signal);
+      // Windows tells every program of the window itself; passing it on would end the server at once, in the middle of its work
+      if (process.platform !== 'win32') server.kill(signal);
     });
   }
   let damaged = false;
+  let aboutData = false;
   for (const stream of [server.stdout, server.stderr]) {
     readline.createInterface({ input: stream }).on('line', (line) => {
       if (/ERR_MODULE_NOT_FOUND|Cannot find (module|package)/.test(line)) damaged = true;
+      if (DATA_PROBLEM.test(line)) aboutData = true;
       const shown = friendlyLogLine(line);
       if (shown) say(shown);
     });
@@ -436,12 +464,13 @@ async function main() {
   const deadline = Date.now() + 60_000;
   while (!ready && code === null && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 300));
-    ready = (await probe(port, id)) === 'ours' && code === null;
+    ready = (await probe(port, id, undefined, host)) === 'ours' && code === null;
   }
 
   if (ready) {
     claim.state.phase = 'ready';
     claim.state.port = port;
+    claim.state.host = host;
     say('\n  CodeAtlas is ready.');
     if (port !== wanted) say('  (Another program is using its usual address, so this time it has a different one.)');
     say(`  It should open in your browser. If not, type this address there:  ${url}`);
@@ -450,6 +479,7 @@ async function main() {
   } else if (code === null) {
     claim.state.phase = 'ready';
     claim.state.port = port;
+    claim.state.host = host;
     say(`\nCodeAtlas is taking unusually long to start. Try opening ${url} in your browser in a minute.`);
   }
 
@@ -460,7 +490,8 @@ async function main() {
   }
   say(ready ? '\nCodeAtlas stopped unexpectedly.' : '\nCodeAtlas could not start.');
   if (damaged) forget(INSTALL_STAMP);
-  if (damaged || !ready) sayWhatNext();
+  if (aboutData && !ready) sayAboutData();
+  else if (damaged || !ready) sayWhatNext();
   else say('Start it again. Your projects are kept.');
   return code || 1;
 }

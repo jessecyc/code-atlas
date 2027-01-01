@@ -21,7 +21,7 @@ import type { AiAccessInfo, AiSettings, AiTestResponse, AppSettings, GitHubAcces
 import { APP_VERSION } from '@codeatlas/shared';
 import { aiBlockReason, createAiClientWithTransport, type AiClient, type AiRuntimeSettings, type AiUsageRecord } from '../ai/index.js';
 import { describeAccess, lastingProblem, type ProviderProblem } from '../ai/access.js';
-import { createSdkTransport, mapProviderError, type MessagesTransport } from '../ai/anthropic.js';
+import { createSdkTransport, highestCostUsd, mapProviderError, tooManyForTheCap, type MessagesTransport } from '../ai/anthropic.js';
 import { testAiConnection } from '../ai/connection.js';
 import type { Repos } from '../db/index.js';
 import { nowIso } from '../db/index.js';
@@ -288,11 +288,19 @@ export class SettingsService {
     return testAiConnection(rt, transport, (u) => this.recordUsage(u), { signal });
   }
 
+  /** the most that the requests running right now can cost */
+  private runningUsd = 0;
+
   /** The provider transport for `rt`, remembering what Anthropic objects to and forgetting it after a success. */
   private watchedTransport(rt: AiRuntimeSettings): MessagesTransport {
     const inner = this.aiTransportFactory(rt);
     return {
       create: async (params, options) => {
+        // What the other answers that are being written will cost is not known yet: each counts with the most it can be.
+        const { monthlySpendCapUsd: cap, monthSpendUsd } = this.runtime();
+        const cost = highestCostUsd(params);
+        if (cap !== null && this.runningUsd > 0 && monthSpendUsd + this.runningUsd + cost > cap) throw tooManyForTheCap();
+        this.runningUsd += cost;
         try {
           const message = await inner.create(params, options);
           this.forgetProblem();
@@ -300,6 +308,8 @@ export class SettingsService {
         } catch (e) {
           this.rememberProblem(rt, e);
           throw e;
+        } finally {
+          this.runningUsd -= cost;
         }
       },
     };

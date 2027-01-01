@@ -17,6 +17,7 @@ import fastifyStatic from '@fastify/static';
 import { config, configWarnings, dotEnv, type ImportLimits } from './config.js';
 import { createRepos, nowIso, openDatabase } from './db/index.js';
 import { createJobExecutor } from './jobs/analyze.js';
+import { removeOldDownloads } from './import/downloads.js';
 import { inProcess, inThread } from './jobs/analysis-thread.js';
 import { JobRunner } from './jobs/runner.js';
 import { cleanUpAfterRestart } from './jobs/service.js';
@@ -112,6 +113,7 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
     );
   }
 
+  await removeOldDownloads();
   const recovered = await cleanUpAfterRestart(ctx);
   if (recovered) app.log.warn({ count: recovered }, 'marked interrupted analysis jobs as failed (retry available)');
   try {
@@ -211,6 +213,10 @@ export async function assertPortFree(host: string, port: number): Promise<void> 
   });
 }
 
+/** time for answers that are being sent when CodeAtlas is stopped, and for everything that has to be put away */
+const LAST_ANSWERS_MS = 1000;
+const CLOSE_WITHIN_MS = 5000;
+
 export async function start(): Promise<FastifyInstance> {
   await assertPortFree(config.host, config.port);
   const app = await buildApp({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
@@ -226,14 +232,17 @@ export async function start(): Promise<FastifyInstance> {
     if (closing) return;
     closing = true;
     app.log.info({ signal }, 'shutting down');
+    // An answer that is still being made (AI can take minutes) must not keep CodeAtlas open.
+    setTimeout(() => app.server.closeAllConnections(), LAST_ANSWERS_MS).unref();
+    setTimeout(() => process.exit(0), CLOSE_WITHIN_MS).unref();
     try {
       await app.close();
     } finally {
       process.exit(0);
     }
   };
-  process.once('SIGINT', () => void shutdown('SIGINT'));
-  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+  // SIGHUP: the window was closed. All of them can arrive twice: from the terminal, and passed on by the starter.
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => void shutdown(signal));
   await app.listen({ host: app.codeatlas.opts.host, port: app.codeatlas.opts.port });
   app.log.info(
     { url: `http://${app.codeatlas.opts.host.includes(':') ? `[${app.codeatlas.opts.host}]` : app.codeatlas.opts.host}:${app.codeatlas.opts.port}`, dataDir: app.codeatlas.opts.dataDir },

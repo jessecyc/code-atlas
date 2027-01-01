@@ -70,14 +70,14 @@ export class Db {
     const depth = this.txDepth;
     const sp = `sp_${depth}`;
     this.raw.exec(depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`);
-    this.txDepth++;
+    this.txDepth = depth + 1;
     try {
       const out = fn();
-      this.txDepth--;
       this.raw.exec(depth === 0 ? 'COMMIT' : `RELEASE ${sp}`);
+      this.txDepth = depth;
       return out;
     } catch (err) {
-      this.txDepth--;
+      this.txDepth = depth; // COMMIT itself can fail, for example when the disk is full
       try {
         this.raw.exec(depth === 0 ? 'ROLLBACK' : `ROLLBACK TO ${sp}; RELEASE ${sp}`);
       } catch {

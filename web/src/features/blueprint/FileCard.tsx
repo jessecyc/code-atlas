@@ -11,7 +11,7 @@ import { callText, shortNames } from './names';
 
 export function FileCard({ file, data, shown, version, urls, onSelect }: { file: BlueprintFile; data: BlueprintResponse; shown: Shown; version: number; urls: Urls; onSelect: (path: string | null) => void }) {
   const names = shortNames(shown.files.map((f) => f.path));
-  const features = data.features.filter((f) => f.kind !== 'load' && filesOf(f, version).includes(file.path));
+  const features = data.features.filter((f) => f.kind !== 'load' && f.kind !== 'display' && filesOf(f, version).includes(file.path));
   return (
     <aside className="bp-side is-file" aria-label={file.name}>
       <div className="bp-side-top">

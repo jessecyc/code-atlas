@@ -25,6 +25,8 @@ export interface ImportState {
   /** back to the form: the attempt is removed, what was filled in stays */
   discard: () => void;
   discarding: boolean;
+  /** the attempt could not be removed, so it is still in the library */
+  discardError: unknown;
   refetchJob: () => void;
 }
 
@@ -53,11 +55,11 @@ export function useImport(): ImportState {
   });
   const remove = useMutation({
     mutationFn: (projectId: string) => deleteJson(api.project(projectId)),
-    onSettled: () => {
+    onSuccess: () => {
       setAnswer(null);
       send.reset();
-      void qc.invalidateQueries({ queryKey: ['projects'] });
     },
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['projects'] }),
   });
 
   const projectId = answer?.project.id ?? '';
@@ -85,6 +87,7 @@ export function useImport(): ImportState {
     retried: setAnswer,
     discard: () => projectId && remove.mutate(projectId),
     discarding: remove.isPending,
+    discardError: remove.error,
     refetchJob: () => void job.refetch(),
   };
 }

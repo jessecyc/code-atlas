@@ -127,11 +127,10 @@ export class WorkspaceRepo {
   /** every part, connection and path that the user's saved places, notes, reports and own names point at */
   savedTargets(projectId: string): NavTarget[] {
     const rows = this.db.all<{ target: string | null }>(
-      `SELECT target_json AS target FROM bookmarks WHERE workspace_id = ?1 AND project_id = ?2
-       UNION SELECT target_json FROM notes WHERE workspace_id = ?1 AND project_id = ?2
-       UNION SELECT target_json FROM feedback WHERE workspace_id = ?1 AND project_id = ?2`,
-      this.ws,
-      projectId,
+      `SELECT target_json AS target FROM bookmarks WHERE workspace_id = ? AND project_id = ?
+       UNION SELECT target_json FROM notes WHERE workspace_id = ? AND project_id = ?
+       UNION SELECT target_json FROM feedback WHERE workspace_id = ? AND project_id = ?`,
+      ...[this.ws, projectId, this.ws, projectId, this.ws, projectId],
     );
     const targets = rows.flatMap((r) => parseJson<NavTarget | null>(r.target, null) ?? []);
     const named = this.db

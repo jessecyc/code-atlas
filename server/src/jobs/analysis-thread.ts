@@ -2,9 +2,7 @@
  * Runs an analysis task away from the server's own thread. Only this side writes to the database.
  * The thread is started for one job and always ended by this side, whatever happened.
  */
-import { createRequire } from 'node:module';
 import os from 'node:os';
-import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { config } from '../config.js';
 import { runAnalysisTask, type AnalysisHost, type AnalysisOutcome, type AnalysisTask, type StoredProjects } from './analysis-task.js';
@@ -13,9 +11,7 @@ import { fromPlainError, tooLarge, type FromThread, type ThreadInput, type ToThr
 /** Runs one task. Rejects when `signal` aborts; the host is not called any more after that. */
 export type RunTask = (task: AnalysisTask, host: AnalysisHost, signal: AbortSignal) => Promise<AnalysisOutcome>;
 
-const WORKER = new URL('./analysis-worker.ts', import.meta.url);
-/** the server runs its TypeScript through tsx, and so does the thread */
-const TSX = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+const WORKER = new URL('./analysis-thread-start.mjs', import.meta.url);
 /** time to end a Python helper that is running; a thread that is busy calculating is ended without an answer */
 const STOP_GRACE_MS = 100;
 
@@ -23,7 +19,7 @@ export function inThread(dbFile: string, memoryMb: number = config.analysisMemor
   return (task, host, signal) =>
     new Promise((resolve, reject) => {
       const input: ThreadInput = { task, dbFile };
-      const worker = new Worker(WORKER, { workerData: input, execArgv: ['--import', TSX], resourceLimits: { maxOldGenerationSizeMb: memoryMb } });
+      const worker = new Worker(WORKER, { workerData: input, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: memoryMb } });
       const send = (message: ToThread) => worker.postMessage(message);
       /** decided by the first thing that ends the job, carried out once the thread is gone */
       let end: (() => void) | null = null;

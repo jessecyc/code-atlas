@@ -193,7 +193,7 @@ function OneFile(page: PageData & { path: string }) {
   // a file of the other server version: its neighbours are in that version too
   const everything: Shown = file.version !== undefined && file.version !== page.version ? { ...shown, byPath: new Map(data.files.map((f) => [f.path, f])) } : shown;
   const names = shortNames([...everything.byPath.keys()]);
-  const features = data.features.filter((f) => f.kind !== 'load' && detail.data.features.includes(f.id));
+  const features = data.features.filter((f) => f.kind !== 'load' && f.kind !== 'display' && detail.data.features.includes(f.id));
   return (
     <div className="ui-page bp-wide">
       {back}
