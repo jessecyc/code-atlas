@@ -31,6 +31,7 @@ export function ReadingProgress({ reading }: { reading: ImportState }) {
       ) : (
         <Spinner label="Starting" />
       )}
+      {reading.discardError ? <ErrorState title="This attempt could not be removed" {...errorMessage(reading.discardError)} onRetry={reading.discard} /> : null}
       {jobError && !job ? <ErrorState title="The progress could not be loaded" {...errorMessage(jobError)} onRetry={reading.refetchJob} /> : null}
     </section>
   );

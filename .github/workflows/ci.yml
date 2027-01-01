@@ -43,6 +43,33 @@ jobs:
       - name: Build the web UI
         run: npm run build
 
+  # Types and a build do not show whether a project can be read: that depends on what the Node.js version can do.
+  smoke:
+    name: Start and read a project (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.13.0', '24', '26']
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install dependencies (exactly as locked)
+        run: npm ci
+
+      - name: Start CodeAtlas and read the practice projects
+        run: npm run smoke
+
   security:
     name: Secret scan and dependency audit
     runs-on: ubuntu-latest

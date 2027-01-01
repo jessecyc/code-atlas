@@ -94,7 +94,7 @@ function scopeFromName(name: string): ManifestDependency['scope'] {
 // package.json
 // ---------------------------------------------------------------------------
 
-const SCRIPT_FILE_RE = /\b(?:node|nodemon|tsx|ts-node(?:-dev)?|bun(?:\s+run)?|deno\s+run|python3?|electron|esno|vite-node)\s+(?:--?[\w-]+(?:[= ][^\s-][^\s]*)?\s+)*["']?([\w@./-]+\.(?:[cm]?[jt]sx?|py))\b/g;
+const SCRIPT_FILE_RE = /\b(?:node|nodemon|tsx|ts-node(?:-dev)?|bun(?:\s+run)?|deno\s+run|python3?|electron|esno|vite-node)\s+(?:-[\w-]+(?:[= ][^\s-][^\s]*)?\s+)*["']?([\w@./-]+\.(?:[cm]?[jt]sx?|py))\b/g;
 
 function resolveEntry(ctx: ResolverContext, dir: string, rel: string): string | null {
   const p = joinPath(dir, rel);

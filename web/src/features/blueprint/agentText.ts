@@ -3,7 +3,7 @@
  * it. Agents break things mostly because nobody told them who else uses what they change.
  */
 import type { BlueprintFileResponse, Feature, FeatureResponse } from '@codeatlas/shared';
-import { callText } from './names';
+import { addressText, callText } from './names';
 
 const GOAL = 'What I want: <write here what should change>';
 const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -41,7 +41,7 @@ export function featureText({ feature, stops, helpers }: FeatureResponse): strin
   stops.forEach((s, i) => {
     const runs = s.runs.map((r) => `${callText(r.name)} in line ${r.line}`).join(', ');
     const does = s.does.map((d) => `${d.kind === 'asks-ai' ? 'asks' : d.kind === 'other' ? '' : d.kind} ${d.text}`.trim()).join(', ');
-    out.push(`${i + 1}. \`${s.path}\`${s.via?.includes(' /') ? ` (asked with ${s.via})` : ''}${runs ? `: ${runs}` : ''}${does ? `; ${does}` : ''}`);
+    out.push(`${i + 1}. \`${s.path}\`${s.via?.includes(' /') ? ` (asked with ${addressText(s.via)})` : ''}${runs ? `: ${runs}` : ''}${does ? `; ${does}` : ''}`);
   });
   if (helpers.length) out.push('', `Shared helpers it also uses: ${helpers.map((h) => `\`${h}\``).join(', ')}`);
   return `${out.join('\n').trim()}\n`;

@@ -23,9 +23,9 @@
  * The token is sent only to api.github.com and is never logged or included in errors or snapshots.
  */
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import type { ImportOptions, RawSnapshot } from './types.js';
+import { newDownloadFolder } from './downloads.js';
 import { ImportError, canceledError, safeLabel } from './errors.js';
 import { importZipFile } from './zip.js';
 import { networkError, pooledHttpsTransport, readBodyText, safeGet, streamBodyToFile } from './net.js';
@@ -71,8 +71,12 @@ function invalidUrl(message: string): ImportError {
   );
 }
 
+/** what git allows in no name: space, control and invisible characters, and those with a meaning of their own */
+const NOT_IN_A_REF = /[\s\p{C}~^:?*[\\]|\.\.|@\{/u;
+
 /**
- * Validate a git ref (branch, tag or commit SHA) with a conservative allowlist.
+ * Check a git ref (branch, tag or commit SHA) by git's own rules (git check-ref-format), so that every branch that can
+ * exist can be imported: `fix/#12`, `_main` and `entwicklung-ä` are valid. It is encoded wherever it goes into an address.
  * Returns the trimmed ref or throws ImportError.
  */
 export function validateRef(ref: string): string {
@@ -80,13 +84,11 @@ export function validateRef(ref: string): string {
   const ok =
     r.length > 0 &&
     r.length <= 255 &&
-    /^[A-Za-z0-9][A-Za-z0-9._\/+-]*$/.test(r) &&
-    !r.includes('..') &&
-    !r.includes('//') &&
-    !r.endsWith('/') &&
+    r !== '@' &&
+    !r.startsWith('-') &&
     !r.endsWith('.') &&
-    !r.endsWith('.lock') &&
-    !r.split('/').some((seg) => seg.startsWith('.'));
+    !NOT_IN_A_REF.test(r) &&
+    r.split('/').every((seg) => seg !== '' && !seg.startsWith('.') && !seg.endsWith('.lock'));
   if (!ok) {
     throw new ImportError(
       'invalid-ref',
@@ -708,8 +710,7 @@ export async function importGitHubWith(
       );
     }
 
-    // per-process prefix: the download folder of this process is identifiable (cleanup checks, concurrent runs)
-    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), `codeatlas-gh-${process.pid}-`));
+    tempDir = await newDownloadFolder();
     const zipPath = path.join(tempDir, 'repo.zip');
     await streamBodyToFile(res.body, zipPath, opts.limits.maxUploadBytes, signal);
 

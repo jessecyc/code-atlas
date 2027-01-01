@@ -2,7 +2,7 @@
 import { dirname, joinPath } from '../parsers/common.js';
 
 const LINK = /<link\b[^>]*>/gi;
-const IMPORT = /(?:\bimport\s+(?:[\w*{}\s,]+\s+from\s+)?|@import\s+(?:url\()?|@use\s+|\brequire\()\s*["']([^"']+\.(?:css|scss|less))["']/g;
+const IMPORT = /(?:\bimport\s+(?:(?:[\w*{},]+\s+){1,400}from\s*)?|@import\s+(?:url\(\s*)?|@use\s+|\brequire\(\s*)["']([^"']+\.(?:css|scss|less))["']/g;
 
 /** style sheet -> files that load it, in path order */
 export function styleSheetUsers(contents: ReadonlyMap<string, string>): Map<string, string[]> {

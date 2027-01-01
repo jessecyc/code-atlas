@@ -7,7 +7,7 @@
  * it understands the common DDL/DML shapes and leaves anything else as 'unknown'.
  */
 import type { ParsedDataAccess, ParsedFile } from '@codeatlas/shared';
-import { LineIndex, PARSER, collapse, emptyParsed, firstParagraph } from './common.js';
+import { LineIndex, PARSER, collapse, emptyParsed, firstParagraph, oneSpace } from './common.js';
 
 export interface SqlClassification {
   kind: ParsedDataAccess['kind'];
@@ -28,7 +28,7 @@ export interface SqlTable {
   columns: SqlColumn[];
 }
 
-const SQL_START = /^\s*(?:--[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*(SELECT|INSERT|UPDATE|DELETE|REPLACE|UPSERT|MERGE|CREATE|DROP|ALTER|TRUNCATE|WITH|PRAGMA|BEGIN|COMMIT|ROLLBACK|VACUUM|ANALYZE|EXPLAIN|GRANT|SHOW|DESCRIBE|ATTACH|COPY)\b/i;
+const SQL_START = /^\s*(?:--[^\n]*\n\s*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/\s*)*(SELECT|INSERT|UPDATE|DELETE|REPLACE|UPSERT|MERGE|CREATE|DROP|ALTER|TRUNCATE|WITH|PRAGMA|BEGIN|COMMIT|ROLLBACK|VACUUM|ANALYZE|EXPLAIN|GRANT|SHOW|DESCRIBE|ATTACH|COPY)\b/i;
 
 /** True when a string literal plausibly contains SQL (used to avoid treating any `.query('x')` as SQL). */
 export function looksLikeSql(text: string | null | undefined): boolean {
@@ -230,7 +230,7 @@ export function parseSqlTables(text: string, baseLine = 1): SqlTable[] {
     for (const part of splitTopLevel(body)) {
       const def = stripSqlComments(part.text).trim();
       if (!def) continue;
-      if (CONSTRAINT_START.test(def)) {
+      if (CONSTRAINT_START.test(oneSpace(def))) {
         const pk = /PRIMARY\s+KEY\s*\(([^)]*)\)/i.exec(def);
         if (pk) tablePk.push(...pk[1].split(',').map((s) => cleanIdent(s) ?? '').filter(Boolean));
         const fk = /FOREIGN\s+KEY\s*\(([^)]*)\)\s*REFERENCES\s+([`"[]?[\w$.]+[`"\]]?)\s*(?:\(([^)]*)\))?/i.exec(def);

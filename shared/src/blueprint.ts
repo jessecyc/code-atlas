@@ -57,7 +57,8 @@ export interface FileLink {
   names: string[];
 }
 
-export type FeatureKind = 'screen' | 'request' | 'load' | 'command' | 'automatic';
+/** display: a control that was followed to its end and only changes what is on the screen */
+export type FeatureKind = 'screen' | 'display' | 'request' | 'load' | 'command' | 'automatic';
 export interface Feature {
   id: string;
   title: string;
@@ -70,6 +71,8 @@ export interface Feature {
   files: string[][];
   /** "Saves data/sessions/*.json", "Asks Claude (Anthropic)" */
   effects: { kind: 'saves' | 'deletes' | 'reads' | 'asks-ai' | 'contacts'; what: string }[];
+  /** where the way ends although the code goes on: "What x() runs is decided while the program runs." */
+  open: { text: string; ref: FactRef }[];
 }
 
 export interface StoreUse {

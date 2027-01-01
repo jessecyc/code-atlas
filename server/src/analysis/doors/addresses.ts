@@ -52,7 +52,8 @@ function addressDoor(cx: DoorContext, id: string, versions: EntryPoint[], area: 
   return {
     id,
     kind: 'address',
-    label: named?.name?.label ?? literal,
+    // a Django view answers every kind of request: only the address says something
+    label: named?.name?.label ?? literal.replace(/^(ALL|ANY) /, 'Address '),
     labelFrom: named?.name?.from ?? 'literal',
     labelHint: named?.name?.hint ?? null,
     labelRef: refOf((named?.ep ?? first).ref),

@@ -14,6 +14,7 @@
  */
 import type { AnalysisStatus, Project, ProjectSource } from '@codeatlas/shared';
 import { ANALYSIS_VERSION, APP_VERSION } from '@codeatlas/shared';
+import { DISK_FULL, isDiskFull } from '../disk-full.js';
 import { ImportError } from '../import/index.js';
 import type { JobParams, JobRow, RevisionRow } from '../db/index.js';
 import { ACTIVE_STATUSES, newId, nowIso } from '../db/index.js';
@@ -43,8 +44,6 @@ export function createJobExecutor(app: AppContext, runTask: RunTask) {
     const job = app.repos.jobs.getById(jobId);
     const project = job?.status === 'queued' ? app.repos.projects.get(job.projectId) : null;
     if (!job || !project) return;
-    // the time it waited for another project is not part of reading it
-    app.repos.jobs.update(job.id, { startedAt: nowIso() });
     await runJob({ app, project, tracker: new JobTracker(app, job), signal, runTask }, job.params);
   };
 }
@@ -52,6 +51,8 @@ export function createJobExecutor(app: AppContext, runTask: RunTask) {
 async function runJob(run: Run, params: JobParams): Promise<void> {
   const { app, project, tracker, signal } = run;
   try {
+    // the time it waited for another project is not part of reading it
+    app.repos.jobs.update(tracker.job.id, { startedAt: nowIso() });
     signal.throwIfAborted();
     tracker.setProvenance({ analysisVersion: ANALYSIS_VERSION, appVersion: APP_VERSION, mode: params.type === 'source' ? 'new-version' : 'read-again' });
     if (params.type === 'source') await readNewVersion(run, params);
@@ -65,7 +66,8 @@ async function runJob(run: Run, params: JobParams): Promise<void> {
       await finishCanceled(run);
     } else {
       await finishFailed(run, describeFailure(err));
-      app.log.warn({ jobId: tracker.job.id, code: errorCode(err) }, 'analysis job failed');
+      const cause = err instanceof Error && err.cause instanceof Error ? err.cause.message : undefined;
+      app.log.warn({ jobId: tracker.job.id, code: errorCode(err), cause }, 'analysis job failed');
     }
   }
 }
@@ -266,6 +268,7 @@ function describeFailure(err: unknown): Failure {
   if (err instanceof ImportError) {
     return { code: err.code || 'import_failed', message: err.message, recovery: err.recovery || 'Check where the project comes from and try again.' };
   }
+  if (isDiskFull(err)) return DISK_FULL;
   const detail = err instanceof Error ? err.message : String(err);
   return {
     code: 'analysis_failed',
@@ -284,13 +287,16 @@ async function finishCanceled(run: Run): Promise<void> {
   await finishWithoutResult(run, 'job.canceled', run.tracker.stage, { status: 'canceled', cancelRequested: true, message: 'Canceled. Nothing was changed.' });
 }
 
+/** time between tries to write down how a job ended, when the storage failed (a full disk, for example) */
+const TRY_AGAIN_MS = 5000;
+
 async function finishWithoutResult(
   { app, tracker }: Run,
   event: 'job.failed' | 'job.canceled',
   code: string,
   state: { status: 'failed' | 'canceled'; message: string; error?: string; cancelRequested?: true },
 ): Promise<void> {
-  try {
+  const write = async (): Promise<void> => {
     await dropUnfinished(app, tracker);
     app.repos.jobs.update(tracker.job.id, {
       ...state,
@@ -303,8 +309,34 @@ async function finishWithoutResult(
     });
     restoreProjectStatus(app, tracker.projectId);
     track(app, { name: event, projectId: tracker.projectId, durationMs: Date.now() - tracker.startedAt, code });
+  };
+  /** The project was deleted, or somebody canceled the job in the meantime. */
+  const settled = (): boolean => {
+    if (!app.repos.db.isOpen) return true;
+    const job = app.repos.jobs.get(tracker.projectId, tracker.job.id);
+    return !job || job.finishedAt !== null;
+  };
+  try {
+    await write();
+  } catch (err) {
+    if (attempt(settled) === true) return;
+    // Without this the page would show the project as being read until CodeAtlas is started again.
+    app.log.error({ jobId: tracker.job.id, code: errorCode(err) }, 'could not write down how a job ended; trying again until it works');
+    const again = async (): Promise<void> => {
+      if (attempt(settled) === true) return;
+      await write().catch(() => later());
+    };
+    const later = () => void setTimeout(() => void again(), TRY_AGAIN_MS).unref();
+    later();
+  }
+}
+
+/** The answer, or null when the database cannot be read right now. */
+function attempt<T>(ask: () => T): T | null {
+  try {
+    return ask();
   } catch {
-    /* project deleted while running */
+    return null;
   }
 }
 

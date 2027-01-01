@@ -123,6 +123,22 @@ export interface AiSite {
   scope: SymbolInfo | null;
 }
 
+/** A call shaped like a query of a database library; kept only when its object comes from that library (stores.ts). */
+export interface StoreSite {
+  line: number;
+  kind: 'read' | 'write';
+  /** table or collection, when it is written in the code */
+  target: string | null;
+  operation: string;
+  via: 'supabase' | 'firestore' | 'drizzle' | 'mongodb' | 'prisma';
+  /** expression the query starts from, e.g. "db", "ctx.db" */
+  client: string;
+  /** the shape or the name is proof enough */
+  sure: boolean;
+  callee: string;
+  scope: SymbolInfo | null;
+}
+
 /** A control found while parsing: its text, and whether a helper or component really draws it, is settled in the post-pass. */
 export interface ControlSite {
   ui: ParsedUiHandler;
@@ -153,8 +169,33 @@ export interface PendingConst {
   template?: string;
 }
 
+/** marks a result that is a React context: "context:AuthContext" */
+export const CONTEXT = 'context:';
+
+/** A page the code sends (`render_template("list.html")`), or one that another page includes. */
+export interface TemplateSite {
+  name: string;
+  line: number;
+  scope: SymbolInfo | null;
+  part?: boolean;
+}
+
+/** A form of a page that the server fills in: its address is a name, or missing. */
+export interface FormSite {
+  method: string;
+  /** the function or route named by `url_for("add")` / `{% url "add" %}`; null: the address that showed the page */
+  endpoint: string | null;
+  line: number;
+}
+
 export interface FileLink {
   path: string;
+  /** prefix each router of the file was made with */
+  routerPrefixes: Map<string, { prefix: string; overridable: boolean }>;
+  /** Django: form or serializer -> the class whose rows it saves */
+  formModels: Map<string, string>;
+  templates: TemplateSite[];
+  forms: FormSite[];
   lang: 'js' | 'py' | 'other';
   bindings: Map<string, ImportBinding>;
   /** Python `from m import *`, classic browser scripts sharing globals */
@@ -197,6 +238,10 @@ export interface FileLink {
   mutationHooks: Map<SymbolInfo, MutationTarget>;
   /** functions that return an object of things made inside them (`return { open, save }`): property -> expression there */
   returnedMembers: Map<SymbolInfo, Map<string, string>>;
+  /** React: name of a context in this file -> the component that fills it, whose `returnedMembers` hold what it gives */
+  contexts: Map<string, SymbolInfo>;
+  /** functions that hand back a context (`useAuth = () => useContext(AuthContext)`) */
+  contextHooks: Map<SymbolInfo, string>;
   /** per function (null: module): name taken out of a call result (`const { save } = useActions()`) */
   takenOut: Map<SymbolInfo | null, Map<string, { callee: string; key: string }>>;
   /** names a function returns ("client", "new Anthropic"), to follow where an object was created */
@@ -205,6 +250,7 @@ export interface FileLink {
   answers: AnswerSite[];
   starts: StartSite[];
   aiSites: AiSite[];
+  storeSites: StoreSite[];
   /** Typer / click: the app or group object each command was added to, and the names groups are mounted under */
   commandApps: { command: ParsedCliCommand; app: string }[];
   commandGroups: { expr: string; name: string }[];
@@ -226,7 +272,7 @@ export interface FileLink {
    * recorded as data access only when the post-pass confirms the binding's defining module is a mongoose model
    * module (never inferred from the capitalised name alone).
    */
-  pendingModelFacts: { fact: ParsedDataAccess; local: string; method: string; callee: string }[];
+  pendingModelFacts: { fact: ParsedDataAccess; local: string; method: string; callee: string; /** other classes have this method too, so only a model that is created there counts */ onlyModels?: true }[];
 }
 
 export function newFileLink(path: string, lang: FileLink['lang']): FileLink {
@@ -246,6 +292,10 @@ export function newFileLink(path: string, lang: FileLink['lang']): FileLink {
     classBases: new Map(),
     constants: new Map(),
     routes: [],
+    routerPrefixes: new Map(),
+    formModels: new Map(),
+    templates: [],
+    forms: [],
     mounts: [],
     pendingRefs: [],
     pendingConsts: [],
@@ -258,12 +308,15 @@ export function newFileLink(path: string, lang: FileLink['lang']): FileLink {
     mutations: new Map(),
     mutationHooks: new Map(),
     returnedMembers: new Map(),
+    contexts: new Map(),
+    contextHooks: new Map(),
     takenOut: new Map(),
     returned: new Map(),
     requests: [],
     answers: [],
     starts: [],
     aiSites: [],
+    storeSites: [],
     commandApps: [],
     commandGroups: [],
     controls: [],

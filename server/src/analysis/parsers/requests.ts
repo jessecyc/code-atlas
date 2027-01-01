@@ -59,6 +59,7 @@ function confirmClient(project: Project, file: ProjectFile, r: RequestSite, clie
     const base = made ? project.values.property(made.options, option, made.at) : null;
     if (base) r.base ||= project.values.render(base.val, base.at)?.text ?? '';
   }
+  r.fact.url = withBase(r.base, r.fact.url);
   r.fact.via = origin.module;
   r.fact.fromSymbolId = r.scope?.id ?? null;
   file.pf.httpCalls.push(r.fact);

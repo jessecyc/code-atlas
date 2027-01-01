@@ -588,3 +588,39 @@ Carry on from the stop of Chat 14: finish the two interrupted fixes, then the mi
 - What a file does is as good as the sentence at its top. Without one, the page says what was found in the file.
 - Texts by AI were only tested with a stand-in, never with the real service (no key was used).
 - Idea for later: mark the files that changed since the last reading in the drawing.
+
+---
+
+## Chat 17 — 2026-12-29
+
+### What the user asked
+> "is there any security problem existing or potential? i care because this is a public repo"
+> "Fix all three"
+
+### What was found
+No secret in any commit, and no known vulnerability in a dependency. Three weaknesses in the code, each reproduced with fake data.
+
+### What was done
+- **A ZIP could use far more memory than the import limit.** Every `.gitignore` in it was read and kept before the limits applied: 4.4 MB took 4.1 GB. ZIP and folder imports now read at most 500 ignore files, as sub-folder imports from GitHub already did, and keep none of them. The same ZIP now takes 1.1 GB (the limit is 1 GB).
+- **Other accounts on the same computer could read the saved keys (macOS and Linux).** The database, its copies and the uploads are now for the owner only, also those that exist already (`server/src/private-files.ts`).
+- **A key removed in Settings stayed in the copy from before an upgrade**, and for a while in the `-wal` file. Copies no longer hold saved keys, earlier copies are cleaned at start-up, and the `-wal` file is emptied when a key changes. Going back to an old version means entering the keys again (D-023).
+- **Documents:** security, installation, architecture, decision D-023, and the privacy text in the app.
+- **Checks:** types, build and secret scan pass. Old and new code give the same result for a practice project, nested ignore files, 700 ignore files and a folder upload. Tried: a fresh start, an upgrade from format 5 with keys, a damaged copy, and both practice projects in the running app. 🟡 The test suite is not in this repository, so it was not run and has no tests for this yet.
+
+### Known limits
+- On Windows, access to the database follows the folder that CodeAtlas is in.
+- For the owner to switch on in GitHub: private vulnerability reporting (SECURITY.md points to it), Dependabot alerts and security updates, a rule that protects `main`.
+
+### Review before the launch (same chat)
+> "conduct a thorough review and optimization from different points of view … ensure this one is good enough and market launch ready"
+
+**How it was done:** every page walked through in a browser (desktop, phone, dark, keyboard, screen-reader rules); 24 projects read and checked against their code, four of them published ones; failures provoked on purpose (full disk, damaged database, closed window, eight AI requests at once, old Node.js versions).
+
+- **What the pages say is right more often (D-029).** Stored data is followed through Prisma, Drizzle, Mongoose, Sequelize, TypeORM, Supabase, Firestore, Django and Flask-SQLAlchemy, and `path.open()` in Python. Buttons are no longer merged or dropped. Server pages and their forms, React contexts, server actions and router prefixes from other files are connected. Server-only files no longer count as running in the browser. What could not be followed is said. Analysis version 2.1.0: projects are read again when they are opened.
+- **Two faults that would have stopped people:** no project could be read on Node.js 22 before 22.22.3, 24 before 24.11.1 and 25.0 (D-030), and after one failed write (full disk) nothing could be saved until a restart.
+- **Reliability:** a job never stays "being read" after a storage error, a project is never stored without its job, closing the window puts everything away, old downloads are removed, every valid branch name can be imported, parallel AI requests keep to the monthly limit, and the starter gives fitting advice for data problems.
+- **Files that could stall the reading:** a row of 48 slashes at the top of a file would have blocked the app for 28 seconds (new in this round, found by CodeQL before it was merged). All 2,198 text patterns were then checked; two older ones that could take forever, and four that were slow with very wide gaps in a line, are fixed too.
+- **Pages:** eight fixes from the walk through the screens; names of features are what stands on the button.
+- **Apps made with AI builders (Lovable and similar).** Their calls to the AI are in Supabase functions, which were not followed, and the file that connects to the database was set aside as "generated". Both are read now, as are packages imported from a web address. What is done on two ways through the code is no longer shown with the condition of only one of them.
+- **Checks:** types, build, secret scan and the new `npm run smoke` on Node.js 22.13.0, 22.24, 24.0 and 26.0. 🟡 The maintainer's tests were not run. They may expect the former names of features, the group "Addresses no screen asks for", and `execArgv` of the thread.
+- **Known limits:** not tried on a real Mac or on Windows in this round. In languages other than JavaScript, TypeScript and Python there are still no steps. A single script of 3 MB with tens of thousands of event listeners takes minutes. Reading takes about 5% longer than before.

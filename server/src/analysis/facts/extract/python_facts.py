@@ -618,7 +618,10 @@ class Module:
         name = next((text_of(b.value) for b in n.body if isinstance(b, ast.Assign) and dotted(b.targets[0]) == "__tablename__"), None)
         django = "Model" in bases and any((self.full(b) or "").startswith("django.") for b in n.bases)
         sqlmodel = any(k.arg == "table" and isinstance(k.value, ast.Constant) and k.value.value is True for k in n.keywords)
-        if not name and not django and not sqlmodel:
+        # Flask-SQLAlchemy names the table after the class: class ShopItem(db.Model) is "shop_item"
+        flask = not django and any((dotted(b) or "").endswith(".Model") for b in n.bases)
+        abstract = any(isinstance(b, ast.Assign) and dotted(b.targets[0]) == "__abstract__" for b in n.body)
+        if abstract or not (name or django or sqlmodel or flask):
             return
         fields = []
         for b in n.body:
@@ -628,7 +631,10 @@ class Module:
             field = self.mapped_field(target.id, b, django, sqlmodel)
             if field:
                 fields.append(field)
-        self.facts["tables"].append({"name": name or n.name.lower(), "variable": n.name, "fields": fields, "line": n.lineno})
+        if flask and not (name or fields):
+            return
+        own = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", n.name).lower() if flask else n.name.lower()
+        self.facts["tables"].append({"name": name or own, "variable": n.name, "fields": fields, "line": n.lineno})
 
     def mapped_field(self, name, b, django, sqlmodel):
         call = b.value if isinstance(b.value, ast.Call) else None
@@ -642,7 +648,23 @@ class Module:
         column = call and text_of(call.args[0]) if call and call.args else None
         ref = bool(call) and (kind == "ForeignKey" or any("ForeignKey" in (dotted(getattr(a, "func", None)) or "") for a in call.args) or keyword(call, "foreign_key") is not None)
         primary = bool(call) and any(k.arg == "primary_key" and isinstance(k.value, ast.Constant) and k.value.value is True for k in call.keywords)
-        return {"name": column or name, "type": self.column_type(call, kind, b, django), "key": "primary" if primary else "foreign" if ref else None}
+        of = self.referred(call) if ref else None
+        return dict({"name": column or name, "type": self.column_type(call, kind, b, django), "key": "primary" if primary else "foreign" if ref else None}, **({"of": of} if of else {}))
+
+    def referred(self, call):
+        """the table or class a foreign key names: ForeignKey("users.id"), ForeignKey(User.id), models.ForeignKey(Post)"""
+        given = keyword(call, "foreign_key")
+        if given is None:
+            keys = [call] + [a for a in call.args if isinstance(a, ast.Call)]
+            key = next((k for k in keys if (dotted(k.func) or "").endswith("ForeignKey") and (k.args or keyword(k, "to") is not None)), None)
+            given = (key.args[0] if key.args else keyword(key, "to")) if key is not None else None
+        text = text_of(given)
+        if text:
+            # "users.id" names a column, "shop.Order" a class of another Django app
+            parts = text.split(".")
+            return parts[-1] if parts[-1][:1].isupper() else parts[-2] if len(parts) > 1 else text
+        name = dotted(given) if given is not None else None
+        return name.split(".")[0] if name and name != "self" else None
 
     def column_type(self, call, kind, b, django):
         if django:

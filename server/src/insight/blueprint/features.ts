@@ -35,11 +35,11 @@ export interface FeatureSource {
  * control asks for is a feature of its own: a request of another program, or data a screen loads when it opens.
  */
 export function featuresOf(ix: CodeIndex, scope: RevisionScope, layers: Map<string, BlueprintLayer>, versions: number): FeatureSource[] {
-  const doors = ix.insight.doors.filter((d) => d.hidden === null);
+  const doors = ix.insight.doors.filter((d) => d.hidden === null || d.hidden === 'unlabelled' || d.hidden === 'screen-only');
   const byId = new Map(doors.map((d) => [d.id, d]));
   const groups = new Map<string, { address: Door | null; doors: Door[] }>();
   for (const d of doors) {
-    if (d.kind !== 'action') continue;
+    if (d.kind !== 'action' || (d.hidden === 'screen-only' && !d.notFollowed.length && A_FIELD.test(d.literal))) continue;
     const ask = mainAsk(d);
     const address = ask ? (byId.get(ask) ?? null) : null;
     const key = address?.id ?? d.id;
@@ -48,11 +48,12 @@ export function featuresOf(ix: CodeIndex, scope: RevisionScope, layers: Map<stri
   const out: FeatureSource[] = [];
   for (const { address, doors: controls } of groups.values()) {
     const [first] = controls;
-    const named = address && address.labelFrom !== 'literal' ? address.label : null;
-    out.push(source(first, named ?? firstLabel(first), 'screen', controls.flatMap((d) => labelsOf(d)), address ? [...controls, address] : controls));
+    const named = titleOf(first, address);
+    const kind = controls.every((d) => d.hidden === 'screen-only' && !d.notFollowed.length) ? 'display' : 'screen';
+    out.push(source(first, named, kind, controls.flatMap((d) => labelsOf(d)), address ? [...controls, address] : controls));
   }
   for (const d of doors) {
-    if (d.kind === 'action' || groups.has(d.id)) continue;
+    if (d.kind === 'action' || d.hidden !== null || groups.has(d.id)) continue;
     const loads = d.kind === 'address' && d.literal.startsWith('GET ');
     const kind = d.kind === 'address' ? (loads ? 'load' : 'request') : d.kind === 'command' || d.kind === 'notebook' ? 'command' : 'automatic';
     const triggers = d.kind === 'address' ? [] : d.labelRef ? [{ label: d.literal, ref: d.labelRef }] : [];
@@ -68,13 +69,37 @@ export function featuresOf(ix: CodeIndex, scope: RevisionScope, layers: Map<stri
   return out.filter((s) => s.feature.files[0]?.length);
 }
 
+/** typing into a field changes nothing by itself */
+const A_FIELD = /^(field|text field|list) in /;
+/** words that need the rest of the screen: "Add" what? */
+const NEEDS_A_THING = /^(add|create|new|save|update|edit|change|delete|remove|submit|send|go|ok|yes|done|confirm|apply|search|load|open|show|view|x|×|✕|✖|[+\-–])$/i;
+/** of these, the ones that do say what is done: "Add" says more than "Notify", the name of a request that follows */
+const SAYS_WHAT = /^(add|create|new|save|update|edit|change|delete|remove|search|load)$/i;
+const IN_PROGRESS = /(\.\.\.|…)$/;
+
+/** "Saving… / Save note": what stands on the button before it is pressed */
+function beforePress(label: string): string {
+  const texts = label.split(' / ');
+  const resting = texts.filter((t) => !IN_PROGRESS.test(t));
+  return texts.length === 2 && resting.length === 1 ? resting[0] : label; // "Sign up / Sign in" are two buttons in one
+}
+
+/** What people read on the control. What the server calls it is used when the control says too little by itself. */
+function titleOf(door: Door, address: Door | null): string {
+  const answered = address && (address.labelFrom !== 'literal' || door.hidden === 'unlabelled') ? address.label : null;
+  const text = beforePress(firstLabel(door));
+  const clear = door.hidden !== 'unlabelled' && !door.label.includes('…') && !NEEDS_A_THING.test(text.trim()) && /\p{L}{2}/u.test(text);
+  const better = answered && (/\s/.test(answered.trim()) || door.hidden === 'unlabelled' || !SAYS_WHAT.test(text.trim()));
+  return !clear && better ? answered : text;
+}
+
 const versionsOf = (door: Door, byId: Map<string, Door>): number => byId.get(mainAsk(door) ?? '')?.answeredBy.length ?? 1;
-const firstLabel = (d: Door): string => (d.kind === 'action' ? d.label.split(' · ')[0] : d.label);
+const firstLabel = (d: Door): string => (d.kind === 'action' && d.hidden !== 'unlabelled' ? d.label.split(' · ')[0] : d.label.replace(/^\w/, (c) => c.toUpperCase()));
 const labelsOf = (d: Door): Feature['triggers'] => (d.usedBy.length ? d.usedBy.map((u) => ({ label: u.label, ref: u.ref })) : d.labelRef ? [{ label: firstLabel(d), ref: d.labelRef }] : []);
 
 function source(door: Door, title: string, kind: Feature['kind'], triggers: Feature['triggers'], doors: Door[], about: string | null = null): FeatureSource {
   const unique = [...new Map(triggers.map((t) => [t.label, t])).values()];
-  return { door, feature: { id: door.id, title, about, kind, triggers: unique, files: [], effects: effectsOf(doors) } };
+  return { door, feature: { id: door.id, title, about, kind, triggers: unique.map((t) => ({ ...t, label: beforePress(t.label) })), files: [], effects: effectsOf(doors), open: [...new Map(doors.flatMap((d) => d.notFollowed).map((n) => [n.text, n])).values()] } };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -149,7 +174,7 @@ export function journeyOf(ix: CodeIndex, scope: RevisionScope, door: Door, versi
     const around = ix.functionAt(path, lineOf(s.ref!));
     if (around && kind !== 'answers') addRun(stop, ix.nameOf(around), around.startLine, around.doc ?? null, when);
     const text = s.text;
-    if (!stop.does.some((d) => d.kind === kind && d.text === text)) stop.does.push({ kind, text, when, ref: s.ref });
+    addDoes(stop, { kind, text, when, ref: s.ref });
   }
   return { stops: joined(stops), helpers: [...helpers] };
 }
@@ -166,9 +191,16 @@ function messengerOf(ix: CodeIndex, caller: SymbolInfo, line: string): SymbolInf
   return caller.calls.flatMap((id) => ix.symbols.get(id) ?? []).find((s) => s.path !== caller.path && called.has(s.name)) ?? null;
 }
 
+/** What is done on two ways through the code is told once, and without a condition: neither of the two is the whole truth. */
+function addDoes(stop: JourneyStop, done: JourneyStop['does'][number]): void {
+  const same = stop.does.find((d) => d.kind === done.kind && d.text === done.text);
+  if (!same) stop.does.push({ ...done });
+  else if (same.when !== done.when) same.when = null;
+}
+
 function addRun(stop: JourneyStop, name: string, line: number, doc: string | null, when: string | null): void {
   const known = stop.runs.find((r) => r.name === name && r.line === line);
-  if (known) known.when = known.when && when ? known.when : null;
+  if (known) known.when = known.when === when ? when : null;
   else stop.runs.push({ name, line, doc, when });
 }
 
@@ -184,7 +216,7 @@ function joined(stops: JourneyStop[]): JourneyStop[] {
     const last = out.at(-1);
     if (last && last.path === s.path) {
       for (const r of s.runs) addRun(last, r.name, r.line, r.doc, r.when);
-      for (const d of s.does) if (!last.does.some((x) => x.kind === d.kind && x.text === d.text)) last.does.push(d);
+      for (const d of s.does) addDoes(last, d);
     } else out.push(s);
   }
   return out;

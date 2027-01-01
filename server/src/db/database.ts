@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setImmediate as otherRequests } from 'node:timers/promises';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import { OWNER_ONLY_FILE, OWNER_ONLY_FOLDER, closeToOthers } from '../private-files.js';
 import { MIGRATIONS } from './schema.js';
 
 /** rows with large content that are deleted in one go */
@@ -69,14 +70,14 @@ export class Db {
     const depth = this.txDepth;
     const sp = `sp_${depth}`;
     this.raw.exec(depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`);
-    this.txDepth++;
+    this.txDepth = depth + 1;
     try {
       const out = fn();
-      this.txDepth--;
       this.raw.exec(depth === 0 ? 'COMMIT' : `RELEASE ${sp}`);
+      this.txDepth = depth;
       return out;
     } catch (err) {
-      this.txDepth--;
+      this.txDepth = depth; // COMMIT itself can fail, for example when the disk is full
       try {
         this.raw.exec(depth === 0 ? 'ROLLBACK' : `ROLLBACK TO ${sp}; RELEASE ${sp}`);
       } catch {
@@ -125,7 +126,7 @@ export class Db {
     return !this.closed;
   }
 
-  /** A complete copy of the database as it is now, in a new file. */
+  /** A complete copy of the database as it is now, in a new or empty file. */
   copyTo(file: string): void {
     this.raw.prepare('VACUUM INTO ?').run(file);
   }
@@ -161,13 +162,33 @@ function freeCopyName(dataDir: string, format: number): string {
 }
 
 /**
- * Before the first change to a database of an earlier format: a full copy next to it, so that going back is possible.
+ * Takes the API key and the GitHub token out of a copy: a key that is removed or replaced in Settings must not live on
+ * there. The time of the file stays as it was, because it tells which projects the copy can hold (services/deletion.ts).
+ */
+function removeSecrets(copy: string): void {
+  const { atime, mtime } = fs.statSync(copy);
+  const db = new DatabaseSync(copy);
+  try {
+    if (!db.prepare('SELECT 1 FROM secrets LIMIT 1').get()) return;
+    db.exec('PRAGMA secure_delete = ON'); // overwritten, not only marked as free
+    db.exec('DELETE FROM secrets');
+  } finally {
+    db.close();
+  }
+  fs.utimesSync(copy, atime, mtime);
+}
+
+/**
+ * Before the first change to a database of an earlier format: a copy next to it, so that going back is possible. It holds
+ * everything but the saved keys.
  * When the copy cannot be written, nothing is changed and CodeAtlas does not start.
  */
 function copyBeforeUpgrade(db: Db, dataDir: string, to: number): string {
   const file = freeCopyName(dataDir, to);
   try {
+    fs.closeSync(fs.openSync(file, 'wx', OWNER_ONLY_FILE)); // the copy is written into this file and keeps its permissions
     db.copyTo(file);
+    removeSecrets(file);
   } catch (err) {
     fs.rmSync(file, { force: true });
     const reason = err instanceof Error ? err.message : String(err);
@@ -199,6 +220,30 @@ export function migrate(db: Db, migrations: string[] = MIGRATIONS): number {
 export interface OpenOptions {
   /** told once, where the copy is that was made before the database was upgraded */
   onUpgradeCopy?: (copy: { file: string; from: number; to: number }) => void;
+  /** told for each earlier copy that may still hold a saved key, because it could not be changed */
+  onCopyKeepsKeys?: (file: string) => void;
+}
+
+/** Files of earlier versions: other accounts on the computer could read them, and copies held the saved keys. */
+function secureEarlierFiles(dataDir: string, file: string, onCopyKeepsKeys: OpenOptions['onCopyKeepsKeys']): void {
+  for (const f of [file, `${file}-wal`, `${file}-shm`]) closeToOthers(f);
+  for (const copy of upgradeCopies(dataDir)) {
+    closeToOthers(copy);
+    try {
+      removeSecrets(copy);
+    } catch {
+      onCopyKeepsKeys?.(copy);
+    }
+  }
+}
+
+/** A new database file that only its owner can read. SQLite gives the files it adds (-wal, -shm) the same permissions. */
+function createForOwner(file: string): void {
+  try {
+    fs.closeSync(fs.openSync(file, 'wx', OWNER_ONLY_FILE));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; // it is there already
+  }
 }
 
 /**
@@ -208,8 +253,10 @@ export interface OpenOptions {
 export function openDatabase(dataDir: string, opts: OpenOptions = {}): Db {
   let file = ':memory:';
   if (dataDir !== ':memory:') {
-    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true, mode: OWNER_ONLY_FOLDER });
     file = path.join(dataDir, 'codeatlas.db');
+    createForOwner(file);
+    secureEarlierFiles(dataDir, file, opts.onCopyKeepsKeys);
   }
   const db = new Db(file);
   try {

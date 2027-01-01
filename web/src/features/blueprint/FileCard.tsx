@@ -11,7 +11,7 @@ import { callText, shortNames } from './names';
 
 export function FileCard({ file, data, shown, version, urls, onSelect }: { file: BlueprintFile; data: BlueprintResponse; shown: Shown; version: number; urls: Urls; onSelect: (path: string | null) => void }) {
   const names = shortNames(shown.files.map((f) => f.path));
-  const features = data.features.filter((f) => f.kind !== 'load' && filesOf(f, version).includes(file.path));
+  const features = data.features.filter((f) => f.kind !== 'load' && f.kind !== 'display' && filesOf(f, version).includes(file.path));
   return (
     <aside className="bp-side is-file" aria-label={file.name}>
       <div className="bp-side-top">
@@ -80,6 +80,7 @@ function LinkList({ title, empty, links, end, names, onSelect }: { title: string
 
 /** Nothing is chosen: how to read the drawing, and the files most of the app runs through. */
 export function StartHere({ shown, feature, onSelect }: { shown: Shown; feature: Feature | null; onSelect: (path: string) => void }) {
+  const names = shortNames(shown.files.map((f) => f.path));
   const busiest = shown.files
     .map((f) => ({ f, users: new Set((shown.usedBy.get(f.path) ?? []).map((l) => l.from)).size, uses: new Set((shown.uses.get(f.path) ?? []).map((l) => l.to)).size }))
     .filter((x) => x.f.layer !== 'helpers' && x.users + x.uses > 2)
@@ -116,7 +117,7 @@ export function StartHere({ shown, feature, onSelect }: { shown: Shown; feature:
             {busiest.map(({ f, users, uses }) => (
               <li key={f.path}>
                 <button type="button" onClick={() => onSelect(f.path)}>
-                  {f.name}
+                  {names.get(f.path)}
                 </button>
                 <span>
                   used by {users}, uses {count(uses, 'file')}

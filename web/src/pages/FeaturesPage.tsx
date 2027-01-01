@@ -17,8 +17,9 @@ const GROUPS: { kind: Feature['kind']; label: string }[] = [
   { kind: 'screen', label: 'On screen' },
   { kind: 'command', label: 'Commands' },
   { kind: 'automatic', label: 'By itself' },
-  { kind: 'request', label: 'Addresses no screen asks for' },
+  { kind: 'request', label: 'Requests, no caller found' },
   { kind: 'load', label: 'Loads data' },
+  { kind: 'display', label: 'Other buttons' },
 ];
 
 export function FeaturesPage() {
@@ -69,7 +70,7 @@ function Features(page: PageData) {
       ) : null}
       {table ? (
         <Section title="Which feature uses which file" note="The number is the place of the file on the feature's way. A full column is a file that many features depend on: change it with care.">
-          <Matrix features={data.features.filter((f) => f.kind !== 'load' && filesOf(f, version).length > 1)} shown={shown} version={version} urls={urls} />
+          <Matrix features={data.features.filter((f) => f.kind !== 'load' && f.kind !== 'display' && filesOf(f, version).length > 1)} shown={shown} version={version} urls={urls} />
         </Section>
       ) : (
         <div className="bp-with-list">
@@ -127,7 +128,9 @@ function OneFeature({ projectId, rev, feature, shown, version, urls }: PageData 
       {detail.error ? <ErrorState title="The feature could not be followed" {...errorMessage(detail.error)} onRetry={() => void detail.refetch()} /> : null}
       {detail.data ? (
         <>
+          {feature.kind === 'display' ? <p className="muted">No saving, no request and no AI was found behind this button.</p> : null}
           <Journey data={detail.data} shown={shown} names={names} urls={urls} />
+          <OpenEnds feature={feature} urls={urls} />
           <WhereToChange data={detail.data} names={names} urls={urls} />
           <FilesInIt data={detail.data} shown={shown} names={names} urls={urls} />
         </>
@@ -139,6 +142,7 @@ function OneFeature({ projectId, rev, feature, shown, version, urls }: PageData 
 function Trigger({ feature }: { feature: Feature }) {
   if (feature.about) return <p lang="und">{feature.about}</p>;
   if (feature.kind === 'load') return <p>Runs when a screen opens, or when another program asks for the data.</p>;
+  if (feature.kind === 'request') return <p>No code of this project was found that asks for it. Another program may, or a screen in a way that CodeAtlas cannot follow.</p>;
   const [first, ...rest] = feature.triggers;
   if (!first) return null;
   return (
@@ -146,6 +150,26 @@ function Trigger({ feature }: { feature: Feature }) {
       Starts with <span lang="und">“{first.label}”</span>
       {rest.length ? <span title={rest.map((t) => t.label).join(', ')}> and {rest.length} more</span> : null} in <code>{fileName(first.ref.path)}</code>
     </p>
+  );
+}
+
+/** Where the way could not be followed to its end. Without this, a missing step would look like nothing happens. */
+function OpenEnds({ feature, urls }: { feature: Feature; urls: Urls }) {
+  if (!feature.open.length) return null;
+  return (
+    <Section title="What could not be followed" note="Something more may happen here. The line in the code shows where to look.">
+      <ul className="bp-open">
+        {feature.open.map(({ text, ref }) => (
+          <li key={text}>
+            {text}{' '}
+            <Link to={urls.code(ref.path, ref.line)}>
+              {fileName(ref.path)}
+              {ref.line ? `, line ${ref.line}` : ''}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </Section>
   );
 }
 

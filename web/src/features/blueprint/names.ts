@@ -3,7 +3,9 @@
 /** "POST /api/tasks" */
 export const isAddress = (name: string): boolean => /^[A-Z]+ \//.test(name);
 /** "createTask()"; an address, "on click (button)" and "answer to GET /api/tasks" stay as they are */
-export const callText = (name: string): string => (/\s/.test(name) ? name : `${name}()`);
+export const callText = (name: string): string => (/\s/.test(name) ? addressText(name) : `${name}()`);
+/** An address that answers every kind of request (Django) is written without a kind: "/new/". */
+export const addressText = (name: string): string => name.replace(/\b(ALL|ANY) (?=\/)/, '');
 
 export const fileName = (path: string): string => path.split('/').at(-1) ?? path;
 

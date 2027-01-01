@@ -120,7 +120,10 @@ export class JsControls {
   private handlerTarget(e: ts.Expression): { fn?: ts.ArrowFunction | ts.FunctionExpression; refs: string[]; text: string } {
     const u = unwrap(e);
     if (isFunctionLike(u)) return { fn: u, refs: [], text: fnSummary(u) };
-    if (isReference(u)) return { refs: [exprPath(u)], text: exprPath(u) };
+    if (isReference(u)) {
+      const given = ts.isIdentifier(u) ? behindFormHook(u) : null;
+      return given ? { ...this.handlerTarget(given), text: exprPath(u) } : { refs: [exprPath(u)], text: exprPath(u) };
+    }
     const text = collapse(u.getText(this.x.sf), 80);
     if (ts.isConditionalExpression(u)) {
       const branches = [u.whenTrue, u.whenFalse].filter((b) => !NOTHING.test(b.getText(this.x.sf)));
@@ -681,6 +684,23 @@ export class JsControls {
     }
     return /([^/]+)\.(vue|svelte)$/i.exec(this.x.path)?.[1] ?? null;
   }
+}
+
+/** `const [state, formAction] = useActionState(createPost, {})`: formAction runs createPost */
+function behindFormHook(name: ts.Identifier): ts.Expression | null {
+  for (let at: ts.Node | undefined = name.parent; at; at = at.parent) {
+    if (!ts.isBlock(at) && !ts.isSourceFile(at)) continue;
+    for (const s of at.statements) {
+      if (!ts.isVariableStatement(s)) continue;
+      for (const d of s.declarationList.declarations) {
+        const second = ts.isArrayBindingPattern(d.name) ? d.name.elements[1] : undefined;
+        if (!second || !ts.isBindingElement(second) || !ts.isIdentifier(second.name) || second.name.text !== name.text) continue;
+        const made = d.initializer && unwrap(d.initializer);
+        return made && ts.isCallExpression(made) && /(^|\.)use(ActionState|FormState)$/.test(made.expression.getText()) ? (made.arguments[0] ?? null) : null;
+      }
+    }
+  }
+  return null;
 }
 
 /** JSX tag that renders a DOM element directly: lowercase (`button`, `my-element`), `svg:rect`, or `motion.button`-style wrappers of an HTML tag. */

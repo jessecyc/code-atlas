@@ -159,7 +159,7 @@ export function FolderSummary({ selection, onChange }: { selection: FolderSelect
       ))}
       {truncated ? (
         <Notice tone="warn" title={`The folder is larger than the limit of ${describeFolderLimits(FOLDER_LIMITS, formatBytes)}`}>
-          Choose a smaller folder inside it, or go on with the first {count(files.length, 'file')}. The overview will say what is missing.
+          Choose a smaller folder inside it, or go on with the first {count(files.length, 'file')}. The pages will say that files are missing.
           <label className="choice">
             <input type="checkbox" checked={partialAccepted} onChange={(e) => onChange({ ...selection, partialAccepted: e.target.checked })} />
             <span>Go on without the rest</span>

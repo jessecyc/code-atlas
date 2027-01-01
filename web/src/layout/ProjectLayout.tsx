@@ -159,7 +159,7 @@ function FirstReading({ data }: { data: ProjectDetailResponse }) {
         title={project.name}
         lede={
           running
-            ? `CodeAtlas is reading the project. Nothing in it is run or changed. The overview opens as soon as it is ready. ${LARGE_PROJECTS} ${latestJob ? readingTimeText(latestJob) : ''}`.trim()
+            ? `CodeAtlas is reading the project. Nothing in it is run or changed. The drawing opens as soon as it is ready. ${LARGE_PROJECTS} ${latestJob ? readingTimeText(latestJob) : ''}`.trim()
             : 'There is nothing to show yet, because the project was not read to the end.'
         }
       />

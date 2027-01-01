@@ -21,12 +21,14 @@ import type { CallSite, PackageOrigin, Project } from './callers.js';
 import { joinRoutePath, pushUnique, returnTypeOf, symId, uniqueQName } from './common.js';
 import { USER_EVENTS } from './controlTypes.js';
 import { settleControls } from './controls.js';
-import type { FileLink, ImportBinding, MountMeta, MutationTarget, ParseUnit, RouteMeta } from './linkTypes.js';
+import { CONTEXT, type FileLink, type ImportBinding, type MountMeta, type MutationTarget, type ParseUnit, type RouteMeta } from './linkTypes.js';
 import { PackageTracer } from './packages.js';
+import { settleTemplates } from './templates.js';
 import { settleStarts } from './programs.js';
 import { settleRequests } from './requests.js';
 import { PY_STDLIB, isNodeBuiltin, type ResolverContext } from './resolve.js';
 import { servedImports } from './servedImports.js';
+import { settleServices, settleStores } from './stores.js';
 import { ValueReader, openPlace, textVal, type NameResolver, type Place, type Val } from './values.js';
 
 export interface Unit {
@@ -87,6 +89,9 @@ function isClassLike(u: Unit, s: SymbolInfo): boolean {
   return s.kind === 'class' || (s.kind === 'component' && (u.link.classBases.has(s.qualifiedName) || u.link.classFields.has(s.qualifiedName) && [...u.byQName.keys()].some((q) => q.startsWith(`${s.qualifiedName}.`) && u.byQName.get(q)?.kind === 'method')));
 }
 
+/** every router of the project: the file it is made in, and the routes written on it anywhere */
+type RouterNodes = Map<string, { unit: Unit; routes: { meta: RouteMeta; pf: ParsedFile }[] }>;
+
 export class Linker implements Project, NameResolver {
   private readonly units = new Map<string, Unit>();
   private readonly packages = new PackageTracer(this);
@@ -115,15 +120,19 @@ export class Linker implements Project, NameResolver {
   }
 
   run(): void {
+    this.settleForms();
     this.confirmModels(); // before renaming: pending facts carry pre-rename symbol ids
     this.composeRoutes();
     this.renameSynthetic();
     this.resolvePendingRefs();
     servedImports(this);
     settleAiCalls(this); // before the calls: a recognised call is not "unresolved"
+    settleStores(this);
     this.resolveCalls();
+    settleServices(this); // after the calls: a function of the project is not a service
     this.classifyReceivers();
     this.resolveMainCalls();
+    settleTemplates([...this.units.values()], this.context.paths);
     this.substituteConsts();
     this.fixVia();
     this.confirmTransactions();
@@ -179,8 +188,29 @@ export class Linker implements Project, NameResolver {
 
   /** What `useActions()` hands back, when that function returns an object of things made inside it. */
   private resultRef(u: Unit, callee: string, scope: SymbolInfo | null, depth: number): Ref | null {
+    if (callee.startsWith(CONTEXT)) return this.contextRef(u, callee.slice(CONTEXT.length));
     const r = this.resolveExpr(u, callee, scope, depth + 1);
-    return r?.kind === 'symbol' && r.unit.link.returnedMembers.has(r.sym) ? { kind: 'result', unit: r.unit, of: r.sym } : null;
+    if (r?.kind !== 'symbol') return null;
+    const context = r.unit.link.contextHooks.get(r.sym);
+    if (context) return this.contextRef(r.unit, context);
+    return r.unit.link.returnedMembers.has(r.sym) ? { kind: 'result', unit: r.unit, of: r.sym } : null;
+  }
+
+  /** What a React context holds: the object its provider was given, in whichever file that is. */
+  private contextRef(u: Unit, name: string): Ref | null {
+    const key = this.homeOf(u, name);
+    if (!this.contexts) {
+      this.contexts = new Map();
+      for (const t of this.units.values()) for (const [local, of] of t.link.contexts) this.contexts.set(this.homeOf(t, local), { kind: 'result', unit: t, of });
+    }
+    return this.contexts.get(key) ?? null;
+  }
+  private contexts: Map<string, Ref> | null = null;
+
+  /** the file a module-level name is made in, with its name there */
+  private homeOf(u: Unit, name: string): string {
+    const r = u.link.bindings.has(name) ? this.resolveExpr(u, name, null, 0) : null;
+    return r?.kind === 'var' ? `${r.unit.pf.path}::${r.name}` : r?.kind === 'symbol' ? `${r.unit.pf.path}::${r.sym.qualifiedName}` : `${u.pf.path}::${name}`;
   }
 
   /**
@@ -438,27 +468,25 @@ export class Linker implements Project, NameResolver {
   // -------------------------------------------------------------------------
 
   private composeRoutes(): void {
-    const nodes = new Map<string, { unit: Unit; metas: RouteMeta[] }>();
-    for (const u of this.units.values()) {
-      for (const rm of u.link.routes) {
-        const n = nodes.get(rm.routerKey) ?? { unit: u, metas: [] };
-        n.metas.push(rm);
-        nodes.set(rm.routerKey, n);
-      }
-    }
+    const nodes: RouterNodes = new Map();
+    const nodeAt = (u: Unit, written: string) => {
+      const { unit, key } = this.homeOfRouter(u, written);
+      return nodes.get(key) ?? nodes.set(key, { unit, routes: [] }).get(key)!;
+    };
+    for (const u of this.units.values()) for (const meta of u.link.routes) nodeAt(u, meta.routerKey).routes.push({ meta, pf: u.pf });
     if (!nodes.size) return;
+    // a router that only passes requests on to others has no address of its own, but its prefix counts for theirs
+    for (const u of this.units.values()) for (const m of u.link.mounts) nodeAt(u, m.parentKey);
     const incoming = new Map<string, MountMeta[]>();
     for (const u of this.units.values()) {
       for (const m of u.link.mounts) {
         for (const key of this.mountTargets(u, m, nodes)) {
-          if (key === m.parentKey) continue;
-          const list = incoming.get(key) ?? [];
-          list.push(m);
-          incoming.set(key, list);
+          const parentKey = this.homeOfRouter(u, m.parentKey).key;
+          if (key === parentKey) continue;
+          incoming.set(key, [...(incoming.get(key) ?? []), { ...m, parentKey }]);
         }
       }
     }
-    if (!incoming.size) return;
     type Pfx = { prefix: string; middleware: string[]; override: boolean };
     const memo = new Map<string, Pfx[]>();
     const prefixesOf = (key: string, stack: Set<string>): Pfx[] => {
@@ -481,30 +509,39 @@ export class Linker implements Project, NameResolver {
       return res;
     };
     for (const [key, node] of nodes) {
-      if (!incoming.has(key)) continue;
+      const made = node.unit.link.routerPrefixes.get(key.slice(node.unit.pf.path.length + 2));
+      if (!incoming.has(key) && !made?.prefix) continue;
       const pfx = prefixesOf(key, new Set());
-      for (const meta of node.metas) {
+      for (const { meta, pf } of node.routes) {
         if (/^\^|^\/\^|[()]/.test(meta.rawPath)) continue; // regex paths are left as written
         const own = meta.route;
         const [ownMiddleware, ownShared] = [own.middleware, own.sharedMiddleware ?? 0];
         pfx.forEach((p, i) => {
           const shared = p.middleware.length + ownShared;
           const guarded = { middleware: [...p.middleware, ...ownMiddleware], ...(shared ? { sharedMiddleware: shared } : {}) };
-          const own = p.override && meta.ownPrefixOverridable ? '' : meta.ownPrefix;
-          const path = p.prefix || own ? joinRoutePath(p.prefix, own, meta.rawPath) : meta.rawPath;
+          const own = p.override && (made?.overridable ?? meta.ownPrefixOverridable) ? '' : (made?.prefix ?? meta.ownPrefix);
+          const path = p.prefix || own || meta.route.framework === 'django' ? joinRoutePath(p.prefix, own, meta.rawPath) : meta.rawPath;
           if (i === 0) {
             meta.route.path = path;
             Object.assign(meta.route, guarded);
           } else {
             const clone: ParsedRoute = { ...meta.route, path, ...guarded };
-            node.unit.pf.routes.push(clone);
+            pf.routes.push(clone);
           }
         });
       }
     }
   }
 
-  private mountTargets(u: Unit, m: MountMeta, nodes: Map<string, { unit: Unit; metas: RouteMeta[] }>): string[] {
+  /** `from app.auth import bp`: the routes written on it belong to the router of that file */
+  private homeOfRouter(u: Unit, key: string): { unit: Unit; key: string } {
+    const name = key.slice(u.pf.path.length + 2);
+    if (name.includes('::') || !u.link.bindings.get(name)?.resolvedPath) return { unit: u, key };
+    const r = this.resolveExpr(u, name, null, 0);
+    return r?.kind === 'var' && r.unit !== u ? { unit: r.unit, key: `${r.unit.pf.path}::${r.name}` } : { unit: u, key };
+  }
+
+  private mountTargets(u: Unit, m: MountMeta, nodes: RouterNodes): string[] {
     const t = m.target;
     if (t.kind === 'router-key') return nodes.has(t.key) ? [t.key] : [];
     if (t.kind === 'module') {
@@ -517,7 +554,7 @@ export class Linker implements Project, NameResolver {
     return this.refRouterKeys(r, nodes);
   }
 
-  private refRouterKeys(r: Ref | null, nodes: Map<string, { unit: Unit; metas: RouteMeta[] }>): string[] {
+  private refRouterKeys(r: Ref | null, nodes: RouterNodes): string[] {
     if (!r) return [];
     const path = r.unit.pf.path;
     if (r.kind === 'var') {
@@ -534,7 +571,7 @@ export class Linker implements Project, NameResolver {
     return [];
   }
 
-  private moduleRouterKeys(t: Unit, nodes: Map<string, { unit: Unit; metas: RouteMeta[] }>): string[] {
+  private moduleRouterKeys(t: Unit, nodes: RouterNodes): string[] {
     if (t.link.lang === 'js') {
       const d = this.resolveDefault(t, 0);
       if (d && d.kind !== 'module') {
@@ -750,11 +787,19 @@ export class Linker implements Project, NameResolver {
   // 0. mongoose models used through imported bindings
   // -------------------------------------------------------------------------
 
+  /** Django: `form.save()` saves rows of the table that the form was made for, which is written in another file */
+  private settleForms(): void {
+    const models = new Map([...this.units.values()].flatMap((u) => [...u.link.formModels]));
+    for (const u of this.units.values()) for (const d of u.pf.dataAccess) if (d.statement === 'form.save') d.target = (d.target && models.get(d.target)) ?? null;
+  }
+
   private confirmModels(): void {
     for (const u of this.units.values()) {
       for (const p of u.link.pendingModelFacts) {
         const b = u.link.bindings.get(p.local);
-        if (!b?.resolvedPath || !this.isModelExport(b.resolvedPath, b.imported, p.method, 0)) continue;
+        if (!b?.resolvedPath || !this.isModelExport(b.resolvedPath, b.imported, p.method, 0, p.onlyModels)) continue;
+        const made = this.units.get(b.resolvedPath);
+        if (made && !this.usesMongoose(made) && made.pf.imports.some((i) => i.packageName === 'sequelize')) p.fact.via = 'sequelize';
         const list = u.pf.dataAccess;
         let i = list.length;
         while (i > 0 && list[i - 1].line > p.fact.line) i--;
@@ -773,7 +818,7 @@ export class Linker implements Project, NameResolver {
    * mongoose.model() / model(), or exports it while using mongoose itself; re-exports are followed.
    * A module that never touches mongoose (a constants file exporting an array) is never a model source.
    */
-  private isModelExport(path: string, imported: string, method: string, depth: number): boolean {
+  private isModelExport(path: string, imported: string, method: string, depth: number, onlyModels = false): boolean {
     const t = this.units.get(path);
     if (!t || t.link.lang !== 'js' || depth > 6) return false;
     const models = t.link.mongooseModels;
@@ -781,14 +826,14 @@ export class Linker implements Project, NameResolver {
     if (imported === '=' || imported === 'default') {
       if (models.has('default') || (t.link.defaultLocal !== null && models.has(t.link.defaultLocal))) return true;
       if (t.link.defaultMembers.has(method)) return false; // an exported object with its own `find`
-      return (t.link.defaultLocal !== null || t.link.defaultInstance !== null) && this.usesMongoose(t);
+      return !onlyModels && (t.link.defaultLocal !== null || t.link.defaultInstance !== null) && this.usesMongoose(t);
     }
     const e = t.link.exports.get(imported);
-    if (e?.local) return models.has(e.local) || this.usesMongoose(t);
-    if (e?.reexport) return !!e.reexport.resolvedPath && this.isModelExport(e.reexport.resolvedPath, e.reexport.imported, method, depth + 1);
+    if (e?.local) return models.has(e.local) || (!onlyModels && this.usesMongoose(t));
+    if (e?.reexport) return !!e.reexport.resolvedPath && this.isModelExport(e.reexport.resolvedPath, e.reexport.imported, method, depth + 1, onlyModels);
     const dm = t.link.defaultMembers.get(imported);
-    if (dm) return models.has(dm) || this.usesMongoose(t);
-    for (const sp of t.link.starExports) if (sp && this.isModelExport(sp, imported, method, depth + 1)) return true;
+    if (dm) return models.has(dm) || (!onlyModels && this.usesMongoose(t));
+    for (const sp of t.link.starExports) if (sp && this.isModelExport(sp, imported, method, depth + 1, onlyModels)) return true;
     return false;
   }
 

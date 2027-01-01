@@ -20,13 +20,15 @@ import {
   TextQuote,
   Workflow,
 } from 'lucide-react';
-import type { SearchResponse, SearchResult } from '@codeatlas/shared';
+import type { Feature, SearchResponse, SearchResult } from '@codeatlas/shared';
 import { api, errorMessage, getJson } from '../../lib/api';
 import { useProject } from '../../lib/hooks';
 import { pathOfNode, projectBase, targetUrl } from '../../lib/nav';
 import { PROJECT_MENU_PAGES, PROJECT_TABS } from '../../lib/words';
 import { Spinner } from '../../components/feedback';
+import { count } from '../../lib/words';
 import { useUi } from '../../state/ui';
+import { useBlueprint } from '../blueprint/data';
 import { useProjects } from './hooks';
 import { PAGE_KEYS } from './shortcuts';
 import { detailBeside, groupsOf, inShownOrder } from './listOrder';
@@ -41,6 +43,19 @@ interface Item {
   run: () => void;
 }
 
+/** Features come from the Features page itself, by title and by the texts on their buttons. */
+function featureItems(features: Feature[], needle: string): { id: string; title: string; detail: string }[] {
+  const by = (f: Feature) => f.triggers.find((t) => t.label.toLowerCase().includes(needle));
+  return features
+    .filter((f) => f.title.toLowerCase().includes(needle) || by(f))
+    .sort((a, b) => Number(b.title.toLowerCase().includes(needle)) - Number(a.title.toLowerCase().includes(needle)))
+    .slice(0, MAX_FEATURES)
+    .map((f) => {
+      const start = by(f) ?? f.triggers[0];
+      return { id: f.id, title: f.title, detail: start && start.label !== f.title ? `starts with “${start.label}”` : count(f.files[0]?.length ?? 0, 'file') };
+    });
+}
+
 /** several kinds of result can share a group: the reader looks for a thing, not for its technical kind */
 const RESULT_GROUPS: Partial<Record<SearchResult['type'], { label: string; icon: ReactNode }>> = {
   door: { label: 'Features', icon: <Workflow size={15} aria-hidden /> },
@@ -51,6 +66,7 @@ const RESULT_GROUPS: Partial<Record<SearchResult['type'], { label: string; icon:
 /** what one looks for by name comes before what merely contains the word */
 const ORDER: SearchResult['type'][] = ['door', 'file', 'symbol', 'text'];
 const MIN_QUERY = 2;
+const MAX_FEATURES = 8;
 
 function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
@@ -105,6 +121,7 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
   const projects = useProjects(false);
   const project = useProject(projectId ?? '');
   const revKey = rev ?? project.data?.activeRevision?.id ?? 'active';
+  const features = useBlueprint(projectId ?? '', revKey).data?.features;
   // a project that was never read has no pages yet
   const hasPages = Boolean(project.data?.activeRevision);
   const setAskOpen = useUi((s) => s.setAskOpen);
@@ -130,11 +147,23 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
     const out: Item[] = [];
     const needle = q.trim().toLowerCase();
     const match = (s: string) => !needle || s.toLowerCase().includes(needle);
+    if (projectId && features && needle.length >= MIN_QUERY) {
+      for (const f of featureItems(features, needle)) {
+        out.push({
+          id: `f:${f.id}`,
+          group: RESULT_GROUPS.door!.label,
+          label: f.title,
+          detail: f.detail,
+          icon: RESULT_GROUPS.door!.icon,
+          run: () => go(targetUrl(projectId, { type: 'door', doorId: f.id }, rev)),
+        });
+      }
+    }
     if (projectId && search.data && dq.length >= MIN_QUERY) {
       for (const r of [...search.data.results].sort((a, b) => ORDER.indexOf(a.type) - ORDER.indexOf(b.type))) {
         const meta = RESULT_GROUPS[r.type];
         // a file opens with everything connected to it; a function opens where it is written
-        if (!meta) continue;
+        if (!meta || (r.type === 'door' && features)) continue;
         const path = r.type === 'file' ? (r.target.type === 'code' ? r.target.path : r.target.type === 'node' ? pathOfNode(r.target.nodeId) : null) : null;
         const { label } = r;
         out.push({
@@ -192,7 +221,7 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
     for (const c of commands) if (match(c.label)) out.push(c);
     // the arrow keys and Enter go through the list in the order it is shown, group after group
     return inShownOrder(out.slice(0, 60));
-  }, [q, dq, projectId, hasPages, rev, search.data, projects.data, openDialog, setAskOpen]);
+  }, [q, dq, projectId, hasPages, rev, features, search.data, projects.data, openDialog, setAskOpen]);
 
   useEffect(() => setActive(0), [q, search.data]);
 
@@ -249,7 +278,7 @@ function PaletteBody({ onClose, projectId, rev }: { onClose: () => void; project
             The search did not work. {errorMessage(search.error).message}
           </div>
         ) : null}
-        {projectId && dq.length >= MIN_QUERY && search.data && !search.data.results.length ? (
+        {projectId && dq.length >= MIN_QUERY && search.data && !search.data.results.length && !items.length ? (
           <div className="palette-note" role="status">
             Nothing was found for “{dq}”. Try part of a file or function name.
           </div>

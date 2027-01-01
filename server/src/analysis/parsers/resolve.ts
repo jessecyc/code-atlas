@@ -147,7 +147,21 @@ export function probeJsFile(ctx: ResolverContext, base: string | null): string |
   return null;
 }
 
-export function jsPackageName(spec: string): string {
+/** addresses that hand out npm packages: `https://esm.sh/@supabase/supabase-js@2`, and the `npm:` and `jsr:` of Deno */
+const PACKAGE_ADDRESS = /^(?:npm:\/?|jsr:\/?|https:\/\/(?:esm\.sh\/(?:v\d+\/|stable\/)?|cdn\.skypack\.dev\/|unpkg\.com\/|cdn\.jsdelivr\.net\/npm\/|deno\.land\/x\/))((?:@[^/@]+\/)?[^/@?]+)(?:@[^/?]*)?/;
+/** Google's own address for its library: `https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js` */
+const FIREBASE_ADDRESS = /^https:\/\/www\.gstatic\.com\/firebasejs\/[^/]+\/firebase-([a-z-]+?)(?:-lite)?\.js$/;
+
+/** The import as it is written with npm: "@supabase/supabase-js" for the address of that package, otherwise unchanged. */
+export function packageSpec(spec: string): string {
+  const firebase = FIREBASE_ADDRESS.exec(spec);
+  if (firebase) return `firebase/${firebase[1]}`;
+  const found = PACKAGE_ADDRESS.exec(spec);
+  return found ? `${found[1]}${spec.slice(found[0].length).replace(/\?.*$/, '')}` : spec;
+}
+
+export function jsPackageName(written: string): string {
+  const spec = packageSpec(written);
   if (spec.startsWith('@')) return spec.split('/').slice(0, 2).join('/');
   return spec.split('/')[0];
 }

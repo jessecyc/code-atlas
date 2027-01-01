@@ -87,6 +87,9 @@ export function collapse(text: string, max = 120): string {
   return s.length > max ? `${s.slice(0, Math.max(1, max - 1))}…` : s;
 }
 
+/** Wide gaps become one space. A pattern with several optional gaps tries every way to share a long one between them. */
+export const oneSpace = (line: string): string => line.replace(/(?<=\S)\s{2,}/g, ' ');
+
 /** First paragraph of a doc comment / docstring, whitespace-collapsed, max 400 chars. */
 export function firstParagraph(doc: string | null | undefined): string | null {
   if (!doc) return null;

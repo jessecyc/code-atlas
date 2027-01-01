@@ -11,7 +11,7 @@ import { Button } from '../../components/ui';
 import type { Shown, Urls } from './data';
 import { LAYER_LOOK, layerOf } from './layers';
 import { hop, Lines, useMeasured, type Box, type Line } from './lines';
-import { callText, fileName, isAddress } from './names';
+import { addressText, callText, fileName, isAddress } from './names';
 
 const FIRST = 14;
 const MAX_FUNCTIONS = 4;
@@ -42,7 +42,8 @@ const answerTo = (s: JourneyStop) => s.runs.find((r) => r.name === `answer to ${
 const runsOf = (s: JourneyStop) => s.runs.filter((r) => r !== answerTo(s));
 function ViaAddress({ stop, urls }: { stop: JourneyStop; urls: Urls }) {
   const answer = answerTo(stop);
-  return <code className="bp-via">{answer ? <Link to={urls.code(stop.path, answer.line)}>{stop.via}</Link> : stop.via}</code>;
+  const text = addressText(stop.via ?? '');
+  return <code className="bp-via">{answer ? <Link to={urls.code(stop.path, answer.line)}>{text}</Link> : text}</code>;
 }
 
 export function Journey({ data, shown, names, urls }: { data: FeatureResponse; shown: Shown; names: Map<string, string>; urls: Urls }) {

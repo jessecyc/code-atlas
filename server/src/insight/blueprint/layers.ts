@@ -4,7 +4,18 @@ import { isFunction, lineOf, type CodeIndex } from './facts.js';
 
 const SCREEN_FOLDER = /(^|\/)(pages|views|screens|routes)\//;
 const NEXT_PAGE = /(^|\/)app\/(.*\/)?(page|layout)\.[jt]sx?$/;
-const DATA_NAME = /(^|[/_.-])(db|database|store|stores|storage|repository|repositories|dao|persistence)([/_.-]|$)|repository\.\w+$/i;
+const DATA_NAME = /(^|[/_.-])(db|database|store|stores|storage|repository|repositories|dao|persistence|prisma|migrations)([/_.-]|$)|repository\.\w+$/i;
+const DATA_LANGUAGES = new Set(['prisma', 'sql']);
+const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
+/** Next.js: `"use server"` at the top of a file, and the file that looks at every request before a page is made */
+const SERVER_ONLY_FILE = /^['"]use server['"]/;
+const BEFORE_EVERY_PAGE = /^(.*\/)?(middleware|instrumentation)\.[jt]s$/;
+const BROWSER_ONLY_FILE = /^['"]use client['"]/;
+/** code that Supabase runs, also what its functions share */
+const EDGE_FUNCTION = /(^|\/)supabase\/functions\//;
+/** packages that do not run in a browser */
+const SERVER_PACKAGE =
+  /(?:from\s+|require\(\s*|import\s+)['"](?:node:[\w/]+|fs(?:\/promises)?|child_process|net|server-only|next\/(?:headers|server)|@prisma\/client|mongoose|mongodb|pg|mysql2?(?:\/promise)?|better-sqlite3|sqlite3?|postgres|ioredis|redis|express|fastify|koa|nodemailer|resend|stripe|bcrypt(?:js)?|jsonwebtoken|firebase-admin(?:\/[\w-]+)?|drizzle-orm\/(?!.*-core)[\w-]+)['"]/;
 const AI_FOLDER = /(^|\/)(prompts?|llm)\//i;
 const START_LANGUAGES = new Set(['shell', 'batch', 'powershell', 'bat']);
 const START_FILE = /\.(bat|cmd|command|sh|ps1)$/i;
@@ -44,10 +55,13 @@ export function placeFiles(ix: CodeIndex, links: FileLink[], paths: string[]): M
 
   const usedBy = groupNames(links.map((l) => [l.to, l.from]));
   const uses = groupNames(links.filter((l) => l.kind === 'uses').map((l) => [l.from, l.to]));
+  const onServer = serverFiles(ix, links, paths, routes);
   const inBrowser = (path: string): boolean => {
+    const language = languageOf(ix, path);
+    if (onServer.has(path) || !(SCRIPT_FILE.test(path) || PAGE_LANGUAGES.has(language) || path.endsWith('.ipynb'))) return false;
     const node = ix.fileNodes.get(path);
     const unit = ix.unitOf(path);
-    return Boolean((node && seen.has(node.id)) || (unit && (seen.has(unit) || units.get(unit)?.kind === 'client'))) || PAGE_LANGUAGES.has(languageOf(ix, path)) || /\.(tsx|jsx)$/.test(path);
+    return Boolean((node && seen.has(node.id)) || (unit && (seen.has(unit) || units.get(unit)?.kind === 'client'))) || PAGE_LANGUAGES.has(language) || /\.(tsx|jsx)$/.test(path);
   };
   const browser = new Set(paths.filter((p) => inBrowser(p) && !routes.has(p)));
   // a plain helper file that only browser files use runs in the browser too (lib/ of a Next.js or React app)
@@ -55,12 +69,21 @@ export function placeFiles(ix: CodeIndex, links: FileLink[], paths: string[]): M
     grew = false;
     for (const p of paths) {
       const users = usedBy.get(p) ?? [];
-      if (!browser.has(p) && !routes.has(p) && !commands.has(p) && !stored.has(p) && users.length && users.every((u) => browser.has(u))) {
+      if (!browser.has(p) && !onServer.has(p) && !routes.has(p) && !commands.has(p) && !stored.has(p) && SCRIPT_FILE.test(p) && users.length && users.every((u) => browser.has(u))) {
         browser.add(p);
         grew = true;
       }
     }
   }
+  const tablesIn = groupNames(insight.facts.data.tables.flatMap((t): [string, string][] => (t.ref && t.fields.length ? [[t.ref.path, t.name]] : [])));
+  /** what the running app itself uses is not only there to start it */
+  const inStartUnit = (path: string): boolean => {
+    const unit = ix.unitOf(path);
+    return Boolean(unit && starters.has(unit));
+  };
+  const atWork = new Set(paths.filter((p) => !inStartUnit(p)));
+  const isStarter = (path: string): boolean => inStartUnit(path) && !atWork.has(path);
+  for (const p of atWork) for (const used of uses.get(p) ?? []) if (!/(^|\/)__init__\.py$/.test(used)) atWork.add(used);
   const foldersHoldScreens = paths.some((p) => browser.has(p) && (SCREEN_FOLDER.test(p) || NEXT_PAGE.test(p)));
 
   const place = (path: string): Placed => {
@@ -69,16 +92,18 @@ export function placeFiles(ix: CodeIndex, links: FileLink[], paths: string[]): M
       const n = controls.get(path) ?? 0;
       const language = languageOf(ix, path);
       const pressed = n ? `People press or fill in ${times(n, 'thing')} here.` : '';
-      if (language === 'html') return { layer: 'screens', because: 'It is the page the browser opens.' };
+      if (language === 'html') return { layer: 'screens', because: isTemplate(path) ? 'The server fills it in and sends it to the browser.' : 'It is the page the browser opens.' };
       if (SCREEN_FOLDER.test(path) || NEXT_PAGE.test(path)) return { layer: 'screens', because: pressed || 'It is in the folder for screens.' };
       if (ix.fileNodes.get(path)?.kind === 'notebook' || path.endsWith('.ipynb')) return { layer: 'screens', because: 'It is a notebook: people open it and run its cells.' };
       if (n && !foldersHoldScreens && users.filter((u) => browser.has(u)).length <= 1) return { layer: 'screens', because: pressed };
       return { layer: 'browser', because: users.length ? `Used by ${users.length === 1 ? 'a file that runs' : `${users.length} files that run`} in the browser.` : 'It runs in the browser.' };
     }
-    const unit = ix.unitOf(path);
-    if ((unit && starters.has(unit)) || START_FILE.test(path) || START_LANGUAGES.has(languageOf(ix, path))) return { layer: 'start', because: 'It runs before the app, or keeps it up to date.' };
+    const holds = tablesIn.get(path);
+    if (holds || DATA_LANGUAGES.has(languageOf(ix, path))) return { layer: 'data', because: holds ? `It describes ${list(holds.map((t) => `the table ${t}`), 3)}.` : 'It describes how data is stored.' };
+    if (isStarter(path) || START_FILE.test(path) || START_LANGUAGES.has(languageOf(ix, path))) return { layer: 'start', because: 'It runs before the app, or keeps it up to date.' };
     if (routes.has(path)) return { layer: 'entrance', because: `It answers ${times(routes.get(path)!, 'address', 'addresses')}.` };
     if (commands.has(path) || (mains.has(path) && !users.length)) return { layer: 'entrance', because: commands.has(path) ? `${times(commands.get(path)!, 'command')} can be typed for it.` : 'It can be started by itself.' };
+    if (BEFORE_EVERY_PAGE.test(path) && onServer.has(path)) return { layer: 'entrance', because: 'It runs before a page or an address is answered.' };
     if (aiAt.has(path)) return { layer: 'services', because: `It asks ${list(aiAt.get(path)!, 2)}.` };
     if (AI_FOLDER.test(path)) return { layer: 'services', because: 'It is in the folder with the instructions for AI.' };
     const data = stored.get(path);
@@ -92,6 +117,32 @@ export function placeFiles(ix: CodeIndex, links: FileLink[], paths: string[]): M
   return new Map(paths.map((p) => [p, place(p)]));
 }
 
+/** The text from the first line of code on. One pattern for all comments would take forever on a row of slashes. */
+function firstCode(text: string): string {
+  let at = 0;
+  for (;;) {
+    while (at < text.length && /\s/.test(text[at])) at++;
+    const end = text.startsWith('//', at) ? text.indexOf('\n', at) : text.startsWith('/*', at) ? text.indexOf('*/', at + 2) : null;
+    if (end === null) return text.slice(at);
+    if (end < 0) return '';
+    at = end + (text[end] === '*' ? 2 : 1);
+  }
+}
+
+/**
+ * Script files that run on the server although the folder also holds screens: they say so, or they use something that
+ * only exists there, directly or through another file. A screen may use them: a page can be made on the server.
+ */
+function serverFiles(ix: CodeIndex, links: FileLink[], paths: string[], routes: Map<string, number>): Set<string> {
+  const plain = paths.filter((p) => /\.[cm]?[jt]s$/.test(p) && !BROWSER_ONLY_FILE.test(firstCode(ix.headOf(p))));
+  const actions = new Set(plain.filter((p) => SERVER_ONLY_FILE.test(firstCode(ix.headOf(p)))));
+  const found = new Set(plain.filter((p) => EDGE_FUNCTION.test(p) || SERVER_PACKAGE.test(ix.headOf(p)) || routes.has(p) || (BEFORE_EVERY_PAGE.test(p) && /['"]next\/server['"]|NextResponse/.test(ix.headOf(p)))));
+  const couldBe = new Set(plain);
+  // a set takes in what is added while it is walked through; a request to an address is no use of its file
+  for (const p of found) for (const l of links) if (l.to === p && l.kind === 'uses' && couldBe.has(l.from)) found.add(l.from);
+  return new Set([...found, ...actions]);
+}
+
 /** What the file is for: the author's first sentence, or what was found in it. */
 export function jobOf(ix: CodeIndex, path: string, features: Feature[], asked: string[]): FileJob | null {
   const written = ix.fileNodes.get(path)?.documented;
@@ -102,11 +153,14 @@ export function jobOf(ix: CodeIndex, path: string, features: Feature[], asked: s
   if (asked.length) return { text: `Asks the server to: ${list(asked, 4)}.`, from: 'code', ref: at };
   const language = languageOf(ix, path);
   if (language === 'css' || language === 'scss' || language === 'less') return { text: 'The look of the pages: colours, sizes and layout.', from: 'code', ref: at };
-  if (language === 'html') return { text: 'The page the browser opens. It loads the scripts.', from: 'code', ref: at };
+  if (language === 'html') return { text: isTemplate(path) ? 'A page, or a piece of one, that the server fills in.' : `The page the browser opens.${loadsScripts(ix, path) ? ' It loads the scripts.' : ''}`, from: 'code', ref: at };
   const names = ownFunctions(ix, path);
   if (!names.length) return null;
   return { text: `${names.length === 1 ? 'Holds one function: ' : 'Holds the functions '}${list(names.map((n) => `${n}()`), 3)}.`, from: 'code', ref: at };
 }
+
+const isTemplate = (path: string): boolean => /(^|\/)templates\//.test(path);
+const loadsScripts = (ix: CodeIndex, path: string): boolean => Array.from({ length: inventoryOf(ix).get(path)?.lines ?? 0 }, (_, i) => ix.lineAt(path, i + 1)).some((l) => /<script[^>]+src=/i.test(l));
 
 /** functions of the file by how much other files use them, then as written */
 export function ownFunctions(ix: CodeIndex, path: string): string[] {

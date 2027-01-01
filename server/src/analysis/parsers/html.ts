@@ -13,6 +13,7 @@ import { GAP, type ComponentInfo, type ControlLabel } from './controlTypes.js';
 import type { ParseUnit } from './linkTypes.js';
 import { allElements, attrOf, calledFunction, labelOf, parseMarkup, type MarkupElement } from './markup.js';
 import { resolveJsSpecifier, type ResolverContext } from './resolve.js';
+import { TEMPLATE_FOLDER } from './templates.js';
 import { JsExtractor } from './typescript.js';
 
 interface ScriptBlock {
@@ -123,10 +124,19 @@ class TemplateControls {
 
   /** `<form action="/api/tasks" method="post">` sends a request itself. */
   private form(el: MarkupElement, label: ControlLabel, hasHandler: boolean): void {
-    const action = el.tag.toLowerCase() === 'form' ? attrOf(el, 'action') : null;
-    if (!action || action.startsWith('javascript:') || action.includes('{')) return;
+    if (el.tag.toLowerCase() !== 'form' || (hasHandler && !attrOf(el, 'action'))) return;
+    const action = attrOf(el, 'action')?.trim() ?? '';
+    const method = (attrOf(el, 'method') || 'GET').toUpperCase();
+    if (/^(javascript|vbscript|data):/i.test(action)) return; // runs or shows something here, sends nothing
     const line = this.lines.line(el.offset);
-    this.x.pf.httpCalls.push({ method: (attrOf(el, 'method') || 'GET').toUpperCase(), url: action, line, via: 'form', fromSymbolId: null });
+    const named = /^\{\{-?\s*url_for\(\s*['"]([\w.]+)['"]|^\{%-?\s*url\s+['"]([\w:-]+)['"]/.exec(action);
+    const written = action.replace(/\{\{[^}]*\}\}|<%[^%]*%>/g, '{id}');
+    if (named || !action || action === '#') {
+      // without an address the browser sends a form to the page it stands on; only a server page takes that
+      if (!named && (method === 'GET' || !TEMPLATE_FOLDER.test(this.x.path))) return;
+      this.x.link.forms.push({ method, endpoint: named ? (named[1] ?? named[2]) : null, line });
+    } else if (/^\{id\}|\{%/.test(written)) this.x.pf.httpCalls.push({ method, url: null, line, via: 'form', fromSymbolId: null });
+    else this.x.pf.httpCalls.push({ method, url: written, line, via: 'form', fromSymbolId: null });
     if (hasHandler) return;
     const ui: ParsedUiHandler = { event: 'submit', element: '<form>', control: 'form', handlerSymbolId: null, handlerText: '', line, label: null, intrinsic: true, componentName: this.component, significant: true, bodyRange: { startLine: line, endLine: line } };
     this.x.pf.uiHandlers.push(ui);
@@ -178,6 +188,7 @@ export function extractHtmlLike(path: string, text: string, language: string, ct
     pf.imports.push(imp);
     if (res.resolvedPath) link.starImports.push(res.resolvedPath);
   }
+  for (const m of masked.matchAll(/\{%-?\s*(?:extends|include|import|from)\s+['"]([^'"]+)['"]/g)) link.templates.push({ name: m[1], line: idx.line(m.index), scope: null, part: true });
   const template = new TemplateControls(x, parseMarkup(mask(text, outsideOf(blocks.map((b) => [b.start, b.end]), text.length))), idx, isVue ? 'vue' : isSvelte ? 'svelte' : 'page');
   template.record();
   if (!isVue && !isSvelte) {

@@ -76,7 +76,7 @@ function UpgradeCopies({ files }: { files: string[] }) {
               <span className="mono">{file.split(/[\\/]/).pop()}</span>
             </span>
           ))}
-          . {files.length === 1 ? 'It keeps' : 'They keep'} everything as it was then, also projects you deleted later. Delete {files.length === 1 ? 'it' : 'them'} when you no longer want to go back.
+          . {files.length === 1 ? 'It keeps' : 'They keep'} everything but your saved keys as it was then, also projects you deleted later. Delete {files.length === 1 ? 'it' : 'them'} when you no longer want to go back.
         </>
       }
     />

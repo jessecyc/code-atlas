@@ -1,6 +1,7 @@
 /** GET .../blueprint, .../blueprint/file and .../blueprint/feature: how the project is built (shared/src/blueprint.ts). */
-import type { AnalysisBundle, BlueprintFile, BlueprintFileResponse, BlueprintLayer, BlueprintResponse, BlueprintStore, DoorEffect, FactRef, FeatureResponse, FileFunction, StoreUse, SymbolInfo } from '@codeatlas/shared';
+import type { AnalysisBundle, BlueprintFile, BlueprintFileResponse, BlueprintLayer, BlueprintResponse, BlueprintStore, DoorEffect, FactRef, FeatureResponse, FileFunction, FileLink, StoreUse, SymbolInfo } from '@codeatlas/shared';
 import { BLUEPRINT_LAYERS } from '@codeatlas/shared';
+import { ownName } from '../../analysis/facts/tables.js';
 import type { RevisionScope } from '../../routes/helpers.js';
 import { indexCode, isFunction, type ReadFile, lineOf, linksOf, type CodeIndex } from './facts.js';
 import { featuresOf, journeyOf, type FeatureSource } from './features.js';
@@ -22,11 +23,12 @@ function build(scope: RevisionScope, read: ReadFile): Built | null {
   if (known) return known;
   if (!bundle.insight) return null;
   const ix = indexCode(bundle, bundle.insight, read);
-  const asides = asidesOf(ix);
+  const allLinks = linksOf(ix, read);
+  const asides = asidesOf(ix, allLinks);
   const beside = new Set(asides.flatMap((a) => a.files));
   const paths = [...ix.fileNodes.keys()].filter((p) => !beside.has(p) && isPartOfApp(ix, p));
   const inApp = new Set(paths);
-  const links = linksOf(ix).filter((l) => inApp.has(l.from) && inApp.has(l.to));
+  const links = allLinks.filter((l) => inApp.has(l.from) && inApp.has(l.to));
   const placed = placeFiles(ix, links, paths);
   const layers = new Map([...placed].map(([p, x]) => [p, x.layer]));
   const versions = versionsOf(ix);
@@ -72,7 +74,8 @@ function build(scope: RevisionScope, read: ReadFile): Built | null {
     services: ix.insight.facts.services.connects
       .map((c) => ({
         name: c.name,
-        ai: ix.insight.facts.ai.calls.some((x) => c.name.includes(x.provider)),
+        // asked through its library, or by a request to its address
+        ai: ix.insight.facts.ai.calls.some((x) => c.name.includes(x.provider)) || sources.some((s) => s.feature.effects.some((e) => e.kind === 'asks-ai' && c.name.includes(e.what))),
         usedBy: usesOf(ix, c.proof.filter((p) => p.how === 'request' || p.how === 'library').map((p) => p.ref), inApp),
       }))
       .filter((c) => c.usedBy.length),
@@ -89,11 +92,14 @@ export function blueprintResponse(scope: RevisionScope, read: ReadFile): Bluepri
 }
 
 function relationsOf(ix: CodeIndex): BlueprintResponse['relations'] {
-  const names = new Map(ix.bundle.dataModel.entities.map((e) => [e.id, e.name]));
-  const tables = new Set(ix.insight.facts.data.tables.map((t) => t.name));
-  return ix.bundle.dataModel.relations
-    .map((r) => ({ from: names.get(r.from) ?? r.from, to: names.get(r.to) ?? r.to, label: r.label }))
-    .filter((r) => tables.has(r.from) && tables.has(r.to));
+  const { tables } = ix.insight.facts.data;
+  const names = new Map(tables.flatMap((t) => [t.name, t.calledAs].flatMap((n) => (n ? [[ownName(n), t.name] as const] : []))));
+  return tables.flatMap((t) =>
+    t.fields.flatMap((f) => {
+      const to = f.of && names.get(ownName(f.of));
+      return to ? [{ from: t.name, to, label: `${f.name} → ${to}` }] : [];
+    }),
+  );
 }
 
 const CODE_CLASSES = new Set(['source', 'notebook', 'schema']);
@@ -128,13 +134,16 @@ function othersOf(ix: CodeIndex, placed: Set<string>): BlueprintResponse['others
   return groups.filter((g) => g.files.length);
 }
 
-function asidesOf(ix: CodeIndex): BlueprintResponse['others'] {
+/** Tests, and folders beside the app. A file there that the app uses, directly or through others, is part of the app. */
+function asidesOf(ix: CodeIndex, links: FileLink[]): BlueprintResponse['others'] {
   const files = [...ix.fileNodes.keys()];
   const tests = files.filter((p) => inventoryOf(ix).get(p)?.fileClass === 'test');
   const isTest = new Set(tests);
-  return ix.insight.map.asides
-    .map((a) => ({ title: a.title, why: a.why, files: a.id === 'tests' ? tests : a.id.startsWith('unit:') && !a.id.includes('#') ? files.filter((p) => !isTest.has(p) && p.startsWith(a.folder)) : [] }))
-    .filter((a) => a.files.length);
+  const groups = ix.insight.map.asides.map((a) => ({ title: a.title, why: a.why, files: a.id === 'tests' ? tests : a.id.startsWith('unit:') && !a.id.includes('#') ? files.filter((p) => !isTest.has(p) && p.startsWith(a.folder)) : [] }));
+  const beside = new Set(groups.flatMap((a) => a.files));
+  const used = new Set(files.filter((p) => !beside.has(p) && isPartOfApp(ix, p)));
+  for (const p of used) for (const l of links) if (l.from === p && l.kind === 'uses' && !isTest.has(l.to)) used.add(l.to);
+  return groups.map((a) => ({ ...a, files: a.files.filter((p) => !used.has(p)) })).filter((a) => a.files.length);
 }
 
 /** The two folders that hold the same server, when a project has two versions of it. */

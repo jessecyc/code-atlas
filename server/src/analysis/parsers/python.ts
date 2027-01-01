@@ -30,8 +30,13 @@ export interface PyRaw {
   instances?: [string, string, string][];
   /** scope, callee, line, arguments as text, awaited, called on a parameter, recognised as a fact, what is needed to follow it */
   calls?: [string | null, string, number, string, boolean, boolean, boolean, PyFollowed | null][];
-  routes?: { method: string; rawPath: string; ownPrefix: string; overridable: boolean; handler: string; handlerIsSymbol: boolean; line: number; framework: string; routerVar: string; routerScope: string; middleware: string[]; handlerText: string; sends?: Val | null; bodyStart?: number; bodyEnd?: number }[];
+  routes?: { method: string; rawPath: string; ownPrefix: string; overridable: boolean; handler: string; handlerIsSymbol: boolean; line: number; framework: string; routerVar: string; routerScope: string; middleware: string[]; handlerText: string; name?: string | null; sends?: Val | null; bodyStart?: number; bodyEnd?: number }[];
   appMiddleware?: [string, string, number][];
+  routerPrefixes?: Record<string, [string, boolean]>;
+  /** Django: form or serializer -> the class whose rows it saves */
+  formModels?: Record<string, string>;
+  /** page, line, function */
+  templates?: [string, number, string | null][];
   mounts?: { parentVar: string; parentScope: string; prefix: string; targetExpr: string | null; targetModule: string | null; override: boolean; line: number; framework: string }[];
   http?: { method: string | null; methodVal: Val | null; url: string | null; address: Val; base: string | null; via: string; line: number; scope: string | null; client: string | null }[];
   answers?: { status: Val; body: Val; line: number; scope: string | null }[];
@@ -162,6 +167,7 @@ export function convertPython(raw: PyRaw, path: string, ctx: ResolverContext, op
       line: L(r.line),
       framework: r.framework,
       middleware: [...everywhere, ...r.middleware],
+      ...(r.name ? { name: r.name } : {}),
       ...(everywhere.length ? { sharedMiddleware: everywhere.length } : {}),
       ...(r.bodyStart && r.bodyEnd ? { bodyRange: { startLine: L(r.bodyStart), endLine: L(r.bodyEnd) } } : {}),
     };
@@ -170,6 +176,9 @@ export function convertPython(raw: PyRaw, path: string, ctx: ResolverContext, op
     const routerKey = r.routerScope ? `${path}::${r.routerScope}::${r.routerVar}` : `${path}::${r.routerVar}`;
     link.routes.push({ route, routerKey, rawPath: r.rawPath, ownPrefix: r.ownPrefix, ownPrefixOverridable: r.overridable, scope: null, ...(r.sends ? { sends: r.sends } : {}) });
   }
+  for (const [name, [prefix, overridable]] of Object.entries(raw.routerPrefixes ?? {})) link.routerPrefixes.set(name, { prefix, overridable });
+  for (const [form, model] of Object.entries(raw.formModels ?? {})) link.formModels.set(form, model);
+  for (const [name, line, scope] of raw.templates ?? []) link.templates.push({ name, line: L(line), scope: scopeSym(scope) });
   for (const m of raw.mounts ?? []) {
     const parentKey = m.parentScope ? `${path}::${m.parentScope}::${m.parentVar}` : `${path}::${m.parentVar}`;
     const middleware = (raw.appMiddleware ?? []).filter(([app]) => app === m.parentVar).map(([, name]) => name);

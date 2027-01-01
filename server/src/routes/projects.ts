@@ -33,7 +33,7 @@ import { resolveGitHubTarget, validateRef, type GitHubTarget } from '../import/g
 import { normalizeSubdir } from '../import/subdir.js';
 import { publicRevision, newId, ACTIVE_STATUSES, type JobRow, type RevisionRow } from '../db/index.js';
 import { readDemoManifest, resolveDemoVersion } from '../jobs/demos.js';
-import { cancelJob, createSourceJob, jobView, retryJob } from '../jobs/service.js';
+import { cancelJob, createProject, createSourceJob, jobView, retryJob } from '../jobs/service.js';
 import { removeDir, uploadDirFor } from '../jobs/uploads.js';
 import { deleteProject, deleteRevision } from '../services/deletion.js';
 import { track } from '../services/telemetry.js';
@@ -209,19 +209,14 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
       const source = uploadSource(up);
       const defaultName =
         up.kind === 'zip' ? (up.fileName ?? 'Uploaded archive').replace(/\.zip$/i, '') || 'Uploaded archive' : up.rootName ?? 'Uploaded folder';
-      const project = ctx.repos.projects.create({
-        id: projectId,
-        name: up.name ?? defaultName,
-        source,
-        isDemo: false,
-        ignorePatterns: up.ignorePatterns ?? [],
-        aiConsent: up.aiConsent ?? false,
-        status: 'queued',
-      });
-      const job = createSourceJob(ctx, project, source, { refresh: false, uploadDir: dir.rel, jobId });
+      const { project, job } = createProject(
+        ctx,
+        { id: projectId, name: up.name ?? defaultName, source, isDemo: false, ignorePatterns: up.ignorePatterns ?? [], aiConsent: up.aiConsent ?? false },
+        { uploadDir: dir.rel, jobId },
+      );
       track(ctx, { name: 'import.created', projectId, code: up.kind });
       reply.status(202);
-      return { project: ctx.repos.projects.get(projectId)!, revision: null, job: jobView(ctx, job) };
+      return { project, revision: null, job: jobView(ctx, job) };
     }
 
     const body = parse(importJson, req.body ?? {});
@@ -282,19 +277,10 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         break;
       }
     }
-    const project = ctx.repos.projects.create({
-      id: projectId,
-      name,
-      source,
-      isDemo,
-      ignorePatterns: body.ignorePatterns ?? [],
-      aiConsent: body.aiConsent ?? false,
-      status: 'queued',
-    });
-    const job = createSourceJob(ctx, project, source, { refresh: false, jobId });
+    const { project, job } = createProject(ctx, { id: projectId, name, source, isDemo, ignorePatterns: body.ignorePatterns ?? [], aiConsent: body.aiConsent ?? false }, { jobId });
     track(ctx, { name: 'import.created', projectId, code: body.kind });
     reply.status(202);
-    return { project: ctx.repos.projects.get(projectId)!, revision: null, job: jobView(ctx, job) };
+    return { project, revision: null, job: jobView(ctx, job) };
   });
 
   // ---------------------------------------------------------------- project

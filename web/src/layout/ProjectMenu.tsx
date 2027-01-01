@@ -117,11 +117,17 @@ function OtherProjects({ projectId, close }: { projectId: string; close: () => v
   return (
     <>
       <div className="bar-menu-label">{others.length ? 'Other projects' : 'Projects'}</div>
+      {others.length ? (
+        <>
+          <ul className="menu-list">
+            {others.map((p) => (
+              <MenuLink key={p.id} to={projectBase(p.id)} label={p.name} close={close} />
+            ))}
+          </ul>
+          <hr className="menu-sep" />
+        </>
+      ) : null}
       <ul className="menu-list">
-        {others.map((p) => (
-          <MenuLink key={p.id} to={projectBase(p.id)} label={p.name} close={close} />
-        ))}
-        <li className="menu-sep" role="separator" />
         <MenuLink to="/" label="All projects" close={close} />
         <MenuLink to="/import" Icon={Plus} label="Add a project" close={close} />
       </ul>

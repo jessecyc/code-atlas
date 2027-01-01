@@ -163,6 +163,7 @@
 }
 .menu-sep {
   height: 1px;
+  border: 0;
   background: var(--border);
   margin: 6px 8px;
 }

@@ -84,6 +84,7 @@ export function pageUrl(pid: string, page: '' | 'features' | 'files' | 'data', s
 }
 export interface Urls {
   file: (path: string) => string;
+  files: () => string;
   feature: (id: string) => string;
   /** the drawing, with one feature followed through it */
   architecture: (feature?: string) => string;
@@ -95,6 +96,7 @@ export function useUrls(pid: string): Urls {
   return useMemo(
     () => ({
       file: (path: string) => pageUrl(pid, 'files', search, { path }),
+      files: () => pageUrl(pid, 'files', search),
       feature: (id: string) => pageUrl(pid, 'features', search, { id }),
       architecture: (feature?: string) => pageUrl(pid, '', search, { feature: feature ?? null }),
       code: (path: string, line?: number | null, end?: number | null) => {

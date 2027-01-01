@@ -1,5 +1,6 @@
 /** What the stored analysis knows about each file, in the form the blueprint needs. */
 import type { AnalysisBundle, ArchNode, FactRef, FileLink, SymbolInfo } from '@codeatlas/shared';
+import { styleSheetUsers } from '../../analysis/readers/styling.js';
 
 export type Insight = NonNullable<AnalysisBundle['insight']>;
 
@@ -18,7 +19,13 @@ export interface CodeIndex {
   nameOf: (s: SymbolInfo) => string;
   /** one line of the stored code, '' when it is not kept */
   lineAt: (path: string, line: number) => string;
+  /** the first lines of a file: what it says about itself and what it imports */
+  headOf: (path: string) => string;
 }
+
+const HEAD_LINES = 60;
+/** a minified file has everything on one line */
+const HEAD_CHARACTERS = 20_000;
 
 const FUNCTION_KINDS = new Set(['function', 'method', 'component', 'route-handler', 'class']);
 export const isFunction = (s: SymbolInfo): boolean => FUNCTION_KINDS.has(s.kind);
@@ -61,15 +68,20 @@ export function indexCode(bundle: AnalysisBundle, insight: Insight, read: ReadFi
     const lines = texts.get(path) ?? texts.set(path, (read(path) ?? '').split('\n')).get(path)!;
     return lines[line - 1] ?? '';
   };
-  return { bundle, insight, symbols, byPath, fileNodes, unitOf, functionAt, nameOf, lineAt };
+  const headOf = (path: string): string => {
+    lineAt(path, 1);
+    return texts.get(path)!.slice(0, HEAD_LINES).join('\n').slice(0, HEAD_CHARACTERS);
+  };
+  return { bundle, insight, symbols, byPath, fileNodes, unitOf, functionAt, nameOf, lineAt, headOf };
 }
 
 export const lineOf = (ref: FactRef): number => ref.line ?? 1;
 
 const MAX_NAMES = 12;
+const LOADS_STYLES = /\.(?:html?|vue|svelte|astro|ejs|hbs|njk|jinja2?|php|css|scss|less)$/i;
 
 /** Which file uses which, with the functions that are called or the addresses that are asked. */
-export function linksOf({ bundle, symbols, fileNodes }: CodeIndex): FileLink[] {
+export function linksOf({ bundle, symbols, fileNodes }: CodeIndex, read: ReadFile): FileLink[] {
   const links = new Map<string, { link: FileLink; counts: Map<string, number> }>();
   const add = (from: string, to: string, kind: FileLink['kind'], name: string | null) => {
     if (from === to || !fileNodes.has(from) || !fileNodes.has(to)) return;
@@ -94,6 +106,11 @@ export function linksOf({ bundle, symbols, fileNodes }: CodeIndex): FileLink[] {
       if (e.kind === 'http') add(from.files[0], to.files[0], 'asks', null);
       else if (e.kind === 'imports' || e.kind === 'renders') add(from.files[0], to.files[0], 'uses', null);
     }
+  }
+  // a page loads its style sheet with a tag, which is no import; code that imports one has its line already
+  if ([...fileNodes.keys()].some((p) => p.endsWith('.css'))) {
+    const pages = new Map([...fileNodes.keys()].filter((p) => LOADS_STYLES.test(p)).map((p) => [p, read(p) ?? '']));
+    for (const [sheet, users] of styleSheetUsers(pages)) for (const user of users) add(user, sheet, 'uses', null);
   }
   return [...links.values()].map(({ link, counts }) => ({
     ...link,

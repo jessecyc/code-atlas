@@ -94,7 +94,7 @@ function AskPanel({ projectId, showEarlier }: { projectId: string; showEarlier: 
   const place = linesOf(about);
 
   return (
-    <aside
+    <section
       ref={panel}
       className="drawer ask-panel"
       role="dialog"
@@ -145,7 +145,7 @@ function AskPanel({ projectId, showEarlier }: { projectId: string; showEarlier: 
         </div>
       ) : null}
       {access && canAsk && talking ? <div className="ask-dock">{box(access)}</div> : null}
-    </aside>
+    </section>
   );
 }
 

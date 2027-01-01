@@ -17,9 +17,12 @@ import fastifyStatic from '@fastify/static';
 import { config, configWarnings, dotEnv, type ImportLimits } from './config.js';
 import { createRepos, nowIso, openDatabase } from './db/index.js';
 import { createJobExecutor } from './jobs/analyze.js';
+import { removeOldDownloads } from './import/downloads.js';
 import { inProcess, inThread } from './jobs/analysis-thread.js';
 import { JobRunner } from './jobs/runner.js';
 import { cleanUpAfterRestart } from './jobs/service.js';
+import { uploadsRoot } from './jobs/uploads.js';
+import { closeToOthers } from './private-files.js';
 import { errorBody, registerErrorHandling } from './routes/errors.js';
 import { registerAnalysisPreload } from './routes/helpers.js';
 import { registerRoutes } from './routes/index.js';
@@ -92,7 +95,10 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
 
   const db = openDatabase(dataDir, {
     onUpgradeCopy: ({ file, from, to }) => app.log.info({ copy: file }, `The database was copied before its upgrade from format ${from} to ${to}. The copy is at ${file}`),
+    onCopyKeepsKeys: (file) =>
+      app.log.warn({ file }, `This copy of the database from before an upgrade may still hold a key that was saved in Settings: ${file}. Delete it if you do not need it.`),
   });
+  closeToOthers(uploadsRoot(dataDir));
   const repos = createRepos(db);
   const settings = new SettingsService(repos, serverOpts);
   const bundles = new BundleCache(repos, 4);
@@ -107,6 +113,7 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
     );
   }
 
+  await removeOldDownloads();
   const recovered = await cleanUpAfterRestart(ctx);
   if (recovered) app.log.warn({ count: recovered }, 'marked interrupted analysis jobs as failed (retry available)');
   try {
@@ -206,6 +213,10 @@ export async function assertPortFree(host: string, port: number): Promise<void> 
   });
 }
 
+/** time for answers that are being sent when CodeAtlas is stopped, and for everything that has to be put away */
+const LAST_ANSWERS_MS = 1000;
+const CLOSE_WITHIN_MS = 5000;
+
 export async function start(): Promise<FastifyInstance> {
   await assertPortFree(config.host, config.port);
   const app = await buildApp({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
@@ -221,14 +232,17 @@ export async function start(): Promise<FastifyInstance> {
     if (closing) return;
     closing = true;
     app.log.info({ signal }, 'shutting down');
+    // An answer that is still being made (AI can take minutes) must not keep CodeAtlas open.
+    setTimeout(() => app.server.closeAllConnections(), LAST_ANSWERS_MS).unref();
+    setTimeout(() => process.exit(0), CLOSE_WITHIN_MS).unref();
     try {
       await app.close();
     } finally {
       process.exit(0);
     }
   };
-  process.once('SIGINT', () => void shutdown('SIGINT'));
-  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+  // SIGHUP: the window was closed. All of them can arrive twice: from the terminal, and passed on by the starter.
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => void shutdown(signal));
   await app.listen({ host: app.codeatlas.opts.host, port: app.codeatlas.opts.port });
   app.log.info(
     { url: `http://${app.codeatlas.opts.host.includes(':') ? `[${app.codeatlas.opts.host}]` : app.codeatlas.opts.host}:${app.codeatlas.opts.port}`, dataDir: app.codeatlas.opts.dataDir },

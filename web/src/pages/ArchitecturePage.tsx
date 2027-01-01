@@ -1,10 +1,10 @@
 /** Architecture: how the app is built. One drawing of all files in layers, and a table of who works with whom. */
 import { Link, useSearchParams } from 'react-router-dom';
 import { BLUEPRINT_LAYERS, type BlueprintLayer, type Feature, type FileLink } from '@codeatlas/shared';
-import { EmptyState, PageHead, Section } from '../components/ui';
+import { PageHead, Section } from '../components/ui';
 import { filesOf, type Shown, type Urls } from '../features/blueprint/data';
 import { FileCard, StartHere } from '../features/blueprint/FileCard';
-import { VersionSwitch, WithBlueprint, type PageData } from '../features/blueprint/Frame';
+import { NothingToDraw, VersionSwitch, WithBlueprint, type PageData } from '../features/blueprint/Frame';
 import { LayerDiagram } from '../features/blueprint/LayerDiagram';
 import { LayerTag } from '../features/blueprint/layers';
 import { callText, shortNames } from '../features/blueprint/names';
@@ -17,7 +17,7 @@ export function ArchitecturePage() {
 function Architecture({ data, shown, version, urls }: PageData) {
   const [sp, setSp] = useSearchParams();
   const selected = shown.byPath.get(sp.get('file') ?? '') ?? null;
-  const long = data.features.filter((f) => f.kind !== 'load' && filesOf(f, version).length > 1);
+  const long = data.features.filter((f) => f.kind !== 'load' && f.kind !== 'display' && filesOf(f, version).length > 1);
   // without a choice the first feature is followed: one real way through the layers says more than every line at once
   const everything = sp.get('feature') === ALL;
   const feature = everything ? null : (long.find((f) => f.id === sp.get('feature')) ?? long.find((f) => isShort(filesOf(f, version))) ?? long[0] ?? null);
@@ -36,7 +36,7 @@ function Architecture({ data, shown, version, urls }: PageData) {
     return (
       <div className="ui-page">
         <PageHead title="Architecture" />
-        <EmptyState title="There is no code to draw">CodeAtlas looked for JavaScript, TypeScript, Python and other code. This project holds only documents or data.</EmptyState>
+        <NothingToDraw data={data} urls={urls} />
       </div>
     );
   }

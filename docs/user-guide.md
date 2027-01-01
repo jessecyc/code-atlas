@@ -36,12 +36,13 @@ A project only has the layers it needs. Below the data layer you see what is out
 
 ### Features: what runs when I press this?
 
-On the left is everything that sets something off: what people can press or fill in, commands, what runs by itself, what a page loads, and addresses no screen asks for.
+On the left is everything that sets something off: what people can press or fill in, commands, what runs by itself, requests for which no caller was found in the project, what a page loads, and other buttons (those that only change the screen, as far as the code shows).
 
 - Open one to see its way through the files. Each step is a file, in the column of its layer, with the functions that run in it and what it saves, reads, asks or contacts. Going right means deeper into the app, going left means coming back.
 - **sometimes** marks what runs only under a condition. Point at it to see the condition.
 - **Where to change what** tells you which file to open for which kind of change.
 - **What each file does here** lists the functions of this feature, file by file.
+- **What could not be followed** appears when CodeAtlas lost the way somewhere. More may happen there than the page shows; the link leads to the line.
 - **All features and files** shows a table of every feature against every file. A full column is a file that many features depend on: change it with care.
 
 ### Files: what does this file do, and what breaks if it changes?

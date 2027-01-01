@@ -183,7 +183,7 @@ function draftParts(ctx: BuildContext): { parts: Draft[]; shared: Aside[] } {
 function sharedAside(ctx: BuildContext, u: UnitInfo): Aside {
   const files = productCode(ctx, u);
   const used = files.some((f) => [...ctx.parsedByPath.values()].some((p) => ctx.unitOfFile.get(p.path) !== u.id && p.imports.some((i) => i.resolvedPath === f.inv.path)));
-  return { id: u.id, title: 'Shared code', folder: folderText(ctx, u), files: allFiles(ctx, u).length, why: used ? 'Used by the parts on the map. It does not start by itself.' : 'No other part uses this folder by name, and nothing in it starts by itself.' };
+  return { id: u.id, title: 'Shared code', folder: folderText(ctx, u), files: allFiles(ctx, u).length, why: used ? 'Used by the parts on the map. It does not start by itself.' : 'CodeAtlas found no other part that uses it, and nothing in it that starts by itself.' };
 }
 
 /** A folder of notebooks, programs and the code they share: each of them is something different to the reader. */

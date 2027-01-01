@@ -41,7 +41,12 @@ const DATA_VIA: Record<string, ResourceRef> = {
   mysql2: MYSQL,
   pymysql: MYSQL,
   prisma: SOME_DATABASE,
+  drizzle: SOME_DATABASE,
+  sequelize: SOME_DATABASE,
   sqlalchemy: SOME_DATABASE,
+  'django-orm': SOME_DATABASE,
+  supabase: { id: 'store:supabase', name: 'Supabase database', kind: 'datastore' },
+  firestore: { id: 'store:firestore', name: 'Firestore', kind: 'datastore' },
   knex: SOME_DATABASE,
   mongodb: MONGODB,
   mongoose: MONGODB,
@@ -140,7 +145,7 @@ const SERVICES: Service[] = [
   { id: 'ext:telegram', name: 'Telegram', kind: 'external', hosts: ['telegram.org'], packages: /^(node-telegram-bot-api|telegraf|python-telegram-bot)$/ },
   { id: 'ext:pinecone', name: 'Pinecone', kind: 'external', hosts: ['pinecone.io'], packages: /^(@pinecone-database\/pinecone|pinecone|pinecone-client)$/ },
   { id: 'ext:yahoo-finance', name: 'Yahoo Finance', kind: 'external', hosts: ['finance.yahoo.com'], packages: /^yfinance$/ },
-  { id: 'ext:smtp', name: 'Email (SMTP) server', kind: 'external', hosts: [], packages: /^nodemailer$/ },
+  { id: 'ext:smtp', name: 'Email (SMTP) server', kind: 'external', hosts: [], packages: /^(nodemailer|smtplib|aiosmtplib|flask_mail|fastapi_mail)$/ },
 ];
 
 const asRef = ({ id, name, kind }: Service): ResourceRef => ({ id, name, kind });
@@ -159,6 +164,12 @@ export function slug(s: string): string {
 /** Resource for a ParsedDataAccess.via value; null when unknown */
 export function resourceForDataAccess(via: string): ResourceRef | null {
   return DATA_VIA[via] ?? DATA_VIA[via.toLowerCase()] ?? null;
+}
+
+/** a library that keeps rows or documents in a database, not files, a cache or the browser */
+export function isDatabaseVia(via: string): boolean {
+  const store = resourceForDataAccess(via);
+  return !!store && store.kind === 'datastore' && ![FILES, BROWSER, VECTORS].includes(store);
 }
 
 /** Resource for a ParsedMessaging.via value (channel kept separately) */

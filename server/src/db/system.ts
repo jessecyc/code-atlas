@@ -53,17 +53,17 @@ export class SystemRepo {
   }
 
   setSecret(key: string, value: string | null): void {
-    if (value === null) {
-      this.db.run('DELETE FROM secrets WHERE key = ?', key);
-      return;
+    if (value === null) this.db.run('DELETE FROM secrets WHERE key = ?', key);
+    else {
+      this.db.run(
+        `INSERT INTO secrets (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        key,
+        value,
+        nowIso(),
+      );
     }
-    this.db.run(
-      `INSERT INTO secrets (key, value, updated_at) VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      key,
-      value,
-      nowIso(),
-    );
+    this.db.checkpoint(); // the earlier value must not stay in the -wal file
   }
 
   // ------------------------------------------------------------------ AI usage
