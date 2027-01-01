@@ -2,6 +2,8 @@
  * Documents as a list of blocks with line numbers: headings, paragraphs and list items. Enough of Markdown (and of
  * the HTML people put into a README) to quote the author from the right place; nothing is rendered.
  */
+import { oneSpace } from '../parsers/common.js';
+
 export interface Block {
   kind: 'heading' | 'paragraph' | 'item';
   /** the text as written, with its inline marks */
@@ -123,7 +125,7 @@ function readLine(out: BlockReader, raw: string, line: number): void {
   if (underline && open?.kind === 'paragraph' && open.line === line - 1 && !open.setApart) {
     return out.toHeading(underline[1][0] === '=' ? 1 : 2, line);
   }
-  const atx = ATX.exec(raw);
+  const atx = ATX.exec(oneSpace(raw));
   if (atx) return out.heading(atx[1].length, atx[2], line);
   if (!raw.trim() || RULE.test(raw) || /^\s*\|/.test(raw) || /^\.\. /.test(raw)) return out.close();
   const item = ITEM.exec(raw);

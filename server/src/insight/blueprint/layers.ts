@@ -8,9 +8,9 @@ const DATA_NAME = /(^|[/_.-])(db|database|store|stores|storage|repository|reposi
 const DATA_LANGUAGES = new Set(['prisma', 'sql']);
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 /** Next.js: `"use server"` at the top of a file, and the file that looks at every request before a page is made */
-const SERVER_ONLY_FILE = /^(?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*['"]use server['"]/;
+const SERVER_ONLY_FILE = /^['"]use server['"]/;
 const BEFORE_EVERY_PAGE = /^(.*\/)?(middleware|instrumentation)\.[jt]s$/;
-const BROWSER_ONLY_FILE = /^(?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*['"]use client['"]/;
+const BROWSER_ONLY_FILE = /^['"]use client['"]/;
 /** code that Supabase runs, also what its functions share */
 const EDGE_FUNCTION = /(^|\/)supabase\/functions\//;
 /** packages that do not run in a browser */
@@ -117,13 +117,25 @@ export function placeFiles(ix: CodeIndex, links: FileLink[], paths: string[]): M
   return new Map(paths.map((p) => [p, place(p)]));
 }
 
+/** The text from the first line of code on. One pattern for all comments would take forever on a row of slashes. */
+function firstCode(text: string): string {
+  let at = 0;
+  for (;;) {
+    while (at < text.length && /\s/.test(text[at])) at++;
+    const end = text.startsWith('//', at) ? text.indexOf('\n', at) : text.startsWith('/*', at) ? text.indexOf('*/', at + 2) : null;
+    if (end === null) return text.slice(at);
+    if (end < 0) return '';
+    at = end + (text[end] === '*' ? 2 : 1);
+  }
+}
+
 /**
  * Script files that run on the server although the folder also holds screens: they say so, or they use something that
  * only exists there, directly or through another file. A screen may use them: a page can be made on the server.
  */
 function serverFiles(ix: CodeIndex, links: FileLink[], paths: string[], routes: Map<string, number>): Set<string> {
-  const plain = paths.filter((p) => /\.[cm]?[jt]s$/.test(p) && !BROWSER_ONLY_FILE.test(ix.headOf(p)));
-  const actions = new Set(plain.filter((p) => SERVER_ONLY_FILE.test(ix.headOf(p))));
+  const plain = paths.filter((p) => /\.[cm]?[jt]s$/.test(p) && !BROWSER_ONLY_FILE.test(firstCode(ix.headOf(p))));
+  const actions = new Set(plain.filter((p) => SERVER_ONLY_FILE.test(firstCode(ix.headOf(p)))));
   const found = new Set(plain.filter((p) => EDGE_FUNCTION.test(p) || SERVER_PACKAGE.test(ix.headOf(p)) || routes.has(p) || (BEFORE_EVERY_PAGE.test(p) && /['"]next\/server['"]|NextResponse/.test(ix.headOf(p)))));
   const couldBe = new Set(plain);
   // a set takes in what is added while it is walked through; a request to an address is no use of its file

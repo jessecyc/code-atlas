@@ -8,7 +8,7 @@
  *    unambiguous relative includes. No call graph; the builder labels these 'symbols'.
  */
 import type { SymbolInfo } from '@codeatlas/shared';
-import { PARSER, basename, dirname, emptyParsed, firstParagraph, joinPath, joinRoutePath, newSymbol, uniqueQName } from './common.js';
+import { PARSER, basename, dirname, emptyParsed, firstParagraph, joinPath, joinRoutePath, newSymbol, oneSpace, uniqueQName } from './common.js';
 import { newFileLink, type ParseUnit } from './linkTypes.js';
 import { pythonPackageName, resolvePythonModule, type ResolverContext } from './resolve.js';
 
@@ -33,7 +33,7 @@ export function heuristicPython(path: string, content: string, ctx: ResolverCont
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const lineNo = i + 1;
-    const t = raw.trim();
+    const t = oneSpace(raw.trim());
     if (!t || t.startsWith('#')) continue;
     const indent = raw.length - raw.trimStart().length;
     while (stack.length && indent <= stack[stack.length - 1].indent) {
@@ -293,7 +293,7 @@ export function heuristicOther(path: string, content: string, language: string, 
   const containers: { sym: SymbolInfo; end: number }[] = [];
   let inBlockComment = false;
   for (let i = 0; i < lines.length; i++) {
-    let t = lines[i].trim();
+    let t = oneSpace(lines[i].trim());
     if (inBlockComment) {
       if (t.includes('*/')) inBlockComment = false;
       continue;

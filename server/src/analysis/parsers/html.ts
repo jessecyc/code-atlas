@@ -127,7 +127,7 @@ class TemplateControls {
     if (el.tag.toLowerCase() !== 'form' || (hasHandler && !attrOf(el, 'action'))) return;
     const action = attrOf(el, 'action')?.trim() ?? '';
     const method = (attrOf(el, 'method') || 'GET').toUpperCase();
-    if (action.startsWith('javascript:')) return;
+    if (/^(javascript|vbscript|data):/i.test(action)) return; // runs or shows something here, sends nothing
     const line = this.lines.line(el.offset);
     const named = /^\{\{-?\s*url_for\(\s*['"]([\w.]+)['"]|^\{%-?\s*url\s+['"]([\w:-]+)['"]/.exec(action);
     const written = action.replace(/\{\{[^}]*\}\}|<%[^%]*%>/g, '{id}');

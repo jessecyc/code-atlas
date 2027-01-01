@@ -24,6 +24,8 @@ export interface CodeIndex {
 }
 
 const HEAD_LINES = 60;
+/** a minified file has everything on one line */
+const HEAD_CHARACTERS = 20_000;
 
 const FUNCTION_KINDS = new Set(['function', 'method', 'component', 'route-handler', 'class']);
 export const isFunction = (s: SymbolInfo): boolean => FUNCTION_KINDS.has(s.kind);
@@ -68,7 +70,7 @@ export function indexCode(bundle: AnalysisBundle, insight: Insight, read: ReadFi
   };
   const headOf = (path: string): string => {
     lineAt(path, 1);
-    return texts.get(path)!.slice(0, HEAD_LINES).join('\n');
+    return texts.get(path)!.slice(0, HEAD_LINES).join('\n').slice(0, HEAD_CHARACTERS);
   };
   return { bundle, insight, symbols, byPath, fileNodes, unitOf, functionAt, nameOf, lineAt, headOf };
 }
